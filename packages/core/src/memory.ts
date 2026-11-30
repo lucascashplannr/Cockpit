@@ -3,7 +3,7 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
-  MEMORY_NEW, MEMORY_OFF, MEMORY_SECTIONS, OPEN_QUESTIONS_SECTION, PAST_SECTION, PROJECT_MEMORY, RULED_OUT_SECTION, STATE_SECTION, canonicalSection,
+  CALLS_SECTION, MEMORY_NEW, MEMORY_OFF, MEMORY_SECTIONS, OPEN_QUESTIONS_SECTION, PAST_SECTION, PROJECT_MEMORY, RULED_OUT_SECTION, STATE_SECTION, canonicalSection,
   conversationRef, englishMemory, hasMemoryEntries, memorySignature, memoryTemplate, shapedMemory, signatureAlone,
   slugify, splitSignature, topicMemoryId,
 } from '@cockpit/shared'
@@ -178,9 +178,10 @@ export function preamble(home: MemoryHome | null): string {
   return [
     '# Memory — ' + home.label,
     'Shared with every conversation pointed at this memory, in any repository, and with the one that',
-    'picks up after this one is cleared. "' + RULED_OUT_SECTION + '" lists approaches already rejected',
-    'for a reason: do not re-propose them. "Contracts" is what other code relies on. "Open questions"',
-    'are waiting on the person: ask them rather than guessing.',
+    'picks up after this one is cleared. "' + CALLS_HEADING + '" are rules: keep to them, and ask before',
+    'going against one. "' + RULED_OUT_SECTION + '" lists approaches already rejected for a reason: do not',
+    're-propose them. "Contracts" is what other code relies on. "Open questions" are waiting on the person:',
+    'ask them rather than guessing.',
     '',
     content,
   ].join('\n')
@@ -195,6 +196,27 @@ export function preamble(home: MemoryHome | null): string {
  * nothing else in it is left out whole, and so is Past — the history, there
  * for a person and for `memory_read`. The file is not touched.
  */
+/**
+ * "Your calls" is the window speaking to the person. Handed to the engine
+ * under that name it reads as the agent's own; there it is the person's.
+ */
+export const CALLS_HEADING = "The person's calls"
+
+/** The person's calls, as plain lines: what an edit is checked against (agents.ts). */
+export function callsOf(content: string | null): string[] {
+  if (!content) return []
+  const out: string[] = []
+  let section = ''
+  for (const line of content.split('\n')) {
+    const h = /^##\s+(.+?)\s*$/.exec(line)
+    if (h) section = h[1]!
+    else if (section === CALLS_SECTION && /^\s*[-*+]\s+\S/.test(line)) {
+      out.push(splitSignature(line.replace(/^\s*[-*+]\s+/, '')).text.trim())
+    }
+  }
+  return out
+}
+
 export function forEngine(content: string, past = false): string {
   const out: string[] = []
   let heading: string | null = null
@@ -202,7 +224,7 @@ export function forEngine(content: string, past = false): string {
   for (const line of content.split('\n')) {
     const h = /^##\s+(.+?)\s*$/.exec(line)
     if (h) {
-      heading = line
+      heading = h[1] === CALLS_SECTION ? '## ' + CALLS_HEADING : line
       skip = !past && h[1] === PAST_SECTION
       continue
     }
@@ -683,7 +705,8 @@ export function newSince(then: string | null, now: string | null, own: Set<strin
     }
     if (!line.trim() || seen.has(line) || own.has(line) || /^_\(.*\)_$/.test(line.trim())) continue
     // Passed on bare, as the preamble is (see `forEngine`).
-    out.push((section ? '[' + section + '] ' : '') + splitSignature(line).text.trimEnd().replace(/^-\s+/, ''))
+    const label = section === CALLS_SECTION ? CALLS_HEADING : section
+    out.push((label ? '[' + label + '] ' : '') + splitSignature(line).text.trimEnd().replace(/^-\s+/, ''))
   }
   return out
 }
@@ -771,7 +794,8 @@ export interface TidyEntry {
 export type TidyOp =
   | { op: 'outdate'; id: string; why: string }
   | { op: 'merge'; ids: string[]; section?: string; text: string }
-  | { op: 'rewrite'; id: string; text: string }
+  /** `section`: where it belongs instead, e.g. a decision of the person's that sits in Decisions. */
+  | { op: 'rewrite'; id: string; text: string; section?: string }
 
 /** What a tidy changed, line for line: enough to undo it over notes written since. */
 export interface TidyChange {
@@ -781,14 +805,18 @@ export interface TidyChange {
   outdated: number
   merged: number
   rewritten: number
+  /** Moved to another section (a call of the person's out of Decisions), reworded or not. */
+  moved: number
 }
 
 const UNTIDIED = new Set<string>(['Goal', STATE_SECTION, PAST_SECTION])
+/** Where a rewrite may move an entry: any section an entry lives in. */
+const MOVABLE_TO = new Set<string>(MEMORY_SECTIONS.filter((x) => !UNTIDIED.has(x)))
 /**
  * Merged or reworded, never retired by a model: a question waits on the
  * person, and a rejected approach is what stops the next agent proposing it.
  */
-const KEPT_BY_TIDY = new Set<string>([OPEN_QUESTIONS_SECTION, RULED_OUT_SECTION])
+const KEPT_BY_TIDY = new Set<string>([CALLS_SECTION, OPEN_QUESTIONS_SECTION, RULED_OUT_SECTION])
 
 export function tidyEntries(content: string): TidyEntry[] {
   const out: TidyEntry[] = []
@@ -815,6 +843,11 @@ function tidyId(s: string): string {
   return 'm' + (h >>> 0).toString(36).slice(0, 4)
 }
 
+/** An entry's words: no bullet, no signature. */
+export function unsignedEntry(line: string): string {
+  return splitSignature(line.replace(/^\s*[-*+]\s+/, '')).text.trim()
+}
+
 /** The length of what a conversation is handed: the measure a tidy is judged by. */
 export function handedLength(content: string | null): number {
   return content ? forEngine(content).length : 0
@@ -832,7 +865,7 @@ export function applyTidy(home: MemoryHome, entries: TidyEntry[], ops: TidyOp[],
   let content: string = at0
   const byId = new Map(entries.map((e) => [e.id, e]))
   const used = new Set<string>()
-  const change: TidyChange = { removed: [], added: [], outdated: 0, merged: 0, rewritten: 0 }
+  const change: TidyChange = { removed: [], added: [], outdated: 0, merged: 0, rewritten: 0, moved: 0 }
   const text = (t: unknown): string => (typeof t === 'string' ? unsigned(oneLine(t)).replace(/^[-*+]\s+/, '') : '')
 
   for (const op of ops) {
@@ -859,27 +892,36 @@ export function applyTidy(home: MemoryHome, entries: TidyEntry[], ops: TidyOp[],
       if (!words || words.length > max) continue
       const signed = splitSignature(e.line.replace(/^\s*[-*+]\s+/, '')).signed
       const line = '- ' + words + (signed ? ' ' + memorySignature(signed.by, signed.date, signed.ref ?? undefined) : '')
-      if (line === e.line) continue
-      lines[lines.indexOf(e.line)] = line
-      content = lines.join('\n')
+      const wanted = op.section ? canonicalSection(op.section) : e.section
+      const to = MOVABLE_TO.has(wanted) ? wanted : e.section
+      if (line === e.line && to === e.section) continue
+      if (to === e.section) {
+        lines[lines.indexOf(e.line)] = line
+        content = lines.join('\n')
+      } else {
+        lines.splice(lines.indexOf(e.line), 1)
+        content = withEntry(lines.join('\n'), to, line)
+      }
       change.removed.push({ section: e.section, line: e.line })
-      change.added.push({ section: e.section, line })
-      change.rewritten++
+      change.added.push({ section: to, line })
+      if (to !== e.section) change.moved++
+      else change.rewritten++
     } else if (op.op === 'merge') {
       const words = text(op.text)
       // Several facts said once may take more than one says alone.
       if (!words || words.length > Math.round(max * 1.5)) continue
       const wanted = canonicalSection(op.section ?? '')
-      const section = es.some((e) => e.section === wanted) ? wanted : es[0]!.section
+      const section = MOVABLE_TO.has(wanted) ? wanted : es[0]!.section
       const line = '- ' + words + ' ' + mergedSignature(es.map((e) => e.line))
-      // In the place of the first of them that is in the section it lands in.
-      const at = es.find((e) => e.section === section)!
-      lines[lines.indexOf(at.line)] = line
+      // In the place of the first of them that is in the section it lands in,
+      // or at the end of that section when none of them was.
+      const at = es.find((e) => e.section === section)
+      if (at) lines[lines.indexOf(at.line)] = line
       for (const e of es) {
         const i = e === at ? -1 : lines.indexOf(e.line)
         if (i !== -1) lines.splice(i, 1)
       }
-      content = lines.join('\n')
+      content = at ? lines.join('\n') : withEntry(lines.join('\n'), section, line)
       for (const e of es) change.removed.push({ section: e.section, line: e.line })
       change.added.push({ section, line })
       change.merged++

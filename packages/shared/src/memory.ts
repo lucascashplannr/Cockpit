@@ -16,7 +16,7 @@
  * history, read by a person, not handed to the engine.
  */
 export const MEMORY_SECTIONS = [
-  'Goal', 'State', 'Open questions', 'Decisions', 'Contracts', 'Constraints', 'Ruled out', 'Past',
+  'Goal', 'Your calls', 'State', 'Open questions', 'Decisions', 'Contracts', 'Constraints', 'Ruled out', 'Past',
 ] as const
 export type MemorySection = (typeof MEMORY_SECTIONS)[number]
 
@@ -54,6 +54,16 @@ export function topicMemoryId(topicId: string): string {
 export function groupMemoryId(groupId: string): string {
   return 'group:' + groupId
 }
+
+/**
+ * What the person decided or asked for, in their words: rules, not notes. Kept
+ * apart from Decisions, where the agents' own choices sit, because mixed in
+ * there they were weighed like any other line. An agent with the memory in
+ * front of it still went against "user's call: -edge, no stroke" (the memory
+ * experiment, 27 Nov). Named from the person's side, as the window shows it;
+ * the engine reads it as "The person's calls" (see `forEngine` in the core).
+ */
+export const CALLS_SECTION: MemorySection = 'Your calls'
 
 /** Undecided, and waiting on a person — the part of a handoff most easily lost. */
 export const OPEN_QUESTIONS_SECTION: MemorySection = 'Open questions'
@@ -119,6 +129,7 @@ export const PAST_SECTION: MemorySection = 'Past'
 
 const GUIDANCE: Partial<Record<MemorySection, string>> = {
   Goal: '_(what this work is for)_',
+  'Your calls': '_(what you decided or asked for, in your words: every agent keeps to them)_',
   State: '_(done, in progress, next)_',
   'Open questions': '_(undecided and waiting on a person — and what hangs on each)_',
   Decisions: '_(what was settled, and why)_',
@@ -191,10 +202,14 @@ export function hasMemoryEntries(content: string): boolean {
     .trim().length > 0
 }
 
+/** What an agent may call the person's calls, seen from its side. */
+const CALLS_NAMES = ["the person's calls", "person's calls", 'calls', "user's calls", 'user calls']
+
 /** The section as the template spells it, from any case, accents, or the old French name. */
 export function canonicalSection(section: string): string {
   const t = section.trim()
   if (FRENCH[t]) return FRENCH[t]
+  if (CALLS_NAMES.includes(t.toLowerCase().replace(/[’]/g, "'"))) return CALLS_SECTION
   const key = (s: string): string => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
   const fr = Object.keys(FRENCH).find((k) => key(k) === key(t))
   if (fr) return FRENCH[fr]!

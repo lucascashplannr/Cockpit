@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { newId } from '@cockpit/shared'
+import { CALLS_SECTION, newId } from '@cockpit/shared'
 import type { Actor, Conversation } from '@cockpit/shared'
 import { attachmentsRoot } from './attachments.js'
+import * as branchMap from './branchMap.js'
 import { run, which } from './exec.js'
 import { append } from './journal.js'
 import * as memory from './memory.js'
@@ -58,7 +59,7 @@ export interface TidyRecord {
   change: memory.TidyChange
   before: { entries: number; chars: number }
   after: { entries: number; chars: number }
-  counts: { outdated: number; merged: number; rewritten: number }
+  counts: { outdated: number; merged: number; rewritten: number; moved: number }
   undone?: number
 }
 
@@ -129,6 +130,22 @@ async function once(home: memory.MemoryHome, reason: TidyReason, sessionId: stri
     const e = entries.find((x) => x.id === o.id)
     return !e || !asked.test(e.line)
   })
+  // The person's calls still filed as Decisions or Constraints go to Your
+  // calls: done here, not asked of the model, which left every one in place.
+  // What the model rewords or merges of them lands there too.
+  const isCall = (e: memory.TidyEntry): boolean =>
+    CALL_FROM.has(e.section) && (CALL_WORDS.test(e.line) || (!!asked && asked.test(memory.unsignedEntry(e.line))))
+  const calls = new Set(entries.filter(isCall).map((e) => e.id))
+  for (const o of ops) {
+    const ids = o.op === 'merge' ? o.ids : [o.id]
+    if (o.op !== 'outdate' && ids.some((id) => calls.has(id))) o.section = CALLS_SECTION
+  }
+  const touched = new Set(ops.flatMap((o) => (o.op === 'merge' ? o.ids : [o.id])))
+  for (const e of entries) {
+    if (calls.has(e.id) && !touched.has(e.id)) {
+      ops.push({ op: 'rewrite', id: e.id, text: memory.unsignedEntry(e.line), section: CALLS_SECTION })
+    }
+  }
   const change = ops.length ? memory.applyTidy(home, entries, ops, NOTE_MAX) : null
   const now = memory.contentAt(home.file, home.kind)
   const afterChars = memory.handedLength(now)
@@ -149,7 +166,7 @@ async function once(home: memory.MemoryHome, reason: TidyReason, sessionId: stri
     change,
     before,
     after: { entries: now ? memory.tidyEntries(now).length : 0, chars: afterChars },
-    counts: { outdated: change.outdated, merged: change.merged, rewritten: change.rewritten },
+    counts: { outdated: change.outdated, merged: change.merged, rewritten: change.rewritten, moved: change.moved },
   }
   save(record)
   try {
@@ -241,14 +258,15 @@ function pathsOf(home: memory.MemoryHome): string[] {
   return ws && getProject(ws.projectId) ? [ws.path] : []
 }
 
-async function commits(home: memory.MemoryHome): Promise<string> {
-  const out: string[] = []
-  for (const p of pathsOf(home).slice(0, 4)) {
-    const r = await run('git', ['log', '-n', '25', '--date=short', '--format=%h %ad %s'], { cwd: p, timeoutMs: 10_000 })
-    if (r.ok && r.stdout.trim()) out.push('## ' + p.split('/').slice(-2).join('/'), r.stdout.trim())
-  }
-  return out.join('\n')
+/** What git shows for the checkouts the memory is about: the same branch map a conversation opens on. */
+function commits(home: memory.MemoryHome): Promise<string> {
+  return branchMap.forPaths(pathsOf(home).slice(0, 4)).catch(() => '')
 }
+
+/** Sections a call of the person's was filed under before it had its own. */
+const CALL_FROM = new Set(['Decisions', 'Constraints'])
+/** How a note says it is the person's, whatever their name. */
+const CALL_WORDS = /\b(?:user|person)'?s?\s+(?:call|choice|request|ask)\b|\bper (?:the )?(?:user|person)\b/i
 
 /** The person's first name, as git knows it: how the notes say what they asked for ("per Lucas"). */
 let named: Promise<string> | null = null
@@ -279,11 +297,13 @@ async function ask(
     'Answer with JSON only, no prose, no fence: {"ops": [...]}, each op one of',
     '- {"op":"outdate","id":"m3k9x","why":"..."}: the entry is no longer true, is superseded by another, is done with,',
     '  or only describes what was built (which component renders what, a width, a prop, a file moved). "why" is one',
-    '  short line. Never for Open questions or Ruled out.',
+    '  short line. Never for Your calls, Open questions or Ruled out.',
     '- {"op":"merge","ids":["m0a7q","mz41c"],"section":"Decisions","text":"..."}: entries that say one thing, or several',
     '  facts about one subject, said once. Keep every reason and every request of the person.',
-    '- {"op":"rewrite","id":"m8bbt","text":"..."}: the same fact, shorter. Keep the reason and what the person said;',
-    '  drop the implementation detail. Only when it saves at least a third.',
+    '- {"op":"rewrite","id":"m8bbt","text":"...","section":"Your calls"}: the same fact, shorter, keeping the reason',
+    '  and what the person said; drop the implementation detail. Only when it saves at least a third, or to move it:',
+    '  an entry that records what ' + (person || 'the person') + ' decided, chose or asked for belongs in "Your calls" (say it',
+    '  as their rule, close to their words). "section" is optional; leave it out to keep the entry where it is.',
     '',
     'Rules: an id is the code in brackets before the entry, copied exactly; each id at most once. "text" is one line of at',
     'most ' + NOTE_MAX + ' characters (' + Math.round(NOTE_MAX * 1.5) + ' for a merge), with no signature, name or date',
@@ -294,7 +314,7 @@ async function ask(
     '',
     goal ? '# Goal\n' + goal + '\n' : '',
     state ? '# State (for context; not to change)\n' + state + '\n' : '',
-    log ? '# Recent commits\n' + log + '\n' : '',
+    log ? log + '\n\nThis map is handed to every conversation by Cockpit: an entry that only says where code lives or which\nfiles changed repeats it, so outdate it ("the branch map shows it").\n' : '',
     '# Entries',
     ...entries.map((e) => '[' + e.id + '] ' + e.section + ': ' + e.line.replace(/^\s*[-*+]\s+/, '').replace(/,\s*[0-9A-Z]{8}\)_\s*$/, ')_')),
   ].join('\n')

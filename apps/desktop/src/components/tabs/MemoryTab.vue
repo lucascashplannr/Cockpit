@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { OPEN_QUESTIONS_SECTION, PAST_SECTION, RULED_OUT_SECTION, sectionsFor, signatureAlone, splitSignature } from '@cockpit/shared'
+import { CALLS_SECTION, OPEN_QUESTIONS_SECTION, PAST_SECTION, RULED_OUT_SECTION, sectionsFor, signatureAlone, splitSignature } from '@cockpit/shared'
 import type { ErasedMemory, MemoryDoc, MemorySigned, Workspace } from '@cockpit/shared'
 import {
   BookDashed, BookX, Check, ChevronDown, ChevronRight, Copy, CornerDownLeft, Info, MessageSquare, Pencil, Save, RotateCcw, Trash2,
@@ -104,7 +104,8 @@ watch(bound, () => {
 const draft = ref('')
 const editing = ref(false)
 const addText = ref('')
-const addSection = ref<string>('Decisions')
+// What a person writes in by hand is theirs: a call, unless they pick otherwise.
+const addSection = ref<string>(CALLS_SECTION)
 
 /** A topic's memory has a Goal; a project's does not — it has no single one. */
 const SECTIONS = computed(() => sectionsFor(props.workspace.topicId ? 'topic' : 'project'))
@@ -430,6 +431,7 @@ async function add() {
 /** What each section is for, said where you are about to write into it. */
 const PLACEHOLDER: Record<string, string> = {
   Goal: 'What this work is for.',
+  'Your calls': 'A rule every agent keeps to, in your words.',
   Decisions: 'Something settled — and why.',
   Contracts: 'An endpoint, payload or file other code relies on — and where it lives.',
   Constraints: 'Something that must not break.',
@@ -601,6 +603,7 @@ watch([() => props.workspace.id, shownId, past], load, { immediate: true })
             :key="x.title"
             class="sec"
             :class="{
+              calls: x.title === CALLS_SECTION,
               discarded: x.title === RULED_OUT_SECTION,
               asks: x.title === OPEN_QUESTIONS_SECTION,
               blank: !x.entries.length,
@@ -934,6 +937,8 @@ watch([() => props.workspace.id, shownId, past], load, { immediate: true })
   color: var(--text-dim);
 }
 .sec.discarded .stitle { color: var(--accent); }
+/* Rules, not notes: said at full ink, the one section that is not muted. */
+.sec.calls:not(.blank) .stitle { color: var(--text); }
 
 /* Entries: a real list, one dot each — the accent's for Ruled out, which is
    the section that pays for itself. */
@@ -957,6 +962,8 @@ watch([() => props.workspace.id, shownId, past], load, { immediate: true })
   background: var(--text-dim);
 }
 .sec.discarded .entries li:not(.prose):not(.signed)::before { background: var(--accent); }
+.sec.calls .entries { color: var(--text); }
+.sec.calls .entries li:not(.prose):not(.signed)::before { background: var(--text); }
 /* Amber is the app's word for "waiting on you" — which is what a question is. */
 .sec.asks .entries li:not(.prose):not(.signed)::before { background: var(--warn); }
 .sec.asks:not(.blank) .stitle { color: var(--warn); }

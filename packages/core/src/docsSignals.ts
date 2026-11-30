@@ -35,7 +35,7 @@ import { getWorkspace } from './registry.js'
  */
 
 /** The memory sections that hold what lasts. State and Open questions do not. */
-const LASTING = new Set(['Decisions', 'Contracts', 'Constraints'])
+const LASTING = new Set(['Your calls', 'Decisions', 'Contracts', 'Constraints'])
 /** Offers kept once decided, for the thread's line to say what became of them. */
 const KEEP_DONE = 60
 

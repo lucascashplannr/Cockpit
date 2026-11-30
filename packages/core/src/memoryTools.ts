@@ -66,7 +66,9 @@ export const MEMORY_RULES = [
   'that picks up after this one is cleared. Its content, when it has any, opens your first message.',
   'Keep it true with the cockpit memory tools, as you work, without being asked. It is a short picture',
   'of what is true now, not a log: what stops being true moves to Past, out of what conversations are handed.',
-  `Note a decision made — by you or the person — or an interface created or changed before the turn ends;`,
+  'When the person decides or asks for something, note it in "Your calls", close to their words: it is a rule',
+  "for every later agent, and you keep to the ones you are handed (\"The person's calls\") or ask before going",
+  `against one. Note a decision of yours, or an interface created or changed, before the turn ends;`,
   `call ${STATE} when you finish a piece of work. Each call reads this whole conversation again: make`,
   'memory calls in the same message as other tool calls where you can, and at the end of a turn all',
   'of them in one message. Do not log steps or review rounds, describe what you built (the code shows it),',
@@ -86,11 +88,20 @@ const TOOLS = [
       'Note what reading the code would not tell the next agent: why a choice was made, what the person asked for, ' +
       'what was tried and dropped, what must stay true. Not what you built: which component renders what, ' +
       'a width, a prop, a slot, a file moved or deleted. Once committed, the code says that, and the line is only weight. ' +
-      'Before adding, look for an entry on the same thing: pass `replaces` to rewrite it rather than adding beside it.',
+      'Nor where the work lives or which files changed: Cockpit hands every conversation the branch map from git. ' +
+      'Before adding, look for an entry on the same thing: pass `replaces` to rewrite it rather than adding beside it. ' +
+      'When the person decides or asks for something (a look, a behaviour, a word, a way of working), note it in "Your calls" ' +
+      'the moment they say it, close to their words: every later agent keeps to it.',
     inputSchema: {
       type: 'object',
       properties: {
-        section: { type: 'string', enum: NOTE_SECTIONS, description: 'Where it belongs.' },
+        section: {
+          type: 'string',
+          enum: NOTE_SECTIONS,
+          description:
+            'Where it belongs. "Your calls" is the person\'s: what they decided, chose or asked for, in their words. ' +
+            'Decisions is for choices made along the way by you or another agent.',
+        },
         replaces: {
           type: 'string',
           description: 'Optional: the words of an existing entry this one supersedes. It moves to Past.',

@@ -21,6 +21,7 @@ import * as memory from './memory.js'
 import * as docsTools from './docsTools.js'
 import * as memoryTools from './memoryTools.js'
 import * as memoryTidy from './memoryTidy.js'
+import * as branchMap from './branchMap.js'
 import * as wrapTools from './wrapTools.js'
 import * as agentGit from './agentGit.js'
 import * as gitHook from './gitHook.js'
@@ -1275,6 +1276,8 @@ interface Live {
   forkedFrom?: string
   /** §7 — files whose edit was held once, and when: held again only after another change. See `heldEdit`. */
   held: Map<string, number>
+  /** §6 — the person's calls already recalled after an edit, by call and file: each is said once. See `callsRecalled`. */
+  recalled: Set<string>
   /** §16 — what the turn in flight has reported, until its row is written. */
   usage: NormalizedEvent['usage'] | null
   /** Where this process summarises its context; the meter's window. Null is the model's own. */
@@ -1325,6 +1328,8 @@ interface Handed {
   home: string | null
   docs: string
   extra: string
+  /** §6 — the branch map as handed: said again on a resume only once git says something else. */
+  map: string
 }
 
 /** What a conversation's context holds once its process is gone. */
@@ -2535,6 +2540,9 @@ async function launch(
   const memoryNow = home ? memory.contentAt(home.file, home.kind) : null
   const docsNow = docs.preambleBlock(docsInfo, !!spec.control?.mcp)
   const extraNow = preamble.trim()
+  // §6 — where the work lives, from git (branchMap.ts). Not before a command:
+  // the engine reads one only bare.
+  const mapNow = command ? '' : await branchMap.forWorkspaces(session.workspaceIds).catch(() => '')
   // §7 — who is already working here, said once at the start; what changes
   // after is said at the top of the turn it changed before (`peersNews`).
   const peersNow = session.alongside ? peersFor(session) : []
@@ -2555,6 +2563,7 @@ async function launch(
       : home
         ? unwrap(memoryNewsText(home, told.memory, memoryNow, told.own))
         : '',
+    told?.map === mapNow ? '' : mapNow,
     told?.docs === docsNow ? '' : docsNow,
     told?.extra === extraNow ? '' : extraNow,
     told?.peers === peersSignature(peersNow) ? '' : unwrap(peersTools.news(peersNow)),
@@ -2564,7 +2573,7 @@ async function launch(
     .filter(Boolean)
     .join('\n\n')
   // A command goes in bare, so its context holds only what it held before.
-  const handed: Handed | null = command ? (told ?? null) : { home: home?.file ?? null, docs: docsNow, extra: extraNow }
+  const handed: Handed | null = command ? (told ?? null) : { home: home?.file ?? null, docs: docsNow, extra: extraNow, map: mapNow }
   const segs = withUltracode(
     spec,
     withSkills(
@@ -2620,6 +2629,7 @@ async function launch(
     memorySeen: command && told ? told.memory : memoryNow,
     memoryOwn: told?.own ?? new Set(),
     held: new Map(),
+    recalled: new Set(),
     peersSeen: command && told ? told.peers : peersSignature(peersNow),
     handed,
     forkedFrom: forkFrom,
@@ -2873,7 +2883,9 @@ async function launch(
             break
           }
           if (!spec.control?.hook) break
-          const mail = ev.subagent ? '' : takeInbox(session.id)
+          const mail = ev.subagent
+            ? ''
+            : [takeInbox(session.id), callsRecalled(l, ev.tool ?? '', ev.input ?? {})].filter(Boolean).join('\n\n')
           child.stdin?.write(spec.control.hook(ev.requestId, mail) + '\n')
           if (mail) changed = true
           break
@@ -3260,6 +3272,41 @@ function peersFor(c: Conversation): peersTools.Peer[] {
   })
 }
 peersTools.provide(peersFor, tell)
+
+/**
+ * §6 — the person's calls that name the file just edited, said once each.
+ *
+ * Handed at the start, a call was still gone against mid-work (the memory
+ * experiment, 27 Nov: "user's call: -edge, no stroke" with -line proposed). The
+ * moment that matters is the edit to the file it is about, so that is when it
+ * is said again. Matched on the file's name without its extension, as a whole
+ * word in the call ("UnitRevenueChart"), never on names that say nothing alone.
+ */
+const VAGUE_STEMS = new Set(['index', 'main', 'types', 'utils', 'helpers', 'style', 'styles', 'readme', 'test', 'tests', 'config', 'constants'])
+
+function callsRecalled(l: Live, tool: string, input: Record<string, unknown>): string {
+  if (!EDIT_TOOLS.has(tool)) return ''
+  const home = memory.homeOf(l.session)
+  if (!home) return ''
+  return recallCalls(memory.callsOf(memory.contentAt(home.file, home.kind)), l.recalled, input)
+}
+
+/** The reminder for one edited file, from the calls as written; `said` keeps each to once. */
+export function recallCalls(calls: string[], said: Set<string>, input: Record<string, unknown>): string {
+  const raw = String(input.file_path ?? input.notebook_path ?? '')
+  const name = raw.split(/[\\/]/).pop() ?? ''
+  const stem = name.replace(/\.[^.]+$/, '')
+  if (stem.length < 4 || VAGUE_STEMS.has(stem.toLowerCase())) return ''
+  const word = new RegExp('(^|[^A-Za-z0-9_-])' + stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^A-Za-z0-9_-]|$)')
+  const hits = calls.filter((c) => word.test(c) && !said.has(c + '\0' + stem))
+  if (!hits.length) return ''
+  for (const c of hits) said.add(c + '\0' + stem)
+  return [
+    'Cockpit: you just edited ' + name + ". The person's calls on it:",
+    ...hits.map((c) => '- ' + c),
+    'Keep to them. If this edit goes against one, put that part back, or ask the person before going on.',
+  ].join('\n')
+}
 
 const PEER_HOOK = 'cockpit_peer_mail'
 const HOLD_HOOK = 'cockpit_hold_edit'
