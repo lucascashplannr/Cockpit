@@ -3,7 +3,7 @@ import { fetchRemote, git, gitWith } from './git.js'
 import { run } from './exec.js'
 import { append } from './journal.js'
 import { pushRefusal } from './protect.js'
-import { getProject, requireWorkspace } from './registry.js'
+import { requireWorkspace } from './registry.js'
 
 /**
  * §5 — the `review` capability: pull requests, on the host `origin` lives on.
@@ -45,6 +45,11 @@ export function parseRemote(url: string): Remote | null {
 async function remoteOf(cwd: string): Promise<Remote | null> {
   const r = await git(cwd, ['remote', 'get-url', 'origin'], 5_000)
   return r.ok ? parseRemote(r.stdout.trim()) : null
+}
+
+/** Whether origin is on a host that takes pull requests, so work lands through one. */
+export async function onHost(cwd: string): Promise<boolean> {
+  return !!(await remoteOf(cwd))
 }
 
 /**
@@ -238,12 +243,6 @@ async function conflictsWith(cwd: string, target: string): Promise<boolean | nul
 const cache = new Map<string, { at: number; status: ReviewStatus }>()
 const FRESH = 45_000
 
-function landingOf(workspaceId: string) {
-  const ws = requireWorkspace(workspaceId)
-  const s = getProject(ws.projectId)?.settings
-  return { ws, landing: s?.landing ?? 'send', mergeHere: !!s?.mergeHere }
-}
-
 export async function status(workspaceId: string, opts: { force?: boolean } = {}): Promise<ReviewStatus> {
   const hit = cache.get(workspaceId)
   if (!opts.force && hit && Date.now() - hit.at < FRESH) return hit.status
@@ -253,8 +252,8 @@ export async function status(workspaceId: string, opts: { force?: boolean } = {}
 }
 
 async function probe(workspaceId: string, force?: boolean): Promise<ReviewStatus> {
-  const { ws, mergeHere } = landingOf(workspaceId)
-  const base: ReviewStatus = { workspaceId, host: null, pr: null, error: null, mergeHere }
+  const ws = requireWorkspace(workspaceId)
+  const base: ReviewStatus = { workspaceId, host: null, pr: null, error: null }
   if (!ws.repo) return base
   const rem = await remoteOf(ws.path)
   if (!rem) return { ...base, error: 'origin is not on GitHub or Bitbucket' }
@@ -330,12 +329,9 @@ export async function open(
   }
 }
 
-/** Merges the pull request on the host. Only where the project says Cockpit may. */
+/** Merges the pull request on the host: the person was asked, every time. */
 export async function merge(workspaceId: string): Promise<{ ok: boolean; detail: string; status: ReviewStatus | null }> {
-  const { ws, landing, mergeHere } = landingOf(workspaceId)
-  if (landing !== 'pr' || !mergeHere) {
-    return { ok: false, detail: 'this project merges its pull requests outside Cockpit', status: null }
-  }
+  const ws = requireWorkspace(workspaceId)
   const s = await status(workspaceId, { force: true })
   const pr = s.pr
   if (!pr || pr.state !== 'open') return { ok: false, detail: 'no open pull request for this branch', status: s }

@@ -10,6 +10,7 @@ import { countBehind, defaultBranch, fetchRemote, git, listWorktrees } from '../
 import * as plans from '../plans.js'
 import { pushRefusal } from '../protect.js'
 import * as registry from '../registry.js'
+import { onHost } from '../review.js'
 import * as tickets from '../tickets/index.js'
 import { moveToTrash } from '../files.js'
 import * as runtime from '../runtime/index.js'
@@ -720,7 +721,6 @@ export async function rebasePlan(
   const published: string[] = []
   const targets: NonNullable<PlanPreview['targets']> = []
   const merged: string[] = []
-  const byPr = registry.getProject(f.projectId)?.settings.landing === 'pr'
 
   for (const w of repos) {
     const onto = bases?.[w.id] || base || (await baseFor(w.path))
@@ -738,10 +738,11 @@ export async function rebasePlan(
         destructive: false,
       })
     }
-    // §4 — on a project whose work lands through a reviewed pull request, a
-    // published branch takes the base in by merge: a rebase would force-push
-    // over the commits the reviewer has read, and their comments with them.
-    if (byPr && remote && w.git?.published) {
+    // §4 — where work lands through a pull request (origin on GitHub or
+    // Bitbucket), a published branch takes the base in by merge: a rebase
+    // would force-push over the commits a reviewer has read, and their
+    // comments with them.
+    if (remote && w.git?.published && (await onHost(w.path))) {
       steps.push({
         title: w.name + ': merge ' + onto + ' into ' + branch,
         command: 'git merge --no-ff --autostash -m "Merge ' + onto + ' into ' + branch + '" ' + plans.baseRef(onto, remote),

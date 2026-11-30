@@ -6804,11 +6804,14 @@ function askSendTo(
     rows: ws.map((w) => ({ id: w.id, name: w.name, value: bases[w.id] ?? '', fallback: w.git?.base || 'its base' })),
     options,
     loading: !known,
-    title: 'Send to another branch, this once',
+    title: 'Send to another branch',
     pick: (id, name) => {
       const next = { ...bases }
       if (name) next[id] = name
       else delete next[id]
+      // Kept for next time, picked or put back: there is no later moment
+      // that knows the answer, the plan is applied elsewhere.
+      void rememberLanding(ws.filter((w) => w.id === id), (w) => next[w.id] || w.git?.base || '')
       void mergeTopic(topicId, push, next, state.pendingConfirm?.into?.options ?? options)
     },
   }
@@ -6979,9 +6982,32 @@ export async function openConflictFile(path: string): Promise<void> {
 export const prStatus = reactive<Record<string, ReviewStatus>>({})
 export const prBusy = ref<null | 'open' | 'merge' | 'read'>(null)
 
-export function landingOf(projectId: string | null | undefined): { landing: 'send' | 'pr'; mergeHere: boolean } {
-  const s = state.projects.find((p) => p.id === projectId)?.settings
-  return { landing: s?.landing ?? 'send', mergeHere: !!s?.mergeHere }
+/**
+ * §4 — where a repository's work goes when it is sent: the branch picked last
+ * time (`ProjectSettings.landsOn`), else the topic's base.
+ */
+export function landingTarget(w: Workspace): string {
+  const s = state.projects.find((p) => p.id === w.projectId)?.settings
+  return s?.landsOn?.[w.repoName] || w.git?.base || ''
+}
+
+/** Keeps what was picked for next time; a pick back onto the base forgets it. Quiet: no toast. */
+async function rememberLanding(ws: Workspace[], target: (w: Workspace) => string): Promise<void> {
+  const byProject = new Map<string, Workspace[]>()
+  for (const w of ws) byProject.set(w.projectId, [...(byProject.get(w.projectId) ?? []), w])
+  for (const [projectId, list] of byProject) {
+    const p = state.projects.find((x) => x.id === projectId)
+    if (!p) continue
+    const next = { ...(p.settings.landsOn ?? {}) }
+    for (const w of list) {
+      const t = target(w)
+      if (!t || t === w.git?.base) delete next[w.repoName]
+      else next[w.repoName] = t
+    }
+    if (JSON.stringify(next) === JSON.stringify(p.settings.landsOn ?? {})) continue
+    const res = await client.call('project.settings', { projectId, patch: { landsOn: next } }).catch(() => null)
+    if (res) p.settings = { ...p.settings, landsOn: next }
+  }
 }
 
 export async function refreshReview(ids: string[], force = false): Promise<void> {
@@ -6992,38 +7018,58 @@ export async function refreshReview(ids: string[], force = false): Promise<void>
   for (const r of res ?? []) prStatus[r.workspaceId] = r
 }
 
-/** The checkouts of a topic that have something of their own to put up for review. */
+/** The checkouts of a topic that have something of their own to send. */
 function prCandidates(ws: Workspace[]): Workspace[] {
   return ws.filter((w) => !!w.repo && !!w.git?.branch && w.git.branch !== w.git.base && (w.git.aheadOfBase ?? 0) > 0)
 }
 
-/** Asks, then pushes each branch and opens a pull request for it into its base. */
-export function askOpenPr(title: string, ws: Workspace[]): void {
+/**
+ * §4 — Send to, the one way a topic's work leaves it. Where origin is on
+ * GitHub or Bitbucket it goes through a pull request and the merge is asked
+ * after; where it is on neither, the merge is done here and is the question.
+ */
+export async function sendTopic(topicId: string, ws: Workspace[]): Promise<void> {
+  const repos = ws.filter((w) => !!w.repo && !!w.git?.branch)
+  const unknown = repos.filter((w) => !prStatus[w.id]).map((w) => w.id)
+  if (unknown.length) await refreshReview(unknown)
+  if (repos.length && repos.every((w) => prStatus[w.id] && !prStatus[w.id]!.host)) {
+    const bases: Record<string, string> = {}
+    for (const w of repos) {
+      const t = landingTarget(w)
+      if (t && t !== w.git?.base) bases[w.id] = t
+    }
+    await mergeTopic(topicId, false, bases)
+    return
+  }
+  const name = state.topics.find((t) => t.id === topicId)?.name ?? ''
+  askSend(name, ws)
+}
+
+/** Pushes each branch and opens a pull request for it into where it lands, then asks about the merge. */
+function askSend(title: string, ws: Workspace[]): void {
   // §5 — the topic's ticket, asked of Jira while the question is up.
   const ticket = ticketOf(ws[0] ?? null) ? planTicket(ws, 'pr') : null
   const todo = prCandidates(ws).filter((w) => !prStatus[w.id]?.pr || !['open', 'draft'].includes(prStatus[w.id]!.pr!.state))
   if (!todo.length) {
-    toast('error', 'Nothing to open a pull request for', { lines: ['No repository here has commits its base does not.'] })
+    toast('error', 'Nothing to send', { lines: ['No repository here has commits its base does not.'] })
     return
   }
   const host = prStatus[todo[0]!.id]?.host
   const where = host === 'bitbucket' ? 'Bitbucket' : host === 'github' ? 'GitHub' : 'the host'
-  // §4 — where each request goes: its base unless picked otherwise on its row.
-  const target = (w: Workspace) => asking()?.into?.rows.find((r) => r.id === w.id)?.value || w.git!.base!
   const asking = () => state.pendingConfirm
-  const titleFor = () =>
-    todo.length === 1 ? 'Open a pull request into ' + target(todo[0]!) + '?' : 'Open ' + todo.length + ' pull requests?'
+  // §4 — where each request goes: what it went to last time, unless picked otherwise on its row.
+  const target = (w: Workspace) => asking()?.into?.rows.find((r) => r.id === w.id)?.value || landingTarget(w)
+  const count = (w: Workspace, onto: string) =>
+    onto === w.git!.base ? w.git!.aheadOfBase + ' commit' + (w.git!.aheadOfBase === 1 ? '' : 's') : undefined
+  // Read before the question is up, then off its rows.
+  let up = false
+  const named = () => namedBranches(todo.map((w) => (up ? target(w) : landingTarget(w))))
+  const verb = () => 'Send to ' + named()
   const into: ConfirmInto = {
-    rows: todo.map((w) => ({
-      id: w.id,
-      name: w.name,
-      value: '',
-      fallback: w.git!.base!,
-      note: w.git!.aheadOfBase + ' commit' + (w.git!.aheadOfBase === 1 ? '' : 's'),
-    })),
+    rows: todo.map((w) => ({ id: w.id, name: w.name, value: '', fallback: landingTarget(w), note: count(w, landingTarget(w)) })),
     options: {},
     loading: true,
-    title: 'Open it into another branch',
+    title: 'Send to another branch',
     pick: (id, name) => {
       const c = asking()
       const row = c?.into?.rows.find((r) => r.id === id)
@@ -7031,25 +7077,23 @@ export function askOpenPr(title: string, ws: Workspace[]): void {
       row.value = name
       // The count is against the base; against another branch it would be a guess.
       const w = todo.find((x) => x.id === id)!
-      row.note = !name || name === w.git!.base ? w.git!.aheadOfBase + ' commit' + (w.git!.aheadOfBase === 1 ? '' : 's') : undefined
-      c.title = titleFor()
+      row.note = count(w, target(w))
+      c.title = verb() + '?'
+      c.verb = verb()
     },
   }
-  state.pendingConfirm = {
-    title: titleFor(),
+  const question: PendingConfirm = {
+    title: verb() + '?',
     quote: title,
     into,
-    body: [
-      'Each branch is pushed to origin first, then the request is opened on ' + where + '. Nothing is merged.',
-    ],
-    verb: todo.length === 1 ? 'Open pull request' : 'Open them',
-    done: todo.length === 1 ? 'Pull request opened' : 'Pull requests opened',
-    doneLines: [],
+    body: ['Pushes and opens a pull request on ' + where + '. The merge is asked next.'],
+    verb: verb(),
+    done: 'Sent',
     danger: false,
     ...(ticket ? { waiting: true } : {}),
     run: async () => {
       prBusy.value = 'open'
-      const asked = state.pendingConfirm
+      const lines: string[] = []
       try {
         for (const w of todo) {
           const subjects = await client.call('git.log', { workspaceId: w.id, limit: (w.git!.aheadOfBase ?? 0) || 1 }).catch(() => [])
@@ -7057,11 +7101,14 @@ export function askOpenPr(title: string, ws: Workspace[]): void {
           const res = await guard(() => client.call('review.open', { workspaceId: w.id, title, body, target: target(w) }))
           if (!res) return false
           if (!res.ok) {
-            toast('error', 'Pull request not opened in ' + w.name, { lines: [res.detail] })
+            toast('error', 'Not sent: ' + w.name, { lines: [res.detail] })
             return false
           }
           if (res.status) prStatus[w.id] = res.status
+          const pr = prStatus[w.id]?.pr
+          lines.push(w.name + ': ' + (pr ? '#' + pr.number + ' into ' + pr.target : 'into ' + target(w)))
         }
+        await rememberLanding(todo, target)
         const t = await ticket
         if (t) {
           const links = todo
@@ -7069,35 +7116,53 @@ export function askOpenPr(title: string, ws: Workspace[]): void {
             .filter((p): p is NonNullable<typeof p> => !!p)
             .map((p) => ({ url: p.url, title: 'Pull request #' + p.number + ': ' + p.title }))
           const line = await moveTicket(t.projectId, { ...t.move, links }, t.topicId)
-          if (line && asked) asked.doneLines = [...(asked.doneLines ?? []), line]
+          if (line) lines.push(line)
         }
-        return true
       } finally {
         prBusy.value = null
       }
+      const opened = (todo.length === 1 ? 'Pull request opened on ' : 'Pull requests opened on ') + where
+      const asked = state.pendingConfirm
+      if (asked) Object.assign(asked, { done: opened, doneLines: lines })
+      // The end of sending is the merge, asked in this question's place; false
+      // keeps the box open on it, so the toast is said here.
+      if (!askMergePr(ws, true)) return true
+      toast('ok', opened, { lines })
+      return false
     },
   }
+  state.pendingConfirm = question
+  up = true
+  const asked = state.pendingConfirm
   fillInto(into, todo)
   void ticket?.then((t) => {
     const c = state.pendingConfirm
-    if (!c || c.verb !== (todo.length === 1 ? 'Open pull request' : 'Open them')) return
+    if (!c || c !== asked) return
     if (t) c.body = [...(c.body ?? []), trackerSentence(t.move, true)]
     c.waiting = false
   })
 }
 
-export function askMergePr(ws: Workspace[]): void {
+/**
+ * Merges the open pull requests on the host. `next`: asked straight after
+ * sending, as the end of it ("Complete the merge?"), where no is "Not now"
+ * and the request stays open for review.
+ */
+export function askMergePr(ws: Workspace[], next = false): boolean {
   const open = ws.filter((w) => prStatus[w.id]?.pr?.state === 'open')
-  if (!open.length) return
+  if (!open.length) return false
   const ticket = ticketOf(open[0] ?? null) ? planTicket(open, 'merge') : null
   const one = open.length === 1 ? prStatus[open[0]!.id]!.pr! : null
+  const where = prStatus[open[0]!.id]?.host === 'bitbucket' ? 'Bitbucket' : 'GitHub'
+  const verb = one ? 'Merge #' + one.number : 'Merge them'
   state.pendingConfirm = {
-    title: one ? 'Merge #' + one.number + ' into ' + one.target + '?' : 'Merge ' + open.length + ' pull requests?',
+    title: next ? 'Complete the merge?' : one ? 'Merge #' + one.number + ' into ' + one.target + '?' : 'Merge ' + open.length + ' pull requests?',
     body: [
-      'Merged on the host with a merge commit. The branch stays.',
-      ...open.map((w) => { const p = prStatus[w.id]!.pr!; return w.name + ': #' + p.number + ' into ' + p.target }),
+      'Merged on ' + where + ' with a merge commit. The branch stays.',
+      ...(one && !next ? [] : open.map((w) => { const p = prStatus[w.id]!.pr!; return w.name + ': #' + p.number + ' into ' + p.target })),
     ],
-    verb: one ? 'Merge #' + one.number : 'Merge them',
+    verb,
+    ...(next ? { cancel: 'Not now' } : {}),
     done: 'Merged',
     doneLines: [],
     danger: false,
@@ -7128,10 +7193,11 @@ export function askMergePr(ws: Workspace[]): void {
   }
   void ticket?.then((t) => {
     const c = state.pendingConfirm
-    if (!c || c.verb !== (one ? 'Merge #' + one.number : 'Merge them')) return
+    if (!c || c.verb !== verb) return
     if (t) c.body = [...(c.body ?? []), trackerSentence(t.move)]
     c.waiting = false
   })
+  return true
 }
 
 export function openPrPage(url: string): void {

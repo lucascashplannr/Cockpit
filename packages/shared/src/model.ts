@@ -93,8 +93,6 @@ export interface ReviewStatus {
   pr: PullRequest | null
   /** Why it could not be read, said once. */
   error: string | null
-  /** Whether Cockpit may merge it (`ProjectSettings.mergeHere`). */
-  mergeHere: boolean
 }
 
 /** §3.7 — one side of a conflict, named by its branch rather than ours/theirs. */
@@ -917,16 +915,13 @@ export interface ProjectSettings {
    */
   skillsOff: string[]
   /**
-   * §4 — how a topic's work reaches its base. `send`: Send to merges it here,
-   * as it always has. `pr`: a pull request is opened on the host, and the
-   * base is reached through it.
+   * §4 — where each repository's work last went, keyed by `Workspace.repoName`:
+   * the branch Send to starts from next time, until another is picked. Unset
+   * means the topic's base. Send to is one act everywhere: it pushes, opens a
+   * pull request when origin is on GitHub or Bitbucket, and asks whether to
+   * complete the merge.
    */
-  landing: 'send' | 'pr'
-  /**
-   * With `pr`: whether Cockpit offers to merge the pull request itself. Off
-   * where someone else reviews and merges, which is the point of the request.
-   */
-  mergeHere: boolean
+  landsOn: Record<string, string>
 }
 
 export interface Project {

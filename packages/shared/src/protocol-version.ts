@@ -146,8 +146,13 @@
  *
  * 2.45 — `repo.mark` and `Workspace.mark`: a status and note on a repository's
  * own checkout, kept until changed. An older core answers `unknown_method`.
+ *
+ * 2.46 — Send to is one act: `ProjectSettings.landing` and `mergeHere` are
+ * gone, `landsOn` remembers where each repository was last sent, and
+ * `review.merge` no longer asks the project. An older core drops `landsOn`
+ * and refuses the merge.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 45 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 46 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

@@ -24,8 +24,7 @@ export const PROJECT_DEFAULTS: ProjectSettings = {
   logo: null,
   repoMarks: {},
   skillsOff: [],
-  landing: 'send',
-  mergeHere: false,
+  landsOn: {},
 }
 
 /**
@@ -172,8 +171,7 @@ export function projectSettings(root: string): ProjectSettings {
     logo: row?.settings?.logo ?? PROJECT_DEFAULTS.logo,
     repoMarks: row?.settings?.repoMarks ?? PROJECT_DEFAULTS.repoMarks,
     skillsOff: row?.settings?.skillsOff ?? PROJECT_DEFAULTS.skillsOff,
-    landing: row?.settings?.landing === 'pr' ? 'pr' : 'send',
-    mergeHere: row?.settings?.mergeHere === true,
+    landsOn: row?.settings?.landsOn ?? PROJECT_DEFAULTS.landsOn,
   }
 }
 
@@ -207,6 +205,9 @@ export function setProjectSettings(root: string, patch: Partial<ProjectSettings>
     }
     next.repoMarks = marks
     next.skillsOff = [...new Set(next.skillsOff.map((x) => x.trim()).filter(Boolean))].sort()
+    const lands: Record<string, string> = {}
+    for (const [repo, b] of Object.entries(next.landsOn)) if (b?.trim()) lands[repo] = b.trim()
+    next.landsOn = lands
     row.settings = {
       ...(next.defaultBranch ? { defaultBranch: next.defaultBranch } : {}),
       ...(Object.keys(guarded).length ? { protectedBranches: guarded } : {}),
@@ -216,8 +217,7 @@ export function setProjectSettings(root: string, patch: Partial<ProjectSettings>
       ...(next.logo ? { logo: next.logo } : {}),
       ...(Object.keys(marks).length ? { repoMarks: marks } : {}),
       ...(next.skillsOff.length ? { skillsOff: next.skillsOff } : {}),
-      ...(next.landing === 'pr' ? { landing: 'pr' as const } : {}),
-      ...(next.landing === 'pr' && next.mergeHere ? { mergeHere: true } : {}),
+      ...(Object.keys(lands).length ? { landsOn: lands } : {}),
     }
     if (!Object.keys(row.settings!).length) delete row.settings
     out = next

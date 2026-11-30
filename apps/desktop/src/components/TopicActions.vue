@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onUnmounted, watch } from 'vue'
-import { ArrowUp, GitCompareArrows, GitMerge, GitPullRequest, GitPullRequestCreate, LoaderCircle, TriangleAlert } from '@lucide/vue'
+import { ArrowUp, GitCompareArrows, GitMerge, GitPullRequest, LoaderCircle, TriangleAlert } from '@lucide/vue'
 import OverflowMenu from './OverflowMenu.vue'
 import ServerSwitch from './ServerSwitch.vue'
 import type { ListGroup } from '../core/store.js'
 import {
-  busyAmong, busyVerb, busyWord, mergeTopic, pushCount, pushTopic, rebaseTopic, rerunTopicSetup, showSetupLog, state,
-  askMergePr, askOpenPr, landingOf, openPrPage, prBusy, prStatus, refreshReview, topicStops,
+  busyAmong, busyVerb, busyWord, pushCount, pushTopic, rebaseTopic, rerunTopicSetup, showSetupLog, state,
+  askMergePr, landingTarget, openPrPage, prBusy, prStatus, refreshReview, sendTopic, topicStops,
 } from '../core/store.js'
 
 /**
@@ -45,27 +45,25 @@ const ahead = computed(() => ws.value.reduce((n, w) => n + pushCount(w.git), 0))
  */
 const stopped = computed(() => (f.value ? topicStops(f.value.id).length > 0 : false))
 
-/* ── §5 — where the project lands by pull request ─────────────────────────
+/* ── §5 — sending through a pull request ──────────────────────────────────
  *
- * Send to gives way to the request: Open PR while there is none, then the
- * request itself — its number, and the one thing about it that wants you
- * (conflicts, failing checks, changes asked for, approved). Resolve brings
- * the base in by merge when it conflicts; Merge is there only on a project
- * that merges its own requests.
+ * Where origin is on GitHub or Bitbucket, Send to opens a request and asks
+ * about the merge after; while one is open the bar shows the request itself:
+ * its number, and the one thing about it that wants you (conflicts, failing
+ * checks, changes asked for, approved). Resolve brings the base in by merge
+ * when it conflicts; Merge completes it, asked every time.
  */
-const landing = computed(() => landingOf(f.value?.projectId))
 const repoIds = computed(() => ws.value.filter((w) => !!w.repo).map((w) => w.id))
 /** A repository on neither host has nothing to open a request on: Send to stays. */
 const hostless = computed(() => {
   const rs = repoIds.value.map((id) => prStatus[id]).filter((r) => !!r)
   return rs.length > 0 && rs.every((r) => !r.host)
 })
-const asksPr = computed(() => landing.value.landing === 'pr')
-const byPr = computed(() => asksPr.value && !hostless.value)
+const byPr = computed(() => !hostless.value)
 
 let timer: ReturnType<typeof setInterval> | null = null
 watch(
-  () => (asksPr.value ? repoIds.value.join(',') : ''),
+  () => repoIds.value.join(','),
   (ids) => {
     if (timer) clearInterval(timer)
     timer = null
@@ -108,7 +106,7 @@ const prTitle = computed(() =>
     .join('\n\n') + '\n\nOpen on ' + (live.value[0]?.host === 'bitbucket' ? 'Bitbucket' : 'GitHub'),
 )
 const canMergePr = computed(
-  () => landing.value.mergeHere && live.value.length > 0 && !prConflicts.value && live.value.every((p) => p.state === 'open'),
+  () => live.value.length > 0 && !prConflicts.value && live.value.every((p) => p.state === 'open'),
 )
 function openPrs(): void {
   for (const p of live.value) openPrPage(p.url)
@@ -158,13 +156,21 @@ const togglable = computed(() => !!f.value && !f.value.derived && f.value.state 
  */
 const base = computed(() => ws.value.find((w) => w.git?.base)?.git?.base ?? null)
 
-/** Falls back to the generic noun rather than inventing a branch name. */
-const sendLabel = computed(() => (base.value ? 'Send to ' + base.value : 'Send to the base'))
+/**
+ * Named after where it goes: the branch each repository went to last time,
+ * else its base. Never "the base": Send to dev is the whole point.
+ */
+const targets = computed(() => [
+  ...new Set(ws.value.filter((w) => !!w.repo && !!w.git?.branch).map((w) => landingTarget(w)).filter(Boolean)),
+])
+const sendLabel = computed(() => (targets.value.length ? 'Send to ' + targets.value.join(', ') : 'Send'))
 const catchUpFrom = computed(() => (base.value ? 'from ' + base.value : 'from the base'))
 
 const mergeTitle = computed(() => {
-  if (dirty.value) return 'Commit first — sending refuses over uncommitted changes'
-  return sendLabel.value + ' — ' + toLand.value + ' commit(s), one --no-ff merge per repository'
+  if (dirty.value) return 'Commit first: sending refuses over uncommitted changes'
+  return byPr.value
+    ? reviewError.value ?? 'Push and open a pull request, then choose whether to merge'
+    : toLand.value + ' commit(s), one merge per repository'
 })
 
 /**
@@ -255,68 +261,58 @@ const prepTitle = computed(() => {
       </template>
     </button>
 
-    <!-- §5 — the pull request, on a project that lands through one. -->
-    <template v-if="byPr">
-      <template v-if="live.length">
-        <button class="btn ghost prchip" :class="prWord.cls" :title="prTitle" @click="openPrs">
-          <GitPullRequest /><span class="vl">{{ prLabel }}</span><span class="pw">{{ prWord.text }}</span>
-        </button>
-        <button
-          v-if="prConflicts"
-          class="btn ghost nudge"
-          :disabled="!!busyOp"
-          :title="'Merge ' + (base ?? 'the base') + ' into the branch and resolve here, then push. Nothing the reviewer read is rewritten.'"
-          @click="rebaseTopic(f!.id)"
-        >
-          <GitCompareArrows /><span class="vl">Resolve</span>
-        </button>
-        <button
-          v-else-if="canMergePr"
-          class="btn ghost ready"
-          :disabled="!!busyOp || !!prBusy"
-          title="Merge on the host with a merge commit"
-          @click="askMergePr(ws)"
-        >
-          <LoaderCircle v-if="prBusy === 'merge'" class="spin" /><GitMerge v-else /><span class="vl">Merge</span>
-        </button>
-      </template>
-      <button
-        v-else-if="canMerge"
-        class="btn ghost"
-        :class="{ ready: !dirty }"
-        :disabled="!!busyOp || !!prBusy || dirty > 0"
-        :title="dirty ? 'Commit first: a pull request carries commits, not uncommitted changes' : reviewError ?? 'Push and open a pull request into ' + (base ?? 'the base')"
-        @click="askOpenPr(f!.name, ws)"
-      >
-        <LoaderCircle v-if="prBusy === 'open'" class="spin" /><GitPullRequestCreate v-else /><span class="vl">Open PR</span>
-        <span v-if="toLand" class="cnt">{{ toLand }}</span>
+    <!-- §5 — an open pull request stands where Send to was: its number and
+         the one thing about it that wants you, then Resolve or Merge. -->
+    <template v-if="byPr && live.length">
+      <button class="btn ghost prchip" :class="prWord.cls" :title="prTitle" @click="openPrs">
+        <GitPullRequest /><span class="vl">{{ prLabel }}</span><span class="pw">{{ prWord.text }}</span>
       </button>
       <button
-        v-else-if="merged.length"
-        class="btn ghost prchip good"
-        :title="'Merged into ' + merged[0]!.target + '. Open on the host'"
-        @click="openPrPage(merged[0]!.url)"
+        v-if="prConflicts"
+        class="btn ghost nudge"
+        :disabled="!!busyOp"
+        :title="'Merge ' + (base ?? 'the base') + ' into the branch and resolve here, then push. Nothing the reviewer read is rewritten.'"
+        @click="rebaseTopic(f!.id)"
       >
-        <GitMerge /><span class="vl">#{{ merged[0]!.number }}</span><span class="pw">Merged</span>
+        <GitCompareArrows /><span class="vl">Resolve</span>
+      </button>
+      <button
+        v-else-if="canMergePr"
+        class="btn ghost ready"
+        :disabled="!!busyOp || !!prBusy"
+        title="Complete the merge on the host, with a merge commit"
+        @click="askMergePr(ws)"
+      >
+        <LoaderCircle v-if="prBusy === 'merge'" class="spin" /><GitMerge v-else /><span class="vl">Merge</span>
       </button>
     </template>
 
-    <!-- §4 — the step the lifecycle was missing: the branch goes onto the
-         base, in every repository the topic spans. Green once there is
-         something committed to send and nothing in the way of sending it. -->
+    <!-- §4 — the step the lifecycle was missing: the branch goes where it
+         lands, in every repository the topic spans. Through a pull request
+         where origin takes one, then the merge is asked; here otherwise.
+         Green once there is something committed to send and nothing in the
+         way of sending it. -->
     <button
-      v-if="!byPr && (canMerge || op === 'merge')"
+      v-else-if="canMerge || op === 'merge'"
       class="btn ghost"
       :class="{ ready: !dirty, working: op === 'merge' }"
-      :disabled="!!busyOp"
+      :disabled="!!busyOp || !!prBusy || (byPr && dirty > 0)"
       :title="op === 'merge' ? 'Merging…' : mergeTitle"
-      @click="mergeTopic(f!.id, false)"
+      @click="sendTopic(f!.id, ws)"
     >
-      <template v-if="op === 'merge'"><LoaderCircle class="spin" /><span class="vl">Merging…</span></template>
+      <template v-if="op === 'merge' || prBusy === 'open'"><LoaderCircle class="spin" /><span class="vl">Sending…</span></template>
       <template v-else>
         <GitMerge /><span class="vl">{{ sendLabel }}</span>
         <span v-if="toLand" class="cnt">{{ toLand }}</span>
       </template>
+    </button>
+    <button
+      v-else-if="byPr && merged.length"
+      class="btn ghost prchip good"
+      :title="'Merged into ' + merged[0]!.target + '. Open on the host'"
+      @click="openPrPage(merged[0]!.url)"
+    >
+      <GitMerge /><span class="vl">#{{ merged[0]!.number }}</span><span class="pw">Merged</span>
     </button>
     <!-- One plan across every repository it spans, stopping at the first
          conflict and keeping what already replayed. -->
@@ -341,10 +337,7 @@ const prepTitle = computed(() => {
       <button :disabled="!canPush" @click="pushTopic(f!.id)">
         <ArrowUp /> Push
       </button>
-      <button v-if="byPr" :disabled="!canMerge || live.length > 0" @click="askOpenPr(f!.name, ws)">
-        <GitPullRequestCreate /> Open PR
-      </button>
-      <button :disabled="!canMerge" @click="mergeTopic(f!.id, false)">
+      <button :disabled="!canMerge || (byPr && live.length > 0)" @click="sendTopic(f!.id, ws)">
         <GitMerge /> {{ sendLabel }}
       </button>
       <button v-if="byPr" @click="refreshReview(repoIds, true)">
