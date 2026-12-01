@@ -104,7 +104,7 @@ export class CoreClient {
             this.rejected =
               'the service speaks protocol v' + msg.protocol.major +
               ', this window speaks v' + PROTOCOL_VERSION.major +
-              '. Restart the service — it is running an older build.'
+              '. Restart the service: it is running an older build.'
             this.h.onState('incompatible', this.rejected)
             ws.close()
             return

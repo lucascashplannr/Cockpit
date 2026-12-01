@@ -1,64 +1,71 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { CircleCheck, CircleX, FolderOpen, RefreshCw, TriangleAlert } from '@lucide/vue'
+import { ChevronRight, FolderOpen, RefreshCw } from '@lucide/vue'
+import { HISTORY_DAYS } from '@cockpit/shared'
 import {
-  client, readLogs, refreshStatus, restartCore, revealLogs, serviceStale, state,
+  readLogs, refreshStatus, restartCore, revealLabel, revealLogs, saveSettings, serviceStale, state,
 } from '../core/store.js'
 import type { LogTail } from '../core/store.js'
 
 /**
  * §13 — the service runs apart from the window, which is what lets agents and
- * servers survive it, and also what makes it invisible: which build it is,
- * what PATH it hands to `claude`, and what it printed on the way to failing
- * were all questions that needed a terminal. This answers them from the
- * window, and puts the one fix most of them have — restart it — beside them.
+ * servers survive it, and also what makes it invisible: which build it is and
+ * what it printed on the way to failing were questions that needed a terminal.
+ * This answers them from the window, with the one fix most of them have,
+ * restart it, on the first row.
  *
- * A section of Settings, not a sheet of its own: it was one, drawn by hand
- * with its own scrim and head, and a fifth glyph at the foot of the rail.
+ * A section of Settings, drawn in its rows: one fact per row, the words on the
+ * left and the value or the control on the right. The log is folded away
+ * unless something is wrong, which is the only time it is read.
  */
 
-type Engine = { id: string; available: boolean; bin: string }
-
-const engines = ref<Engine[] | null>(null)
 const logs = ref<{ service: LogTail | null; app: LogTail | null }>({ service: null, app: null })
 const which = ref<'service' | 'app'>('service')
-const loading = ref(false)
-const restarting = ref(false)
 const pre = ref<HTMLElement | null>(null)
-
-async function load() {
-  loading.value = true
-  const [, eng, l] = await Promise.all([
-    refreshStatus(),
-    client.call('agent.engines', undefined).catch(() => null),
-    readLogs(),
-  ])
-  engines.value = eng
-  logs.value = l
-  loading.value = false
-  // The end of a log is the part being looked for.
-  await nextTick()
-  if (pre.value) pre.value.scrollTop = pre.value.scrollHeight
-}
-
-onMounted(() => void load())
-
-watch(which, async () => {
-  await nextTick()
-  if (pre.value) pre.value.scrollTop = pre.value.scrollHeight
-})
 
 const reachable = computed(() => state.connection === 'connected' || state.connection === 'outdated')
 const s = computed(() => (reachable.value ? state.status : null))
 const h = computed(() => state.hostInfo)
+const trouble = computed(() => !reachable.value || serviceStale.value)
+const logsOpen = ref(trouble.value)
+
+async function load() {
+  const [, l] = await Promise.all([refreshStatus(), readLogs()])
+  logs.value = l
+  await toEnd()
+}
+onMounted(() => void load())
+
+/** The end of a log is the part being looked for. */
+async function toEnd() {
+  await nextTick()
+  if (pre.value) pre.value.scrollTop = pre.value.scrollHeight
+}
+watch([which, logsOpen], () => void toEnd())
+watch(trouble, (t) => {
+  if (t) logsOpen.value = true
+})
 
 const current = computed(() => (which.value === 'service' ? logs.value.service : logs.value.app))
 
-const pathEntries = computed(() => (s.value?.path ? s.value.path.split(/[:;]/).filter(Boolean) : []))
+/** `/Users/me/.cockpit` → `~/.cockpit`: the home folder is the one part that never helps. */
+function tilde(p: string): string {
+  return p.replace(/^\/(Users|home)\/[^/]+/, '~')
+}
+
+/** Long paths lose their middle, never their end: the end is the folder's name. */
+function short(p: string): string {
+  const t = tilde(p)
+  return t.length > 46 ? t.slice(0, 14) + '…' + t.slice(-31) : t
+}
+
+function build(b: string | undefined): string {
+  return b === 'packaged' ? 'installed app' : b === 'source' ? 'from source' : 'unknown build'
+}
 
 function since(ts: number): string {
   const sec = Math.max(0, Math.round((Date.now() - ts) / 1000))
-  if (sec < 60) return sec + 's'
+  if (sec < 60) return sec + ' s'
   const min = Math.round(sec / 60)
   if (min < 60) return min + ' min'
   const hr = Math.floor(min / 60)
@@ -72,240 +79,158 @@ function size(n: number): string {
   return (n / 1024 / 1024).toFixed(1) + ' MB'
 }
 
-async function restart() {
-  if (restarting.value) return
-  restarting.value = true
-  await restartCore()
-  restarting.value = false
-  await load()
+const plural = (n: number, one: string, many: string) => n + ' ' + (n === 1 ? one : many)
+
+/** 365 reads as a year; the rest as days. */
+const HISTORY = HISTORY_DAYS.map((d) => ({ d, label: d === 365 ? '1 year' : d + ' days' }))
+async function setHistory(d: number) {
+  if (state.settings && d !== state.settings.journalRetentionDays) await saveSettings({ journalRetentionDays: d })
 }
 
+async function restart() {
+  await restartCore()
+  await load()
+}
 </script>
 
 <template>
   <div class="svc">
-    <div class="top">
-      <span class="pill" :class="reachable ? (serviceStale ? 'warn' : 'ok') : 'bad'">
-        <i class="dot" />
-        {{ reachable ? (serviceStale ? 'running an older version' : 'running') : 'unreachable' }}
-      </span>
-      <span class="grow" />
-      <button class="icon-btn" title="Read it again" :disabled="loading" @click="load">
-        <RefreshCw class="sm" :class="{ spin: loading }" />
-      </button>
+    <!-- Status: what is running, and the fix. -->
+    <div class="row">
+      <div class="txt">
+        <span class="t">
+          <i class="dot" :class="!reachable ? 'bad' : serviceStale ? 'warn' : 'ok'" />
+          {{ !reachable ? 'Not answering' : serviceStale ? 'Running an older version' : 'Running' }}
+        </span>
+        <span v-if="!reachable" class="d">
+          Nothing answers on port {{ h?.port ?? '?' }}. Restart starts it again.
+        </span>
+        <span v-else-if="serviceStale" class="d warn">
+          The service is {{ s?.version }}, this window is {{ h?.version }}. Restart it to update it.
+        </span>
+        <span
+          v-else-if="s"
+          class="d"
+          :title="'pid ' + s.pid + ' · protocol ' + s.protocol.major + '.' + s.protocol.minor + (s.runtime ? ' · Node ' + s.runtime : '')"
+        >
+          {{ s.version }}, {{ build(s.build) }}. Up {{ since(s.startedAt) }} on port {{ s.port ?? h?.port }}.
+        </span>
+      </div>
       <button
-        class="btn small"
-        :class="serviceStale || !reachable ? 'primary' : ''"
-        :disabled="restarting"
+        class="btn"
+        :class="{ primary: trouble }"
+        :disabled="state.restarting"
         title="Ends the conversations running now. Servers keep running."
         @click="restart"
       >
-        <RefreshCw :class="{ spin: restarting }" />{{ restarting ? 'Restarting…' : 'Restart the service' }}
+        <RefreshCw :class="{ spin: state.restarting }" />{{ state.restarting ? 'Restarting…' : 'Restart' }}
       </button>
     </div>
 
-        <div v-if="serviceStale" class="note warn">
-          <TriangleAlert class="sm" />
-          <span>
-            This window is Cockpit <b>{{ h?.version }}</b>, but the service was started by
-            <b>{{ s?.version }}</b> and kept running across the update. Restart it to use this
-            version's service.
-          </span>
-        </div>
-        <div v-else-if="!reachable" class="note bad">
-          <CircleX class="sm" />
-          <span>
-            Nothing answers on port {{ h?.port ?? '—' }}. The service log below says why it
-            stopped, or why it did not start.
-          </span>
-        </div>
+    <div v-if="s" class="row">
+      <div class="txt"><span class="t">Running now</span></div>
+      <span class="val">
+        {{ plural(s.activeProcesses, 'server', 'servers') }} · {{ plural(s.activeLeases, 'agent', 'agents') }}
+      </span>
+    </div>
 
-        <section class="grid">
-          <div class="cell">
-            <span class="lbl">This window</span>
-            <span class="val">{{ h?.version ?? '—' }}</span>
-            <span class="sub">{{ h ? (h.build === 'packaged' ? 'installed app' : 'from source') : 'no host' }}</span>
-          </div>
-          <div class="cell">
-            <span class="lbl">The service</span>
-            <span class="val" :class="{ warn: serviceStale }">{{ s?.version ?? '—' }}</span>
-            <span class="sub" :title="s ? 'Protocol ' + s.protocol.major + '.' + s.protocol.minor : undefined">
-              {{ s ? (s.build === 'packaged' ? 'installed app' : s.build === 'source' ? 'from source' : 'unknown build') : '—' }}
-            </span>
-          </div>
-          <div class="cell">
-            <span class="lbl">Up for</span>
-            <span class="val">{{ s ? since(s.startedAt) : '—' }}</span>
-            <span class="sub" :title="s ? 'pid ' + s.pid : undefined">{{ s ? 'port ' + (s.port ?? h?.port) : '—' }}</span>
-          </div>
-          <div class="cell">
-            <span class="lbl">Running</span>
-            <span class="val">{{ s ? s.activeProcesses : '—' }}</span>
-            <span class="sub" :title="s ? 'Node ' + (s.runtime ?? '?') : undefined">{{ s ? s.activeLeases + ' agent leases' : '—' }}</span>
-          </div>
-        </section>
+    <div class="row">
+      <div class="txt">
+        <span
+          class="t"
+          :title="'The database, attachments, Undo\'s snapshots and logs.' + (h?.build === 'source' ? ' Development keeps its own, apart from the installed app\'s.' : '')"
+        >Data folder</span>
+      </div>
+      <code class="mono val path" :title="s?.home ?? h?.home">{{ short(s?.home ?? h?.home ?? '?') }}</code>
+    </div>
 
-        <section class="field">
-          <span class="lbl" :title="'The database, attachments, checkpoints and logs.' + (h?.build === 'source' ? ' Development keeps its own, apart from the installed app\'s.' : '')">Data</span>
-          <code class="mono path">{{ s?.home ?? h?.home ?? '—' }}</code>
-          </section>
+    <div v-if="state.settings" class="row">
+      <div class="txt">
+        <span
+          class="t"
+          title="The journal and Undo's snapshots. Older ones are cleared once a day; the Usage counts are kept."
+        >Keep history for</span>
+      </div>
+      <div class="seg">
+        <button
+          v-for="o in HISTORY"
+          :key="o.d"
+          :class="{ on: state.settings.journalRetentionDays === o.d }"
+          @click="setHistory(o.d)"
+        >{{ o.label }}</button>
+      </div>
+    </div>
 
-        <section class="field">
-          <span class="lbl">Agents</span>
-          <div v-if="engines" class="engines">
-            <div v-for="e in engines" :key="e.id" class="engine" :class="{ off: !e.available }">
-              <CircleCheck v-if="e.available" class="sm ok" />
-              <CircleX v-else class="sm bad" />
-              <span class="name">{{ e.id }}</span>
-              <code class="mono">{{ e.available ? e.bin : 'not found on the service\'s PATH' }}</code>
-            </div>
+    <!-- Logs: folded, unless the service is in trouble. -->
+    <div class="row stack last">
+      <div class="head-row">
+        <button class="fold" :class="{ open: logsOpen }" @click="logsOpen = !logsOpen">
+          <ChevronRight class="sm" /><span class="t">Logs</span>
+        </button>
+        <span class="grow" />
+        <template v-if="logsOpen">
+          <span v-if="current && !current.missing" class="size">{{ size(current.size) }}</span>
+          <div class="seg">
+            <button :class="{ on: which === 'service' }" @click="which = 'service'">Service</button>
+            <button :class="{ on: which === 'app' }" @click="which = 'app'">App</button>
           </div>
-          <span v-else class="help">{{ reachable ? 'Asking the service…' : '—' }}</span>
-          <details v-if="pathEntries.length" class="pathlist">
-            <summary>PATH the service gives agents and servers · {{ pathEntries.length }} folders</summary>
-            <code v-for="(p, i) in pathEntries" :key="i" class="mono">{{ p }}</code>
-          </details>
-        </section>
-
-        <section class="field logs">
-          <div class="logbar">
-            <span class="lbl">Logs</span>
-            <div class="seg">
-              <button :class="{ on: which === 'service' }" @click="which = 'service'">Service</button>
-              <button :class="{ on: which === 'app' }" @click="which = 'app'">App</button>
-            </div>
-            <span class="grow" />
-            <span v-if="current && !current.missing" class="sub">{{ size(current.size) }}</span>
-            <button class="btn ghost small" @click="revealLogs"><FolderOpen />Show in folder</button>
-          </div>
-          <pre ref="pre" class="mono log">{{
-            current
-              ? current.missing
-                ? 'Nothing written yet — ' + current.path
-                : current.text || '(empty)'
-              : which === 'service' && !reachable
-                ? 'The service is not answering, so it cannot send its log. It is in ' + (h?.coreLog ?? 'the logs folder') + '.'
-                : 'No log available here.'
-          }}</pre>
-          <code v-if="current" class="mono sub">{{ current.path }}</code>
-        </section>
+        </template>
+        <button class="icon-btn" :title="revealLabel + ': the logs folder'" @click="revealLogs"><FolderOpen class="sm" /></button>
+      </div>
+      <pre v-if="logsOpen" ref="pre" class="mono log" :title="current?.path">{{
+        current
+          ? current.missing
+            ? 'Nothing written yet.'
+            : current.text || '(empty)'
+          : which === 'service' && !reachable
+            ? 'The service is not answering, so it cannot send its log. Open the logs folder to read it.'
+            : 'No log here.'
+      }}</pre>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.svc { display: flex; flex-direction: column; gap: 18px; padding-bottom: 14px; }
-.top { display: flex; align-items: center; gap: 8px; }
+/* Settings' own rows (SettingsDialog), so this section reads as one of them. */
+.svc { display: flex; flex-direction: column; padding-bottom: 14px; }
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line-overlay);
+}
+.row:first-child { padding-top: 0; }
+.row.last { border-bottom: none; }
+.row.stack { flex-direction: column; align-items: stretch; gap: 10px; }
+.head-row { display: flex; align-items: center; gap: 10px; }
+.txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.t { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.d { font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); }
+.d.warn { color: var(--warn); }
 .grow { flex: 1; }
+.row > .seg, .row > .btn { flex: none; }
 
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: 4px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-}
-.pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.pill.ok { color: var(--ok, var(--text-muted)); }
-.pill.warn { color: var(--warn); }
-.pill.bad { color: var(--danger); }
+.val { flex: none; font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.path { font-size: var(--fs-xs); white-space: nowrap; }
 
-.note {
-  display: flex;
-  gap: 9px;
-  align-items: flex-start;
-  padding: 10px 12px;
-  border-radius: var(--radius-md, 8px);
-  border: 1px solid var(--line);
-  background: var(--bg-sunken);
-  font-size: var(--fs-sm, 13px);
-  line-height: 1.55;
-  color: var(--text-muted);
-}
-.note .lucide { flex: none; margin-top: 2px; }
-.note.warn .lucide { color: var(--warn); }
-.note.bad .lucide { color: var(--danger); }
-.note b { color: var(--text); font-weight: 600; }
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.dot.ok { background: var(--ok); }
+.dot.warn { background: var(--warn); }
+.dot.bad { background: var(--danger); }
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md, 8px);
-  background: var(--line);
-  overflow: hidden;
-}
-@media (max-width: 720px) {
-  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-.cell {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 10px 12px;
-  background: var(--overlay);
-  min-width: 0;
-}
-.val { font-size: var(--fs-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
-.val.warn { color: var(--warn); }
-.sub { font-size: var(--fs-xs); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.field { display: flex; flex-direction: column; gap: 7px; }
-.lbl { font-size: var(--fs-sm); font-weight: 500; color: var(--text-muted); }
-.cell .lbl { font-size: var(--fs-xs); }
-.help { font-size: var(--fs-xs); color: var(--text-dim); line-height: 1.6; }
-.path { font-size: var(--fs-xs); color: var(--text-muted); word-break: break-all; }
-
-.engines { display: flex; flex-direction: column; gap: 4px; }
-.engine {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--fs-sm, 13px);
-}
-.engine .name { width: 56px; flex: none; font-weight: 550; }
-.engine code { font-size: var(--fs-xs); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.engine.off code { color: var(--danger); }
-.lucide.ok { color: var(--ok, var(--accent)); }
-.lucide.bad { color: var(--danger); }
-
-.pathlist { font-size: var(--fs-xs); color: var(--text-dim); }
-.pathlist summary { cursor: default; user-select: none; }
-.pathlist code { display: block; padding: 1px 0 1px 14px; color: var(--text-muted); word-break: break-all; }
-
-.logbar { display: flex; align-items: center; gap: 10px; }
-.seg {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--bg-sunken);
-  border: 1px solid var(--line);
-}
-.seg button {
-  height: 22px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-dim);
-  font: inherit;
-  font-size: var(--fs-xs);
-}
-.seg button.on { background: var(--overlay); color: var(--text); box-shadow: var(--shadow-sm, none); }
-.btn.small { height: 24px; padding: 0 10px; font-size: var(--fs-xs); }
-.btn.small .lucide { width: 12px; height: 12px; }
+.fold { display: inline-flex; align-items: center; gap: 4px; margin-left: -4px; color: var(--text-dim); }
+.fold .lucide { transition: transform var(--dur-1) var(--ease-soft); }
+.fold.open .lucide { transform: rotate(90deg); }
+.size { font-size: var(--fs-xs); color: var(--text-dim); }
 
 .log {
   margin: 0;
-  height: 220px;
+  height: 200px;
   overflow: auto;
   padding: 10px 12px;
-  border-radius: var(--radius-md, 8px);
-  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-soft);
   background: var(--bg-sunken);
   font-size: 11.5px;
   line-height: 1.55;
@@ -314,5 +239,4 @@ async function restart() {
   word-break: break-word;
   user-select: text;
 }
-
 </style>

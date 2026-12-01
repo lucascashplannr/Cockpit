@@ -1,20 +1,55 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import {
-  Check, ChevronDown, CircleAlert, CircleCheck, CircleStop, Clock, Copy, GitFork, Hand, Info,
-  MessageSquareDot, Play, RefreshCw, Save, Server, TriangleAlert, Trash2, Undo2, X,
+  Check, ChevronDown, CircleAlert, CircleCheck, CircleStop, Clock, Copy, GitFork, Hand, Info, LoaderCircle,
+  MessageSquareDot, Play, RefreshCw, Save, Server, TriangleAlert, Trash2, Undo2, Unplug, X,
 } from '@lucide/vue'
 import type { ToastItem } from '../core/store.js'
-import { dismissToast, holdToast, state } from '../core/store.js'
+import { dismissToast, holdToast, openService, restartCore, serviceStale, state } from '../core/store.js'
 
 /**
- * §12 — what the window says back, in the one corner nothing else wants.
+ * §12 — what the window says back, in the bottom-right corner, growing upward
+ * so the newest message is the one nearest the eye.
  *
- * Bottom centre and bottom right both belong to the composer, and the top
- * centre to the connection banner. This sits over the tail of the workspace
- * list, clear of the rail's own controls, and grows upward so the newest
- * message is the one nearest the eye.
+ * §13 — and where the service says it is in trouble: "état « noyau
+ * injoignable » visible dans l'interface avec relance". That used to be a pill
+ * at the top centre, drawn its own way; it is a card here now, pinned to the
+ * corner under the others, because it is the same kind of thing — the window
+ * telling you something — and it should look like it.
  */
+
+/**
+ * The service's own card. Not a toast in `state.toasts`: it does not expire,
+ * it follows the connection as it changes, and it carries two verbs. Every
+ * broken state has the same fix, Restart, which starts a service that is
+ * gone, replaces one that is frozen and updates one that is old.
+ */
+type Notice = { key: string; kind: 'info' | 'warn' | 'error'; text: string; line?: string; fix: boolean }
+const notice = computed<Notice | null>(() => {
+  if (state.restarting) return { key: 'restarting', kind: 'info', text: 'Restarting the service…', fix: false }
+  const c = state.connection
+  if (c === 'connected') {
+    return serviceStale.value
+      ? {
+          key: 'stale',
+          kind: 'warn',
+          text: 'The service runs an older version',
+          line: 'Service ' + (state.status?.version ?? '?') + ', window ' + (state.hostInfo?.version ?? '?'),
+          fix: true,
+        }
+      : null
+  }
+  // The window's first connection: nothing has gone wrong yet.
+  if (c === 'connecting' && !state.booted) return null
+  if (c === 'outdated' || c === 'incompatible') {
+    return { key: c, kind: 'warn', text: 'The service runs an older version', line: 'This window cannot talk to it until it restarts', fix: true }
+  }
+  // Disconnected, or one of the window's own retries in between: one state
+  // for the person, so the card does not flicker between two.
+  return { key: 'down', kind: 'error', text: 'The service is not answering', line: 'Servers and agents keep running', fix: true }
+})
+/** Put away until the service's state changes; a new state brings it back. */
+const hidden = ref<string | null>(null)
 
 /**
  * What the severity draws when the message has nothing more specific to say.
@@ -153,6 +188,26 @@ function act(t: ToastItem): void {
         </div>
       </div>
     </TransitionGroup>
+
+    <Transition name="t">
+      <div v-if="notice && hidden !== notice.key" class="toast pinned" :class="notice.kind">
+        <div class="head">
+          <span class="ic">
+            <LoaderCircle v-if="notice.key === 'restarting'" class="sm spin" />
+            <Unplug v-else-if="notice.kind === 'error'" class="sm" />
+            <TriangleAlert v-else class="sm" />
+          </span>
+          <span class="msg">{{ notice.text }}</span>
+          <button v-if="notice.fix" class="x" title="Hide until it changes" @click="hidden = notice.key"><X class="sm" /></button>
+        </div>
+        <ul v-if="notice.line" class="lines"><li>{{ notice.line }}</li></ul>
+        <div v-if="notice.fix" class="foot">
+          <button class="link" @click="openService()">Details</button>
+          <span class="sp" />
+          <button class="act" @click="restartCore()"><RefreshCw class="chev" />Restart</button>
+        </div>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -318,6 +373,8 @@ function act(t: ToastItem): void {
   transition: background var(--dur-1) var(--ease-soft), color var(--dur-1) var(--ease-soft);
 }
 .x:hover { color: var(--text); background: var(--hover); }
+
+.pinned .act { display: inline-flex; align-items: center; gap: 5px; }
 
 /* It rises into place and fades where it stands. `t-move` is what keeps the
    stack from jumping when one is taken out of the middle of it. */

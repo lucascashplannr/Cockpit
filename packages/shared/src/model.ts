@@ -1949,10 +1949,33 @@ export interface CockpitSettings {
    * See `CONTEXT_LIMITS`.
    */
   contextLimit: number | null
+  /** The terminal tab's shell. Null is the login shell (`$SHELL`). */
+  shell: string | null
+  /** §13 — how long the journal and Undo's snapshots are kept, in days. */
+  journalRetentionDays: number
+  /** §11 — the ports handed out to servers, inclusive. */
+  portRange: [number, number]
+  /** Ports never handed out, because something else on the machine owns them. */
+  portBlocklist: number[]
 }
 
+/** The history lengths on offer, in days. */
+export const HISTORY_DAYS = [7, 14, 30, 90, 365] as const
+
+/** §11 — what a port range may be: unprivileged, and wide enough to be one. */
+export function normalizePortRange(v: unknown): [number, number] | null {
+  if (!Array.isArray(v) || v.length !== 2) return null
+  const [lo, hi] = v.map((n) => Math.round(Number(n)))
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null
+  if (lo! < 1024 || hi! > 65535 || hi! - lo! < 10) return null
+  return [lo!, hi!]
+}
+
+/** The context limit a new machine starts on. */
+export const CONTEXT_LIMIT_DEFAULT = 200_000
+
 /**
- * The context limits on offer, smallest first. The default is the first.
+ * The context limits on offer, smallest first; null is the model's whole window.
  *
  * Every call a turn makes reads the whole context back, so the level is what
  * the bill scales with: on the 1M window a long conversation sat at ~300k and
@@ -1960,12 +1983,14 @@ export interface CockpitSettings {
  * real turns, the ones above 200k were two thirds of the spend. Past that the
  * engine summarises instead, and the memory keeps what a summary would lose.
  */
-export const CONTEXT_LIMITS = [200_000, 300_000, 400_000, null] as const
+export const CONTEXT_LIMITS = [
+  100_000, 150_000, 200_000, 250_000, 300_000, 400_000, 500_000, 600_000, 800_000, null,
+] as const
 
 /** A stored or sent limit as the engine accepts it: 100k to 1M, or the model's own. */
 export function normalizeContextLimit(v: unknown): number | null {
   if (v === null) return null
-  if (typeof v !== 'number' || !Number.isFinite(v)) return CONTEXT_LIMITS[0]
+  if (typeof v !== 'number' || !Number.isFinite(v)) return CONTEXT_LIMIT_DEFAULT
   return Math.min(1_000_000, Math.max(100_000, Math.round(v)))
 }
 

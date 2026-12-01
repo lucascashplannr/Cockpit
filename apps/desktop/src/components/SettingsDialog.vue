@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { COMMIT_TYPES, CONTEXT_LIMITS, commitMax, normalizeCommitRules } from '@cockpit/shared'
-import type { CommitRules } from '@cockpit/shared'
+import { COMMIT_TYPES, CONTEXT_LIMITS, CONTEXT_LIMIT_DEFAULT, commitMax, normalizeCommitRules, normalizePortRange } from '@cockpit/shared'
+import type { CockpitSettings, CommitRules, EngineModel } from '@cockpit/shared'
 import {
-  Activity, Bell, BellOff, FolderOpen, FolderTree, GitCommitHorizontal, Hand, MonitorCog, Moon, SlidersHorizontal, Sun,
+  Activity, Bell, BellOff, Bot, ChevronRight, FolderOpen, FolderTree, GitCommitHorizontal, Hand, MonitorCog, Moon, SlidersHorizontal, Sun,
 } from '@lucide/vue'
 import DialogShell from './DialogShell.vue'
 import ServicePanel from './ServicePanel.vue'
-import { hostNotify, pickFolder, saveSettings, serviceStale, setNotifyPref, setTheme, state } from '../core/store.js'
+import { client, hostNotify, pickFolder, refreshStatus, saveSettings, serviceStale, setNotifyPref, setTheme, state } from '../core/store.js'
 
 /**
  * §15 — "ce qui vit sur la machine" : settings that belong to this computer and
@@ -22,6 +22,7 @@ import { hostNotify, pickFolder, saveSettings, serviceStale, setNotifyPref, setT
 
 const SECTIONS = [
   { id: 'general', label: 'General', icon: SlidersHorizontal },
+  { id: 'agents', label: 'Agents', icon: Bot },
   { id: 'projects', label: 'Projects', icon: FolderTree },
   { id: 'commits', label: 'Commits', icon: GitCommitHorizontal },
   { id: 'service', label: 'Service', icon: Activity },
@@ -49,7 +50,10 @@ const SCOPES = [
 const LIMITS = CONTEXT_LIMITS.map((n) => ({
   value: n,
   label: n === null ? 'Full' : n / 1000 + 'k',
-  title: n === null ? "The model's whole window" : 'Summarised past ' + n / 1000 + 'k tokens',
+  title:
+    n === null
+      ? "The model's whole window"
+      : 'Summarised past ' + n / 1000 + 'k tokens' + (n === CONTEXT_LIMIT_DEFAULT ? ' (the default)' : ''),
 }))
 
 async function setContextLimit(n: number | null) {
@@ -63,6 +67,40 @@ const section = computed(() => SECTIONS.find((s) => s.id === state.settingsSecti
 
 const devRootInput = ref('')
 const ide = ref('')
+const shell = ref('')
+const portLo = ref('')
+const portHi = ref('')
+const reserved = ref('')
+/** Said under the ports only while what is typed could not be kept. */
+const portProblem = ref('')
+
+/* ── agents: what the service found, and the PATH it gives them ── */
+type Engine = { id: string; available: boolean; bin: string; models?: EngineModel[] }
+const engines = ref<Engine[] | null>(null)
+const ENGINE_NAMES: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' }
+const pathOpen = ref(false)
+/** `/Users/me/.local/bin/claude` → `~/.local/bin/claude`. */
+const tilde = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, '~')
+/** What the engine offers, said once: the main models by name, the rest counted. */
+function modelsLine(e: Engine): string {
+  const all = e.models ?? []
+  if (!all.length) return ''
+  const main = all.filter((m) => !m.more).map((m) => m.label)
+  const more = all.length - main.length
+  return main.join(', ') + (more ? ' +' + more : '')
+}
+async function loadEngines() {
+  const [eng] = await Promise.all([client.call('agent.engines', undefined).catch(() => null), refreshStatus()])
+  engines.value = eng
+}
+watch(
+  () => state.settingsOpen && state.settingsSection === 'agents',
+  (on) => {
+    if (on) void loadEngines()
+  },
+  { immediate: true },
+)
+const pathEntries = computed(() => (state.status?.path ? state.status.path.split(/[:;]/).filter(Boolean) : []))
 const rules = reactive<CommitRules>(normalizeCommitRules(null))
 /** Set while the sheet loads its values, so the rules watcher does not save them back. */
 let loading = false
@@ -78,12 +116,15 @@ watch(
       // values are kept here, on the way out, rather than by a close button.
       void saveDevRoot()
       void saveIde()
+      void saveShell()
       void saveRules()
       return
     }
     loading = true
     devRootInput.value = state.settings?.devRoot ?? ''
     ide.value = state.settings?.ide ?? ''
+    shell.value = state.settings?.shell ?? ''
+    readPorts()
     Object.assign(rules, normalizeCommitRules(state.settings?.commitRules))
     queueMicrotask(() => { loading = false })
   },
@@ -104,6 +145,43 @@ async function saveIde() {
   // The editor cannot be nothing; emptying the field puts the last one back.
   if (!next) ide.value = state.settings.ide
   else if (next !== state.settings.ide) await saveSettings({ ide: next })
+}
+
+async function saveShell() {
+  if (!state.settings) return
+  const next = shell.value.trim() || null
+  if (next !== (state.settings.shell ?? null)) await saveSettings({ shell: next })
+}
+
+function readPorts() {
+  const st = state.settings
+  portLo.value = st ? String(st.portRange[0]) : ''
+  portHi.value = st ? String(st.portRange[1]) : ''
+  reserved.value = st ? st.portBlocklist.join(', ') : ''
+  portProblem.value = ''
+}
+
+async function savePorts() {
+  const st = state.settings
+  if (!st) return
+  const range = normalizePortRange([portLo.value, portHi.value])
+  if (!range) {
+    portProblem.value = 'Two ports between 1024 and 65535, at least 10 apart'
+    return
+  }
+  const list = reserved.value
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map(Number)
+  if (list.some((n) => !Number.isInteger(n) || n < 1 || n > 65535)) {
+    portProblem.value = 'Reserved ports are whole numbers, separated by commas'
+    return
+  }
+  portProblem.value = ''
+  const patch: Partial<CockpitSettings> = {}
+  if (range[0] !== st.portRange[0] || range[1] !== st.portRange[1]) patch.portRange = range
+  if (list.join(',') !== st.portBlocklist.join(',')) patch.portBlocklist = list
+  if (Object.keys(patch).length && (await saveSettings(patch))) readPorts()
 }
 
 async function saveRules() {
@@ -165,7 +243,7 @@ function blurOnEnter(e: KeyboardEvent) {
 </script>
 
 <template>
-  <DialogShell v-if="state.settingsOpen" :title="section.label" :width="760" :height="540" @close="close">
+  <DialogShell v-if="state.settingsOpen" :title="section.label" :width="760" :height="560" @close="close">
     <template #side>
       <span class="section-label side-h">Settings</span>
       <button
@@ -184,7 +262,7 @@ function blurOnEnter(e: KeyboardEvent) {
       </span>
     </template>
 
-    <!-- General -->
+    <!-- General: this window and this machine -->
     <template v-if="section.id === 'general'">
       <div class="row">
         <div class="txt"><span class="t">Theme</span></div>
@@ -202,8 +280,7 @@ function blurOnEnter(e: KeyboardEvent) {
 
       <div v-if="hostNotify" class="row">
         <div class="txt">
-          <span class="t">Notifications</span>
-          <span class="d">A toast in the window, a system notification when Cockpit is in the background.</span>
+          <span class="t" title="A toast in the window, a system notification when Cockpit is in the background">Notifications</span>
         </div>
         <div class="seg">
           <button
@@ -220,53 +297,8 @@ function blurOnEnter(e: KeyboardEvent) {
 
       <div class="row">
         <div class="txt">
-          <span
-            class="t"
-            title="Every call of a turn reads the whole context again, so a long conversation costs more with each one. Past the limit it is summarised; its memory keeps the rest."
-          >Context limit</span>
-        </div>
-        <div class="seg">
-          <button
-            v-for="o in LIMITS"
-            :key="String(o.value)"
-            :class="{ on: (state.settings?.contextLimit ?? null) === o.value }"
-            :title="o.title"
-            @click="setContextLimit(o.value)"
-          >
-            {{ o.label }}
-          </button>
-        </div>
-      </div>
-    </template>
-
-    <!-- Projects -->
-    <template v-else-if="section.id === 'projects'">
-      <div class="row stack">
-        <div class="txt">
-          <span class="t" title="Dev/Project/repo/.git — never Dev/Project/.git">Dev folder</span>
-          <span class="d">
-            Where new projects are created{{
-              !state.settings?.devRoot && state.suggestedDevRoot ? ' — suggested from where your projects already sit' : ''
-            }}.
-          </span>
-        </div>
-        <div class="pair">
-          <input
-            v-model="devRootInput"
-            class="input mono"
-            spellcheck="false"
-            :placeholder="state.suggestedDevRoot ?? '/Users/you/Dev'"
-            @change="saveDevRoot"
-            @keydown.enter="blurOnEnter"
-          />
-          <button class="btn" title="Choose a folder" @click="browse"><FolderOpen />Browse</button>
-        </div>
-      </div>
-
-      <div class="row">
-        <div class="txt">
-          <span class="t">Editor command</span>
-          <span class="d"><span class="kbd">o</span> runs it with the folder as its argument.</span>
+          <span class="t">Editor</span>
+          <span class="d"><span class="kbd">o</span> runs this command on the folder.</span>
         </div>
         <input
           v-model="ide"
@@ -276,6 +308,125 @@ function blurOnEnter(e: KeyboardEvent) {
           @change="saveIde"
           @keydown.enter="blurOnEnter"
         />
+      </div>
+
+      <div class="row">
+        <div class="txt">
+          <span class="t" title="Read when a terminal opens; one already open keeps its shell">Terminal shell</span>
+        </div>
+        <input
+          v-model="shell"
+          class="input mono narrow"
+          spellcheck="false"
+          placeholder="Login shell"
+          @change="saveShell"
+          @keydown.enter="blurOnEnter"
+        />
+      </div>
+    </template>
+
+    <!-- Agents: how a conversation runs, and what runs it -->
+    <template v-else-if="section.id === 'agents'">
+      <div class="row stack">
+        <div class="txt">
+          <span
+            class="t"
+            title="Every call of a turn reads the whole context again, so a long conversation costs more with each one. Past the limit it is summarised; its memory keeps the rest."
+          >Context limit</span>
+          <span class="d">Past it, a conversation is summarised. Smaller costs less.</span>
+        </div>
+        <div class="seg wide">
+          <button
+            v-for="o in LIMITS"
+            :key="String(o.value)"
+            :class="{ on: (state.settings?.contextLimit ?? null) === o.value, def: o.value === CONTEXT_LIMIT_DEFAULT }"
+            :title="o.title"
+            @click="setContextLimit(o.value)"
+          >
+            {{ o.label }}
+          </button>
+        </div>
+      </div>
+
+      <div v-for="e in engines ?? []" :key="e.id" class="row">
+        <div class="txt">
+          <span class="t">{{ ENGINE_NAMES[e.id] ?? e.id }}</span>
+          <span v-if="e.available" class="d">
+            <code class="mono" :title="e.bin">{{ tilde(e.bin) }}</code>
+          </span>
+          <span v-else class="d">Not on the search path below.</span>
+          <span v-if="modelsLine(e)" class="d" :title="(e.models ?? []).map((m) => m.label).join(', ')">{{ modelsLine(e) }}</span>
+        </div>
+        <span class="state" :class="{ on: e.available }"><i />{{ e.available ? 'Ready' : 'Not found' }}</span>
+      </div>
+      <div v-if="!engines" class="row"><span class="d">Asking the service…</span></div>
+
+      <div v-if="pathEntries.length" class="row stack">
+        <div class="head-row">
+          <button class="fold" :class="{ open: pathOpen }" @click="pathOpen = !pathOpen">
+            <ChevronRight class="sm" />
+            <span class="t" title="Where the service looks for engines, and the PATH every agent and server it starts gets">Search path</span>
+          </button>
+          <span class="grow" />
+          <span class="count">{{ pathEntries.length }} folders</span>
+        </div>
+        <div v-if="pathOpen" class="list">
+          <code v-for="(p, k) in pathEntries" :key="k" class="mono lrow" :title="p">{{ tilde(p) }}</code>
+        </div>
+      </div>
+    </template>
+
+    <!-- Projects: where they go, and what their servers get -->
+    <template v-else-if="section.id === 'projects'">
+      <div class="row stack">
+        <div class="txt">
+          <span class="t" title="Dev/Project/repo/.git, never Dev/Project/.git">Dev folder</span>
+          <span v-if="!state.settings?.devRoot && state.suggestedDevRoot" class="d">
+            Suggested from where your projects already sit.
+          </span>
+        </div>
+        <div class="pair">
+          <input
+            v-model="devRootInput"
+            class="input mono"
+            spellcheck="false"
+            :placeholder="state.suggestedDevRoot ?? '/Users/you/Dev'"
+            title="Where new projects are created"
+            @change="saveDevRoot"
+            @keydown.enter="blurOnEnter"
+          />
+          <button class="btn" title="Choose a folder" @click="browse"><FolderOpen />Browse</button>
+        </div>
+      </div>
+
+      <div class="row" :class="{ stack: !!portProblem }">
+        <div class="head-row">
+          <div class="txt">
+            <span class="t" title="Handed out to servers as they start. A port already given keeps its number.">Server ports</span>
+          </div>
+          <div class="range">
+            <input v-model="portLo" class="input mono port" inputmode="numeric" @change="savePorts" @keydown.enter="blurOnEnter" />
+            <span class="to">to</span>
+            <input v-model="portHi" class="input mono port" inputmode="numeric" @change="savePorts" @keydown.enter="blurOnEnter" />
+          </div>
+        </div>
+      </div>
+
+      <div class="row" :class="{ stack: !!portProblem }">
+        <div class="head-row">
+          <div class="txt">
+            <span class="t" title="Never handed out: something else on this machine owns them">Reserved ports</span>
+          </div>
+          <input
+            v-model="reserved"
+            class="input mono narrow"
+            spellcheck="false"
+            placeholder="8081, 3000"
+            @change="savePorts"
+            @keydown.enter="blurOnEnter"
+          />
+        </div>
+        <span v-if="portProblem" class="problem">{{ portProblem }}</span>
       </div>
     </template>
 
@@ -309,7 +460,7 @@ function blurOnEnter(e: KeyboardEvent) {
               :key="t"
               class="tchip mono"
               :class="{ off: !rules.types.includes(t) }"
-              :title="rules.types.includes(t) ? 'Allowed — click to leave it out' : 'Left out — click to allow it'"
+              :title="rules.types.includes(t) ? 'Allowed. Click to leave it out' : 'Left out. Click to allow it'"
               @click="toggleType(t)"
             >{{ t }}</button>
           </div>
@@ -406,6 +557,7 @@ function blurOnEnter(e: KeyboardEvent) {
 /* The control under the words, full width: a path, a list, a box. */
 .row.stack { flex-direction: column; align-items: stretch; gap: 10px; }
 .head-row { display: flex; align-items: center; gap: 16px; }
+.row > .head-row { flex: 1; min-width: 0; }
 .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .t { font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
 .d { font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); }
@@ -415,6 +567,60 @@ function blurOnEnter(e: KeyboardEvent) {
 .pair .input { flex: 1; min-width: 0; }
 .pair .btn { flex: none; }
 .narrow { width: 180px; }
+.seg.wide { display: flex; }
+.seg.wide > button { flex: 1; justify-content: center; padding: 0 4px; }
+/* The default, marked once and quietly: a dot under its label. */
+.seg.wide > button.def { position: relative; }
+.seg.wide > button.def::after {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  margin-left: -1.5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+}
+.range { display: flex; align-items: center; gap: 8px; flex: none; }
+.port { width: 82px; text-align: center; }
+.to { font-size: var(--fs-xs); color: var(--text-dim); }
+.problem { font-size: var(--fs-xs); color: var(--warn); }
+
+/* Ready or not: a dot and a word, the way Service says Running. */
+.state { flex: none; display: inline-flex; align-items: center; gap: 7px; font-size: var(--fs-xs); color: var(--text-dim); }
+.state i { width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
+.state.on { color: var(--text-muted); }
+.state.on i { background: var(--ok); }
+.d code { font-size: var(--fs-xs); color: var(--text-muted); }
+
+.fold { display: inline-flex; align-items: center; gap: 4px; margin-left: -4px; color: var(--text-dim); }
+.fold .lucide { transition: transform var(--dur-1) var(--ease-soft); }
+.fold.open .lucide { transform: rotate(90deg); }
+.count { font-size: var(--fs-xs); color: var(--text-dim); }
+
+/* A list in a sunken well, GroupDialog's: one folder per line. */
+.list {
+  display: flex;
+  flex-direction: column;
+  max-height: 200px;
+  overflow-y: auto;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  border: 1px solid var(--line-soft);
+}
+.lrow {
+  display: block;
+  flex: none;
+  padding: 5px 11px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lrow + .lrow { border-top: 1px solid var(--line-soft); }
 .ta { resize: vertical; line-height: 1.5; }
 
 .ex {

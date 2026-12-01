@@ -225,6 +225,8 @@ export const state = reactive({
   hostInfo: null as HostInfo | null,
   /** The sheet that counts what was done here: conversations, tools, acts. */
   usageOpen: false,
+  /** A restart of the service is under way: the banner says so instead of offering one. */
+  restarting: false,
 
   activeProjectId: null as string | null,
   activeWorkspaceId: null as string | null,
@@ -407,7 +409,7 @@ export const state = reactive({
   /** §15 — machine-local settings: the Dev folder, the editor, commit rules. */
   settingsOpen: false,
   /** The section the sheet shows; set before opening it to land somewhere. */
-  settingsSection: 'general' as 'general' | 'projects' | 'commits' | 'service',
+  settingsSection: 'general' as 'general' | 'agents' | 'projects' | 'commits' | 'service',
   settings: null as CockpitSettings | null,
   /** Where projects already live, offered when no Dev folder is set. */
   suggestedDevRoot: null as string | null,
@@ -8040,30 +8042,53 @@ export function revealLogs(): void {
  * up new core code means finding a pid by hand.
  */
 export async function restartCore(): Promise<void> {
+  if (state.restarting) return
   if (!host?.restartCore) {
-    toast('info', 'run `cockpit restart` in a terminal — this window cannot start the service')
+    toast('info', 'This window cannot start the service', { lines: ['Run `cockpit restart` in a terminal.'] })
     return
   }
-  toast('info', 'stopping the service…', { icon: 'clock' })
+  state.restarting = true
   try {
-    await client.call('core.shutdown', undefined)
-  } catch {
-    // Already down, or it dropped the socket before answering. Either is fine.
+    // Asked to stop over its own socket, so it closes its terminals and says
+    // so in the journal. Only while connected, and never waited on for long:
+    // a frozen service is exactly the one being restarted, and the host takes
+    // its port by force after this.
+    if (state.connection === 'connected') {
+      await Promise.race([
+        client.call('core.shutdown', undefined).catch(() => null),
+        new Promise((r) => setTimeout(r, 2500)),
+      ])
+    }
+    const up = await host.restartCore()
+    if (up) client.reconnectNow()
+    // Up is the port answering; restarted is this window talking to it again.
+    const back = up && (await connectedWithin(10_000))
+    if (!back) {
+      toast('error', 'The service did not start', {
+        lines: ['Its log says why.'],
+        action: { label: 'Show the log', run: openService },
+      })
+      return
+    }
+    await refreshStatus()
+    const st = state.status
+    toast('ok', 'Service restarted', {
+      icon: 'restart',
+      lines: st ? [[st.version, st.port ? 'port ' + st.port : null].filter(Boolean).join(' · ')] : [],
+    })
+  } finally {
+    state.restarting = false
   }
-  const ok = await host.restartCore()
-  if (!ok) {
-    toast('error', 'the service did not come back — run `cockpit daemon` to see why')
-    return
+}
+
+/** Whether the window is talking to a service again before `ms` runs out. */
+async function connectedWithin(ms: number): Promise<boolean> {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    if (state.connection === 'connected') return true
+    await new Promise((r) => setTimeout(r, 150))
   }
-  client.reconnectNow()
-  // Read afresh so the toast can say which service answered.
-  await new Promise((r) => setTimeout(r, 400))
-  await refreshStatus()
-  const st = state.status
-  toast('ok', 'Service restarted', {
-    icon: 'restart',
-    lines: st ? [['v' + st.version, st.port ? 'port ' + st.port : null, 'pid ' + st.pid].filter(Boolean).join(' · ')] : [],
-  })
+  return state.connection === 'connected'
 }
 
 /** §6 — the conversation is still there; the memory has moved on since. */

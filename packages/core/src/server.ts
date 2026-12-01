@@ -3,7 +3,7 @@ import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
   MEMORIZE_PROMPT, MEMORY_NEW, MEMORY_OFF, PROJECT_MEMORY, PROTOCOL_VERSION, contractText, documentPrompt, handoffPrompt, isHandoff,
-  groupMemoryId, isMemorize, normalizeCommitRules, normalizeContextLimit, topicMemoryId,
+  groupMemoryId, isMemorize, normalizeCommitRules, normalizeContextLimit, normalizePortRange, topicMemoryId,
 } from '@cockpit/shared'
 import type {
   AgentAnswers, AgentScope, AttachmentInput, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, RpcRequest, RpcResponse,
@@ -120,6 +120,10 @@ function configView(): ConfigView {
     ide: c.ide,
     commitRules: normalizeCommitRules(c.commitRules),
     contextLimit: c.contextLimit,
+    shell: c.shell ?? null,
+    journalRetentionDays: c.journalRetentionDays,
+    portRange: c.portRange,
+    portBlocklist: c.portBlocklist,
   }
   return { settings, suggestedDevRoot: scaffold.suggestedDevRoot() }
 }
@@ -554,6 +558,9 @@ const handlers: Record<string, Handler> = {
 
   'config.get': () => configView(),
   'config.set': (p: Partial<CockpitSettings>) => {
+    // Checked before anything is written: the config is changed in place.
+    const range = p.portRange ? normalizePortRange(p.portRange) : null
+    if (p.portRange && !range) throw new Error('a port range is two ports between 1024 and 65535, at least 10 apart')
     updateConfig((c) => {
       if ('devRoot' in p) c.devRoot = p.devRoot?.trim() ? resolve(p.devRoot.trim()) : null
       if (p.ide?.trim()) c.ide = p.ide.trim()
@@ -561,6 +568,17 @@ const handlers: Record<string, Handler> = {
       if (p.commitRules) c.commitRules = normalizeCommitRules({ ...c.commitRules, ...p.commitRules })
       // Read by each launch: a conversation already running keeps its own until it is let go.
       if ('contextLimit' in p) c.contextLimit = normalizeContextLimit(p.contextLimit)
+      // Read by each terminal as it opens; one already open keeps its shell.
+      if ('shell' in p) c.shell = p.shell?.trim() || null
+      // At least a day: the next prune runs on it, and nothing lives shorter than a day here.
+      if (typeof p.journalRetentionDays === 'number' && p.journalRetentionDays >= 1) {
+        c.journalRetentionDays = Math.round(p.journalRetentionDays)
+      }
+      // Ports already handed out keep their number; only new claims read these.
+      if (range) c.portRange = range
+      if (p.portBlocklist) {
+        c.portBlocklist = [...new Set(p.portBlocklist.map(Number).filter((n) => Number.isInteger(n) && n > 0 && n < 65536))].sort((a, b) => a - b)
+      }
     })
     if ('contextLimit' in p) agents.applyContextLimit(loadConfig().contextLimit)
     return configView()

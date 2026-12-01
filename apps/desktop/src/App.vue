@@ -25,7 +25,6 @@ import TopicDialog from './components/TopicDialog.vue'
 import GroupDialog from './components/GroupDialog.vue'
 import MarkDialog from './components/MarkDialog.vue'
 import Toast from './components/Toast.vue'
-import ConnectionBanner from './components/ConnectionBanner.vue'
 import ReviewTools from './components/ReviewTools.vue'
 import TrafficLights from './components/TrafficLights.vue'
 import Splitter from './components/Splitter.vue'
@@ -426,7 +425,6 @@ onUnmounted(() => {
     <TopicDialog />
     <GroupDialog />
     <MarkDialog />
-    <ConnectionBanner />
     <Toast />
 
     <!-- Over everything: the native buttons are drawn rather than laid out,
