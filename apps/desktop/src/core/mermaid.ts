@@ -1,4 +1,5 @@
 import type { Mermaid } from 'mermaid'
+import { computed, ref, type ComputedRef } from 'vue'
 
 /**
  * A ```mermaid fence drawn as the diagram it describes, for the markdown
@@ -128,4 +129,42 @@ export function renderMermaid(source: string, dark: boolean): Promise<string> {
   // repaint. Capped, so a long editing session does not grow it.
   if (cache.size > 200) cache.delete(cache.keys().next().value!)
   return job
+}
+
+/**
+ * Every ```mermaid placeholder under `root` (see `createMarked`'s `diagrams`),
+ * drawn in place. A block whose HTML did not change keeps its drawn diagram
+ * (`v-html` leaves it alone); one that did is redrawn from the cache.
+ */
+export function drawMermaid(root: HTMLElement | null, dark: boolean): void {
+  for (const el of root?.querySelectorAll<HTMLElement>('.mmd') ?? []) {
+    const src = el.dataset.src ?? ''
+    const key = (dark ? 'd:' : 'l:') + src
+    if (el.dataset.drawn === key) continue
+    el.dataset.drawn = key
+    renderMermaid(src, dark).then(
+      (svg) => {
+        if (el.dataset.drawn !== key) return
+        el.innerHTML = svg
+        el.title = 'Open full size'
+        el.classList.add('ok')
+        el.classList.remove('bad')
+      },
+      (err: unknown) => {
+        if (el.dataset.drawn !== key) return
+        el.classList.add('bad')
+        el.title = 'Not drawn: ' + (err instanceof Error ? err.message : String(err)).split('\n')[0]
+      },
+    )
+  }
+}
+
+/** Whether the window is drawn dark right now: Mermaid needs colours, not `light-dark()`. */
+export function useDark(theme: () => string): { dark: ComputedRef<boolean>; stop: () => void } {
+  const media = window.matchMedia('(prefers-color-scheme: dark)')
+  const system = ref(media.matches)
+  const on = (e: MediaQueryListEvent) => (system.value = e.matches)
+  media.addEventListener('change', on)
+  const dark = computed(() => theme() === 'dark' || (theme() === 'system' && system.value))
+  return { dark, stop: () => media.removeEventListener('change', on) }
 }

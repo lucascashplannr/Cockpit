@@ -5,6 +5,7 @@
  */
 import type { PROTOCOL_VERSION } from './protocol-version.js'
 import type { CockpitEvent } from './events.js'
+import type { EngineModel } from './engine-models.js'
 import type {
   AddRepoSource, AgentAnswers, AgentLoadout, AgentScope, AttachmentInput, BranchRef, Conversation, ConversationMark, ConversationMarkKind, ConversationSummary, LoadoutChoice, PermissionMode, SkillInfo, SkillWhere,
   CockpitSettings, ConflictFile, ContextBreakdown, ConflictProposal, ReviewStatus,
@@ -913,13 +914,13 @@ export interface Rpc {
   'runtime.board': { params: void; result: ServerBoardRow[] }
 
   /**
-   * Which engines are on PATH, and for `claude` which of `CLAUDE_MODELS` the
-   * installed version accepts. `models` is absent when that could not be read,
-   * which the window takes as "offer them all" rather than "offer none".
+   * Which engines are on PATH, and for `claude` the models the installed
+   * version offers, read out of it. `models` is absent when that could not be
+   * read, which the window takes as "offer `CLAUDE_MODELS`" rather than none.
    */
   'agent.engines': {
     params: void
-    result: { id: string; available: boolean; bin: string; models?: string[] }[]
+    result: { id: string; available: boolean; bin: string; models?: EngineModel[] }[]
   }
   /**
    * §7 — the scope says what the session is for; the core resolves it to the

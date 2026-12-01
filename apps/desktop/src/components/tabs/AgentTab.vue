@@ -4,7 +4,7 @@ import type {
   // Aliased: the component that draws one is `Attachment` too, and the file
   // needs both in the same scope.
   Attachment as AttachedFile,
-  AgentAnswers, AgentGitDone, AgentQuestion, AgentScope, AgentWrap, BackgroundTask, AgentScopePreview, Conversation, AgentTurn, PeerMessage, PermissionMode, QueuedAsk, QuoteSource, Workspace,
+  AgentAnswers, AgentGitDone, AgentQuestion, AgentScope, EngineModel, AgentWrap, BackgroundTask, AgentScopePreview, Conversation, AgentTurn, PeerMessage, PermissionMode, QueuedAsk, QuoteSource, Workspace,
 } from '@cockpit/shared'
 import {
   ArrowDown, Asterisk, BellRing, ChevronRight, BookMarked, BookOpen, Check, Clock, Copy, EyeOff, FoldVertical, GitFork, Hand, Hourglass, MessageSquareText,
@@ -72,7 +72,7 @@ const props = defineProps<{
   bare?: boolean
 }>()
 
-const engines = ref<{ id: string; available: boolean; bin: string; models?: string[] }[]>([])
+const engines = ref<{ id: string; available: boolean; bin: string; models?: EngineModel[] }[]>([])
 const engine = ref('claude')
 const busy = ref(false)
 const scrollEl = ref<HTMLElement | null>(null)
@@ -1721,12 +1721,33 @@ watch(
 onMounted(() => void nextTick(settle))
 onBeforeUnmount(() => remember(selected.value?.id))
 
-onMounted(async () => {
+/**
+ * Which engines, and the models the installed `claude` offers. Asked again
+ * whenever the core comes back (a call made while it was down returns nothing,
+ * which left the fallback list up until the tab was reopened) and whenever the
+ * window comes back to the front, which is how a `claude update` run in a
+ * terminal reaches the picker. The core caches by the binary's mtime, so asking
+ * again costs a stat.
+ */
+async function loadEngines(): Promise<void> {
   const r = await guard(() => client.call('agent.engines', undefined))
-  engines.value = r ?? []
-  const firstAvailable = engines.value.find((e) => e.available)
-  if (firstAvailable) engine.value = firstAvailable.id
+  if (!r) return
+  const first = !engines.value.length
+  engines.value = r
+  const firstAvailable = r.find((e) => e.available)
+  if (first && firstAvailable) engine.value = firstAvailable.id
+}
+onMounted(() => {
+  void loadEngines()
+  window.addEventListener('focus', loadEngines)
 })
+onBeforeUnmount(() => window.removeEventListener('focus', loadEngines))
+watch(
+  () => state.connection,
+  (s) => {
+    if (s === 'connected' || s === 'outdated') void loadEngines()
+  },
+)
 
 /* ── §16, what it cost; §6, how full it is ───────────────────────────────
  *
@@ -2493,6 +2514,7 @@ function ago(ts: number): string {
           :sources="sources"
           :session="selected"
           :scope="scope"
+          :engines="engines"
           @stop="stopConversation(selected.id)"
           :placeholder="
             queueing

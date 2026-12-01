@@ -1,0 +1,96 @@
+/* ── diagrams ─────────────────────────────────────────────────────────
+ *
+ * The kit a ```diagram fence is drawn with (`core/diagram.ts`), and the frame
+ * both kinds of drawn fence sit in. The agent is told this kit at launch
+ * (`packages/core/src/drawRules.ts`): change a class here, change it there.
+ *
+ * Everything is a custom property on the way down. A `c-*` ramp on a group
+ * sets the fill, the stroke and the two inks; every shape and text below it
+ * reads them, so the nearest ramp wins however deep the nesting goes. A bare
+ * shape is a neutral box, a bare text is body ink.
+ *
+ * Only shapes that did not say their own colour are painted: CSS beats a
+ * presentation attribute, and a connector that wrote `fill="none"` must stay
+ * a line, not become a filled blob.
+ */
+
+svg.dgm {
+  --dg-fill: light-dark(#f4f4f7, #1a1a21);
+  --dg-stroke: light-dark(#c9c9d4, #3a3a45);
+  --dg-ink: var(--text);
+  --dg-sub: var(--text-muted);
+  --dg-line: light-dark(#8c8c9c, #6e6e80);
+  display: block;
+  overflow: visible;
+  font-family: var(--font);
+  font-size: 13px;
+}
+
+svg.dgm :is(rect, circle, ellipse, polygon):not([fill]) { fill: var(--dg-fill); }
+svg.dgm :is(rect, circle, ellipse, polygon):not([stroke]) { stroke: var(--dg-stroke); }
+svg.dgm :is(rect, circle, ellipse, polygon):not([stroke-width]) { stroke-width: 0.75; }
+svg.dgm :is(path, polyline):not([fill]) { fill: none; }
+svg.dgm :is(line, path, polyline):not([stroke]) { stroke: var(--dg-line); }
+svg.dgm :is(line, path, polyline):not([stroke-width]) { stroke-width: 1.25; }
+
+svg.dgm text:not([fill]) { fill: var(--dg-ink); }
+svg.dgm text { font-size: 13px; }
+svg.dgm text.th { font-weight: 580; }
+svg.dgm text.ts { font-size: 12px; }
+svg.dgm text.ts:not([fill]) { fill: var(--dg-sub); }
+svg.dgm text.mono { font-family: var(--mono); font-size: 12px; }
+
+/* A neutral box said out loud, and a group: a dashed hairline, nothing filled. */
+svg.dgm .box { --dg-fill: light-dark(#f4f4f7, #1a1a21); --dg-stroke: light-dark(#c9c9d4, #3a3a45); }
+svg.dgm rect.group:not([fill]), svg.dgm .group > rect:not([fill]) { fill: none; }
+svg.dgm rect.group, svg.dgm .group > rect { stroke-dasharray: 4 3; }
+svg.dgm rect.group:not([stroke]), svg.dgm .group > rect:not([stroke]) { stroke: var(--dg-stroke); }
+
+/* Connectors. The arrowhead is provided (`url(#arrow)`) and takes its line's colour. */
+svg.dgm .arr { stroke-linecap: round; stroke-linejoin: round; }
+svg.dgm .leader { stroke-dasharray: 3 3; stroke-width: 0.75; }
+svg.dgm .dash { stroke-dasharray: 5 4; }
+
+/* The ramps. Light: a pale fill, a mid stroke, dark inks. Dark: a deep fill,
+   a light stroke, pale inks. Title and subtitle are two different steps. */
+svg.dgm .c-gray   { --dg-fill: light-dark(#f1efe8, #444441); --dg-stroke: light-dark(#888780, #b4b2a9); --dg-ink: light-dark(#2c2c2a, #f1efe8); --dg-sub: light-dark(#5f5e5a, #d3d1c7); }
+svg.dgm .c-purple { --dg-fill: light-dark(#eeedfe, #3c3489); --dg-stroke: light-dark(#7f77dd, #afa9ec); --dg-ink: light-dark(#26215c, #eeedfe); --dg-sub: light-dark(#534ab7, #cecbf6); }
+svg.dgm .c-blue   { --dg-fill: light-dark(#e6f1fb, #0c447c); --dg-stroke: light-dark(#378add, #85b7eb); --dg-ink: light-dark(#042c53, #e6f1fb); --dg-sub: light-dark(#185fa5, #b5d4f4); }
+svg.dgm .c-teal   { --dg-fill: light-dark(#e1f5ee, #085041); --dg-stroke: light-dark(#1d9e75, #5dcaa5); --dg-ink: light-dark(#04342c, #e1f5ee); --dg-sub: light-dark(#0f6e56, #9fe1cb); }
+svg.dgm .c-green  { --dg-fill: light-dark(#eaf3de, #27500a); --dg-stroke: light-dark(#639922, #97c459); --dg-ink: light-dark(#173404, #eaf3de); --dg-sub: light-dark(#3b6d11, #c0dd97); }
+svg.dgm .c-amber  { --dg-fill: light-dark(#faeeda, #633806); --dg-stroke: light-dark(#ba7517, #ef9f27); --dg-ink: light-dark(#412402, #faeeda); --dg-sub: light-dark(#854f0b, #fac775); }
+svg.dgm .c-coral  { --dg-fill: light-dark(#faece7, #712b13); --dg-stroke: light-dark(#d85a30, #f0997b); --dg-ink: light-dark(#4a1b0c, #faece7); --dg-sub: light-dark(#993c1d, #f5c4b3); }
+svg.dgm .c-red    { --dg-fill: light-dark(#fcebeb, #791f1f); --dg-stroke: light-dark(#e24b4a, #f09595); --dg-ink: light-dark(#501313, #fcebeb); --dg-sub: light-dark(#a32d2d, #f7c1c1); }
+svg.dgm .c-pink   { --dg-fill: light-dark(#fbeaf0, #72243e); --dg-stroke: light-dark(#d4537e, #ed93b1); --dg-ink: light-dark(#4b1528, #fbeaf0); --dg-sub: light-dark(#993556, #f4c0d1); }
+
+/* ── the frame ────────────────────────────────────────────────────────
+ * Where a drawn fence sits in a message or a page: its own size up to the
+ * measure, a hairline around it, and a click opens it full-window. */
+
+.dgm-wrap.ok,
+.mmd.ok {
+  margin: 0 0 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  cursor: zoom-in;
+  transition: border-color var(--dur-1) var(--ease-soft);
+}
+.dgm-wrap.ok:hover,
+.mmd.ok:hover { border-color: var(--line-strong); }
+.dgm-wrap.ok > svg.dgm { width: 100%; height: auto; margin: 0 auto; }
+.mmd.ok { overflow-x: auto; text-align: center; }
+.mmd.ok svg { max-width: 100%; height: auto; }
+
+/* Still being written, and nothing whole yet: a quiet frame holds the place. */
+.dgm-wrap.pending {
+  height: 120px;
+  margin: 0 0 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.dgm-wrap.bad,
+.mmd.bad { margin: 0 0 12px; }
+.dgm-wrap.bad pre.cm-code,
+.mmd.bad pre.cm-code { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }

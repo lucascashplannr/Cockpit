@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, ChevronDown, ChevronRight } from '@lucide/vue'
+import { modelLabel } from '@cockpit/shared'
 import type { EngineModel } from '@cockpit/shared'
 
 /**
  * Which model, by its full name.
  *
- * The newest of each family is the everyday choice, so those are the list —
+ * The newest of each family is the everyday choice, so those are the list,
  * one row each, a digit to reach them. Every older version is one level down,
  * under More models: there for the day a newer model does worse on something
- * the previous one handled, and out of the way on every other day.
+ * the previous one handled, and out of the way on every other day. Which is
+ * which comes with the list, read out of the installed CLI.
  */
 const props = defineProps<{
-  /** Only the models the installed engine accepts, in `CLAUDE_MODELS` order. */
+  /** What the installed engine offers: main rows first, then `more`. */
   models: EngineModel[]
   modelValue?: string
 }>()
@@ -22,12 +24,8 @@ const open = ref(false)
 const more = ref(false)
 const root = ref<HTMLElement | null>(null)
 
-/** The first of each family — `CLAUDE_MODELS` leads with the newest of each. */
-const latest = computed(() => {
-  const seen = new Set<string>()
-  return props.models.filter((m) => !seen.has(m.family) && seen.add(m.family))
-})
-const older = computed(() => props.models.filter((m) => !latest.value.includes(m)))
+const latest = computed(() => props.models.filter((m) => !m.more))
+const older = computed(() => props.models.filter((m) => m.more))
 
 /**
  * What is chosen. A bare alias (`opus`, as stored before versions were
@@ -82,7 +80,7 @@ onBeforeUnmount(() => {
 <template>
   <div ref="root" class="picker">
     <button class="trigger" :class="{ open }" :aria-expanded="open" @click="open = !open">
-      <span class="val">{{ selected?.label ?? modelValue }}</span>
+      <span class="val">{{ selected?.label ?? (modelValue && modelLabel(modelValue)) }}</span>
       <ChevronDown class="chev" />
     </button>
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronRight } from '@lucide/vue'
-import { CLAUDE_MODELS } from '@cockpit/shared'
+import { modelLabel } from '@cockpit/shared'
 import type { ContextBreakdown, Conversation } from '@cockpit/shared'
 import { client } from '../../core/store.js'
 import { CROWDED, useContextLevel } from './contextLevel.js'
@@ -168,10 +168,10 @@ function share(x: number): string {
   return (p < 10 ? p.toFixed(1) : Math.round(p)) + '%'
 }
 
-/** "Opus 5.5" rather than the engine's id; the id itself when the table does not know it. */
+/** "Opus 5.5" rather than the engine's id. */
 const modelName = computed(() => {
   const id = u.value?.model ?? ''
-  return CLAUDE_MODELS.find((m) => m.id === id)?.label ?? id.replace(/^claude-/, '')
+  return modelLabel(id)
 })
 
 /**

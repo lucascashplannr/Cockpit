@@ -4,9 +4,9 @@ import type { ChildProcess } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { open, readFile, realpath, stat } from 'node:fs/promises'
-import { CLAUDE_MODELS, MEMORY_OFF, QUESTION_TOOL, WAKE_PROMPT, commandIn, conversationRef, newId } from '@cockpit/shared'
+import { CLAUDE_MODELS, FAMILY_ORDER, MEMORY_OFF, QUESTION_TOOL, WAKE_PROMPT, commandIn, conversationRef, newId } from '@cockpit/shared'
 import type {
-  AgentAnswers, AgentLoadout, AgentScope, Attachment, ContextBreakdown, AttachmentInput, CockpitEvent, Conversation, ConversationMark, ConversationMarkKind, AgentTurn, LoadoutChoice, MemorySource, PeerMessage, PermissionMode,
+  AgentAnswers, AgentLoadout, EngineModel, AgentScope, Attachment, ContextBreakdown, AttachmentInput, CockpitEvent, Conversation, ConversationMark, ConversationMarkKind, AgentTurn, LoadoutChoice, MemorySource, PeerMessage, PermissionMode,
   PermissionRequest, QueuedAsk, TurnUsage, BackgroundTask,
 } from '@cockpit/shared'
 import { getDb } from './db.js'
@@ -23,6 +23,7 @@ import * as memoryTools from './memoryTools.js'
 import * as memoryTidy from './memoryTidy.js'
 import * as branchMap from './branchMap.js'
 import * as wrapTools from './wrapTools.js'
+import { DRAW_RULES } from './drawRules.js'
 import * as agentGit from './agentGit.js'
 import * as gitHook from './gitHook.js'
 import * as peersTools from './peersTools.js'
@@ -591,7 +592,7 @@ function claudeCommon(ctx: LaunchContext): string[] {
     // before it writes its first command rather than after — and when to
     // write the memory, which nothing else would tell it.
     '--append-system-prompt',
-    SHELL_RULES + '\n\n' + BATCH_RULES + '\n\n' + wrapTools.WRAP_RULES + (ctx.memory ? '\n\n' + memoryTools.MEMORY_RULES : '') + (ctx.instructions ? '\n\n' + ctx.instructions : ''),
+    SHELL_RULES + '\n\n' + BATCH_RULES + '\n\n' + wrapTools.WRAP_RULES + '\n\n' + DRAW_RULES + (ctx.memory ? '\n\n' + memoryTools.MEMORY_RULES : '') + (ctx.instructions ? '\n\n' + ctx.instructions : ''),
     ...(ctx.settings ? ['--settings', JSON.stringify(ctx.settings)] : []),
     ...(ctx.model ? ['--model', ctx.model] : []),
     ...(ctx.effort ? ['--effort', ctx.effort] : []),
@@ -1164,30 +1165,34 @@ const codexEngine: EngineSpec = {
 const ENGINES: Record<string, EngineSpec> = { claude: claudeEngine, codex: codexEngine }
 
 export async function engines(): Promise<
-  { id: string; available: boolean; bin: string; models?: string[] }[]
+  { id: string; available: boolean; bin: string; models?: EngineModel[] }[]
 > {
-  const out: { id: string; available: boolean; bin: string; models?: string[] }[] = []
+  const out: { id: string; available: boolean; bin: string; models?: EngineModel[] }[] = []
   for (const e of Object.values(ENGINES)) {
     const path = await which(e.bin)
-    const models = path && e.id === 'claude' ? await knownModels(path) : undefined
+    const models = path && e.id === 'claude' ? await readModels(path) : undefined
     out.push({ id: e.id, available: !!path, bin: path ?? e.bin, ...(models ? { models } : {}) })
   }
   return out
 }
 
 /** Keyed by the file behind the command and its mtime, so an update re-reads. */
-const modelScans = new Map<string, string[]>()
+const modelScans = new Map<string, EngineModel[]>()
 
 /**
- * Which of `CLAUDE_MODELS` this `claude` accepts, read out of the CLI itself.
+ * The models this `claude` offers, read out of the CLI itself.
  *
- * There is no command that lists them, and asking the API costs a turn per
- * model. But every id the CLI accepts is a quoted string inside it — and one it
- * does not know is absent — so the file answers exactly: the `claude` on PATH
- * and the one bundled with the desktop app are routinely a few versions apart,
- * and a newer model offered to the older one is a launch that fails.
+ * There is no command that lists them. But the CLI carries the picker Claude
+ * Code draws, `model_selector_config`, whose `cc` entry names every model it
+ * offers, its display name and its section (`main` or `overflow`). Reading that
+ * means a new model appears the day the CLI that runs it is installed, and the
+ * `claude` on PATH and the one bundled with the desktop app, routinely a few
+ * versions apart, each get the list they can actually launch.
+ *
+ * A CLI whose picker is not found falls back to `CLAUDE_MODELS`, kept to the
+ * ids found quoted inside it (a model it does not know fails its launch).
  */
-async function knownModels(path: string): Promise<string[] | undefined> {
+async function readModels(path: string): Promise<EngineModel[] | undefined> {
   try {
     const file = await realpath(path)
     const { mtimeMs, size } = await stat(file)
@@ -1195,14 +1200,64 @@ async function knownModels(path: string): Promise<string[] | undefined> {
     const cached = modelScans.get(key)
     if (cached) return cached
     const bytes = await readFile(file)
-    // Quoted, so `claude-fable-5` is not found inside `claude-fable-5-1`.
-    const known = CLAUDE_MODELS.filter((m) => bytes.includes('"' + m.id + '"')).map((m) => m.id)
-    if (!known.length) return undefined
-    modelScans.set(key, known)
-    return known
+    const models = selectorModels(bytes) ?? quotedModels(bytes)
+    if (!models?.length) return undefined
+    modelScans.set(key, models)
+    return models
   } catch {
     return undefined
   }
+}
+
+/**
+ * The `cc` picker inside the CLI, main rows in `FAMILY_ORDER`, then the
+ * overflow grouped the same way, each family newest first as listed.
+ */
+function selectorModels(bytes: Buffer): EngineModel[] | undefined {
+  const at = bytes.indexOf('model_selector_config:[')
+  if (at < 0) return undefined
+  const cc = bytes.indexOf('{id:"cc",models:[', at)
+  if (cc < 0 || cc - at > 4096) return undefined
+  let text = bytes.subarray(cc, cc + 256 * 1024).toString('latin1')
+  // Up to the next surface's picker (`ccd`, `chat`, …).
+  const next = /\{id:"(?!claude-)[\w-]+",models:\[/g
+  next.lastIndex = 1
+  const cut = next.exec(text)
+  if (cut) text = text.slice(0, cut.index)
+
+  const heads = [...text.matchAll(/\{id:"(claude-[a-z0-9-]+)",name:"([^"]+)"/g)]
+  const seen = new Set<string>()
+  const main: EngineModel[] = []
+  const more: EngineModel[] = []
+  heads.forEach((h, i) => {
+    const id = h[1]!
+    if (seen.has(id)) return
+    seen.add(id)
+    const body = text.slice(h.index!, heads[i + 1]?.index ?? text.length)
+    const offered = /offered_on:\[([^\]]*)\]/.exec(body)?.[1]
+    if (offered && !offered.includes('"first_party"')) return
+    const short = /short_name:"([^"]+)"/.exec(body)?.[1]
+    const family = (short ?? /^claude-([a-z]+)-/.exec(id)?.[1] ?? '').toLowerCase()
+    const section = /section:"(\w+)"/.exec(body)?.[1]
+    const m: EngineModel = { id, family, label: h[2]! }
+    if (section === 'main') main.push(m)
+    else more.push({ ...m, more: true })
+  })
+  if (!main.length) return undefined
+  const rank = (f: string): number => {
+    const i = FAMILY_ORDER.indexOf(f)
+    return i < 0 ? FAMILY_ORDER.length : i
+  }
+  // Stable, so each family keeps the CLI's newest-first order.
+  main.sort((a, z) => rank(a.family) - rank(z.family))
+  more.sort((a, z) => rank(a.family) - rank(z.family))
+  return [...main, ...more]
+}
+
+/** The fallback: `CLAUDE_MODELS` this CLI names, quoted so `-5` is not found in `-5-1`. */
+function quotedModels(bytes: Buffer): EngineModel[] | undefined {
+  const known = CLAUDE_MODELS.filter((m) => bytes.includes('"' + m.id + '"'))
+  return known.length ? known : undefined
 }
 
 /** A turn said before the engine was free to hear it, with what came with it. */

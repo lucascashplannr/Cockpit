@@ -89,6 +89,9 @@ importers:
       codemirror:
         specifier: ^6.0.1
         version: 6.0.2
+      dompurify:
+        specifier: ^3.4.17
+        version: 3.4.17
       electron-updater:
         specifier: ^6.8.9
         version: 6.8.9(supports-color@7.2.0)

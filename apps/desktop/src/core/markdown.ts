@@ -1,4 +1,5 @@
 import { Marked } from 'marked'
+import { drawDiagram } from './diagram.js'
 
 /**
  * The one markdown renderer in the window, shared by the transcript and the
@@ -69,8 +70,14 @@ function codeActions(lang: string): string {
  * `actions` puts Copy — and Run, on a shell fence — on each code block. Only
  * the transcript asks: a command there is one to use, while in a file it is
  * one to read.
+ *
+ * `diagrams` draws the two fences that describe a picture: ```diagram (an SVG,
+ * `core/diagram.ts`, drawn here and now) and ```mermaid (a placeholder the
+ * holder fills once it is in the DOM, `drawMermaid` in `core/mermaid.ts`).
+ * Until a Mermaid one is drawn, and if either does not parse, it reads as the
+ * fence it is.
  */
-export function createMarked(opts: { breaks: boolean; actions?: boolean }): Marked {
+export function createMarked(opts: { breaks: boolean; actions?: boolean; diagrams?: boolean }): Marked {
   const md = new Marked({ gfm: true, breaks: opts.breaks })
   md.use({
     renderer: {
@@ -80,6 +87,22 @@ export function createMarked(opts: { breaks: boolean; actions?: boolean }): Mark
       },
       code({ text, lang }: { text: string; lang?: string }) {
         const l = (lang ?? '').split(/\s+/)[0] ?? ''
+        const kind = l.toLowerCase()
+        if (opts.diagrams && kind === 'diagram') {
+          const d = drawDiagram(text)
+          if (d.kind === 'drawn') return '<div class="dgm-wrap ok" title="Open full size">' + d.html + '</div>'
+          if (d.kind === 'pending') return '<div class="dgm-wrap pending"></div>'
+          return (
+            '<div class="dgm-wrap bad" title="Not drawn: ' + escapeHtml(d.reason) + '">' +
+            '<pre class="cm-code" data-lang="diagram"><code>' + escapeHtml(text) + '</code></pre></div>'
+          )
+        }
+        if (opts.diagrams && kind === 'mermaid') {
+          return (
+            '<div class="mmd" data-src="' + escapeHtml(text) + '">' +
+            '<pre class="cm-code" data-lang="mermaid"><code>' + escapeHtml(text) + '</code></pre></div>'
+          )
+        }
         const pre =
           '<pre class="cm-code"' + (l ? ' data-lang="' + escapeHtml(l) + '"' : '') +
           '><code>' + escapeHtml(text) + '</code></pre>'

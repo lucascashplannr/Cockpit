@@ -12,7 +12,7 @@ import {
 import {
   AGENT_COMMANDS, ANCHOR_PAD, CLAUDE_MODELS, COMMAND_ENGINES, anchorOf, anchorWritten, commandOff, splitPrompt,
 } from '@cockpit/shared'
-import type { AgentCommand, AgentScope, Conversation, PermissionMode, QuoteSource } from '@cockpit/shared'
+import type { AgentCommand, AgentScope, Conversation, EngineModel, PermissionMode, QuoteSource } from '@cockpit/shared'
 import type { DraftFile } from '../../core/store.js'
 import { fuzzyFilter } from '../../core/fuzzy.js'
 import Picker from './Picker.vue'
@@ -47,7 +47,7 @@ const props = defineProps<{
    * it at things.
    */
   sources?: { workspaceId: string; name: string; path: string }[]
-  engines?: { id: string; available: boolean; bin: string; models?: string[] }[]
+  engines?: { id: string; available: boolean; bin: string; models?: EngineModel[] }[]
   engine?: string
   /** `start` opens a conversation, `continue` adds a turn, `queue` waits. */
   mode: 'start' | 'continue' | 'queue'
@@ -110,15 +110,12 @@ const box = ref<HTMLTextAreaElement | null>(null)
 /* ── model and effort ─────────────────────────────────────────────────── */
 
 /**
- * Only what the installed `claude` accepts: the core reads that out of the CLI,
- * because the one on PATH and the one bundled with the desktop app are often a
- * few versions apart, and a model the older one has never heard of is a launch
- * that fails. Nothing to read means everything is offered.
+ * What the installed `claude` offers: the core reads its own picker out of the
+ * CLI, so a new model needs nothing from Cockpit, and the one on PATH and the
+ * one bundled with the desktop app (often a few versions apart) each offer
+ * what they can launch. Nothing to read means `CLAUDE_MODELS`.
  */
-const models = computed(() => {
-  const known = props.engines?.find((e) => e.id === 'claude')?.models
-  return known ? CLAUDE_MODELS.filter((m) => known.includes(m.id)) : CLAUDE_MODELS
-})
+const models = computed(() => props.engines?.find((e) => e.id === 'claude')?.models ?? CLAUDE_MODELS)
 const EFFORTS = [
   { id: 'low', label: 'Low', hint: 'quick passes' },
   { id: 'medium', label: 'Medium' },
@@ -1112,9 +1109,10 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
       />
 
       <!-- Engine first: it decides what every control after it means. With
-           one engine installed there is nothing to pick, so nothing is shown. -->
+           one engine installed there is nothing to pick, so nothing is shown;
+           nor once the conversation is under way, which keeps its engine. -->
       <Picker
-        v-if="engineOptions.length > 1"
+        v-if="!session && engineOptions.length > 1"
         :options="engineOptions"
         :model-value="engine"
         @update:model-value="emit('update:engine', $event)"

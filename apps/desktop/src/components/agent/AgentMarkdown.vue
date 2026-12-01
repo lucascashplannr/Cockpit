@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { createMarked } from '../../core/markdown.js'
-import { runInTerminal, toast } from '../../core/store.js'
+import { drawMermaid, useDark } from '../../core/mermaid.js'
+import { runInTerminal, state, toast } from '../../core/store.js'
 
 /**
  * What the engine wrote, as it meant it to read.
@@ -21,7 +22,7 @@ import { runInTerminal, toast } from '../../core/store.js'
  */
 const props = defineProps<{ text: string; live?: boolean }>()
 
-const md = createMarked({ breaks: true, actions: true })
+const md = createMarked({ breaks: true, actions: true, diagrams: true })
 
 /**
  * Half of a marker is not emphasis yet.
@@ -136,7 +137,25 @@ function command(code: string): string {
     : code
 }
 
+/* ── a drawing ────────────────────────────────────────────────────────
+ *
+ * A ```diagram fence is drawn by the renderer itself (`core/diagram.ts`); a
+ * ```mermaid one once its block is in the DOM, and again when the theme
+ * flips. Either opens full-window on a click, unless the click was the end
+ * of a selection. */
+const root = ref<HTMLElement | null>(null)
+const { dark, stop: stopDark } = useDark(() => state.theme)
+const drawAll = () => drawMermaid(root.value, dark.value)
+onMounted(drawAll)
+onBeforeUnmount(stopDark)
+watch([blocks, dark], drawAll, { flush: 'post' })
+
 async function onClick(ev: MouseEvent): Promise<void> {
+  const drawing = (ev.target as HTMLElement).closest<HTMLElement>('.dgm-wrap.ok, .mmd.ok')
+  if (drawing && !window.getSelection()?.toString()) {
+    state.diagramView = drawing.innerHTML
+    return
+  }
   const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>('button.cm-act')
   const code = btn?.closest('.cm-block')?.querySelector('pre code')?.textContent
   if (!btn || code == null) return
@@ -156,7 +175,7 @@ async function onClick(ev: MouseEvent): Promise<void> {
 </script>
 
 <template>
-  <div class="md selectable" :class="{ live }" @click="onClick">
+  <div ref="root" class="md selectable" :class="{ live }" @click="onClick">
     <div v-for="(b, i) in blocks" :key="i" class="blk" v-html="b" />
   </div>
 </template>
