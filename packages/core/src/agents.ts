@@ -7,7 +7,7 @@ import { open, readFile, realpath, stat } from 'node:fs/promises'
 import { CLAUDE_MODELS, MEMORY_OFF, QUESTION_TOOL, WAKE_PROMPT, commandIn, conversationRef, newId } from '@cockpit/shared'
 import type {
   AgentAnswers, AgentLoadout, AgentScope, Attachment, ContextBreakdown, AttachmentInput, CockpitEvent, Conversation, ConversationMark, ConversationMarkKind, AgentTurn, LoadoutChoice, MemorySource, PeerMessage, PermissionMode,
-  PermissionRequest, TurnUsage, BackgroundTask,
+  PermissionRequest, QueuedAsk, TurnUsage, BackgroundTask,
 } from '@cockpit/shared'
 import { getDb } from './db.js'
 import { cleanMark, readMark } from './mark.js'
@@ -4337,10 +4337,12 @@ export async function taskLog(
 }
 
 /** What is waiting to be asked, for a window that has to show it. */
-export function queuedIn(sessionId: string): string[] {
-  return (live.get(sessionId)?.queue ?? []).map(
-    (q) => q.prompt || attachments.summarise(q.files),
-  )
+export function queuedIn(sessionId: string): QueuedAsk[] {
+  return (live.get(sessionId)?.queue ?? []).map((q) => ({
+    prompt: q.prompt,
+    attachments: q.files,
+    key: q.prompt || attachments.summarise(q.files),
+  }))
 }
 
 /**

@@ -4,7 +4,7 @@ import type {
   // Aliased: the component that draws one is `Attachment` too, and the file
   // needs both in the same scope.
   Attachment as AttachedFile,
-  AgentAnswers, AgentGitDone, AgentQuestion, AgentScope, AgentWrap, BackgroundTask, AgentScopePreview, Conversation, AgentTurn, PeerMessage, PermissionMode, QuoteSource, Workspace,
+  AgentAnswers, AgentGitDone, AgentQuestion, AgentScope, AgentWrap, BackgroundTask, AgentScopePreview, Conversation, AgentTurn, PeerMessage, PermissionMode, QueuedAsk, QuoteSource, Workspace,
 } from '@cockpit/shared'
 import {
   ArrowDown, Asterisk, BellRing, ChevronRight, BookMarked, BookOpen, Check, Clock, Copy, EyeOff, FoldVertical, GitFork, Hand, Hourglass, MessageSquareText,
@@ -1183,6 +1183,9 @@ async function send(): Promise<void> {
  * is the comparison. Files that are not images, and images whose bytes have
  * not arrived, are not in the list and do not open.
  */
+/** What a bubble is drawn from: a turn that went in, or one still queued. */
+type Said = Pick<AgentTurn, 'prompt' | 'attachments'>
+
 /**
  * The turn as it was written: words, with each attachment sitting at the point
  * its `#handle` put it.
@@ -1191,7 +1194,7 @@ async function send(): Promise<void> {
  * part and the strip above carries its files — which is what those turns
  * always looked like.
  */
-function bubble(turn: AgentTurn): ({ text: string } | { file: AttachedFile })[] {
+function bubble(turn: Said): ({ text: string } | { file: AttachedFile })[] {
   // `/memorize` and `/next` are turns the person asked for by name: the
   // bubble says what they typed, not what the window sent for it.
   if (isMemorize(turn.prompt)) return [{ text: '/memorize' }]
@@ -1273,7 +1276,7 @@ function answered(x: Exchange): string {
  * taken before anchors existed. A row of tiles each labelled `all` draws no
  * distinction; it just says so five times.
  */
-function labels(turn: AgentTurn): Record<string, string> {
+function labels(turn: Said): Record<string, string> {
   const files = turn.attachments ?? []
   const placed = new Set(anchorsIn(turn.prompt, files.map((f) => f.handle)))
   if (!placed.size) return {}
@@ -1291,7 +1294,7 @@ function tagTip(file: AttachedFile): string {
   return text ? text.slice(0, 600) + (text.length > 600 ? '\n…' : '') : file.name
 }
 
-function showImage(turn: AgentTurn, file: AttachedFile): void {
+function showImage(turn: Said, file: AttachedFile): void {
   openSentFiles(turn.attachments, file)
 }
 
@@ -1302,7 +1305,7 @@ function showImage(turn: AgentTurn, file: AttachedFile): void {
  * of faith until the engine got to them. They are shown where they will land,
  * greyed, and can be taken back while they are still only waiting.
  */
-const queued = computed(() => selected.value?.queued ?? [])
+const queued = computed<QueuedAsk[]>(() => selected.value?.queued ?? [])
 const pending = computed(() => selected.value?.pending ?? [])
 /** The call at the front is a question to answer rather than a call to allow. */
 const asking = computed(() => pending.value[0]?.tool === QUESTION_TOOL && questionsIn(pending.value[0].input).length > 0)
@@ -2373,14 +2376,40 @@ function ago(ts: number): string {
 
           <!-- Said, and not yet asked. In the shape of a question because that
                is what it is, and dimmed because the engine has not seen it. -->
+          <!-- Drawn the way it will be once it goes in: the pictures above,
+               the `#tags` as chips, so nothing changes shape when it lands. -->
           <div v-for="(q, i) in queued" :key="'q' + i" class="ex">
-            <div class="said pending selectable" data-said="user">
-              {{ q }}
-              <button class="drop" title="Take this back before it goes in" @click="unqueue(q)">
-                <X class="sm" />
-              </button>
+            <div class="ask queued" data-said="user">
+              <ul v-if="q.attachments.length" class="sent">
+                <Attachment
+                  v-for="a in q.attachments"
+                  :key="a.id"
+                  :file="a"
+                  :label="labels(q)[a.id]"
+                  @click="showImage(q, a)"
+                />
+              </ul>
+              <div v-if="q.prompt" class="said pending selectable">
+                <template v-for="(part, j) in bubble(q)" :key="j">
+                  <span v-if="'text' in part">{{ part.text }}</span>
+                  <span
+                    v-else
+                    class="tag"
+                    :class="{ pic: part.file.image }"
+                    :title="tagTip(part.file)"
+                    @click="showImage(q, part.file)"
+                  >{{ anchorOf(part.file.handle) }}</span>
+                </template>
+              </div>
+              <!-- Where a sent turn keeps its time: what this one is, and the
+                   one thing that can be done to it. -->
+              <div class="exbar queued">
+                <span class="when" title="Goes in when this turn ends"><Clock class="cl" /> Queued</span>
+                <button class="act" title="Take this back before it goes in" aria-label="Take this back" @click="unqueue(q.key)">
+                  <X class="sm" />
+                </button>
+              </div>
             </div>
-            <p class="waits"><Clock class="sm" /> waiting for this turn to land</p>
           </div>
         </div>
 
@@ -3192,40 +3221,19 @@ button.pulse.idlewait[aria-expanded='true'] .wchev { opacity: 1; }
 .peer-go:hover { background: var(--accent-soft-strong, var(--accent-soft)); filter: brightness(1.15); }
 .peer-tx { margin: 4px 0 0; white-space: pre-wrap; color: var(--text); line-height: 1.5; }
 
-/* Queued: the same bubble, at the weight of something that has not happened.
-   Its ✕ only appears on hover — it is an escape hatch, not a decoration. */
+/* Queued: the same turn, at the weight of something that has not happened.
+   Its footer says so where a sent turn says when, and stays inked: it is the
+   turn's state, not an action waiting for the pointer. */
+.ask.queued .sent { opacity: 0.6; }
 .said.pending {
-  position: relative;
   background: var(--panel-raised);
   border: 1px dashed var(--line-strong);
   color: var(--text-muted);
 }
-.said.pending .drop {
-  position: absolute;
-  top: -8px;
-  right: -8px;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  background: var(--panel-raised);
-  color: var(--text-dim);
-  opacity: 0;
-  transition: opacity var(--dur-1) var(--ease-soft);
-}
-.said.pending:hover .drop { opacity: 1; }
-.said.pending .drop:hover { color: var(--danger); border-color: var(--danger); }
-.waits {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 5px;
-  margin: -6px 2px 0;
-  font-size: 10px;
-  color: var(--text-dim);
-}
+.exbar.queued { opacity: 1; }
+.exbar.queued .when { display: inline-flex; align-items: center; gap: 4px; margin-right: 2px; }
+.exbar.queued .cl { width: 11px; height: 11px; }
+.exbar.queued .act:hover { color: var(--danger); }
 
 /* §3.4 — the reason a thread is empty, where the thread would be. */
 .rot {

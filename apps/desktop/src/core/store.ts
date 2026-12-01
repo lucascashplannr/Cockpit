@@ -8095,7 +8095,7 @@ export async function sendTurn(
       toast('error', res.reason)
       return false
     }
-    if (res.queued) toast('info', 'queued — it is still on the last turn', { icon: 'clock' })
+    // Queued says itself: the turn is drawn in the thread with "Queued" under it.
     return true
   }
   return resumeSession(sessionId, prompt, files)

@@ -1043,6 +1043,18 @@ export interface TurnUsage {
 }
 
 /**
+ * A turn said while the last one was still running, as the window draws it:
+ * the words and the pictures, the same bubble it will be once it goes in.
+ */
+export interface QueuedAsk {
+  /** As typed, `#handle` chips included. Empty for a screenshot sent alone. */
+  prompt: string
+  attachments: Attachment[]
+  /** What `agent.unqueue` names it by: the words, or a summary of the files. */
+  key: string
+}
+
+/**
  * A file the person put into the box: a screenshot pasted out of the clipboard,
  * a log dropped onto the composer, a mockup picked with the `+`.
  *
@@ -1413,7 +1425,7 @@ export interface Conversation {
    * window has to *show* it — a turn typed and then invisible until the engine
    * gets to it is indistinguishable from a turn that was dropped.
    */
-  queued: string[]
+  queued: QueuedAsk[]
   /**
    * Tool calls waiting on a yes or a no, oldest first. The turn is paused on
    * the first of them until it is answered.
