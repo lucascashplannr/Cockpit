@@ -1120,8 +1120,10 @@ const handingOff = ref<string | null>(null)
  * What a command needs before it can go. Answers the reason it cannot, or
  * nothing when it can — a command is sent like any other turn from there.
  */
-function refuseCommand(name: string, run: 'window' | 'engine', thread: boolean): string | null {
+function refuseCommand(name: string, run: 'window' | 'engine' | 'prompt', thread: boolean): string | null {
   if (run === 'window') return null
+  // An ordinary turn in the end, so any engine, and attachments are welcome.
+  if (run === 'prompt') return thread && !continuing.value ? 'there is no conversation to ' + name + ' yet' : null
   const on = selected.value && continuing.value ? selected.value.engine : engine.value
   if (!COMMAND_ENGINES.includes(on)) return '/' + name + ' is a Claude command'
   if (thread && !continuing.value) return 'there is no conversation to ' + name + ' yet'
@@ -1136,7 +1138,7 @@ async function send(): Promise<void> {
   const files = agentFiles.value
   const cmd = commandIn(text)
   if (cmd) {
-    const off = commandOff(cmd.command.name, !continuing.value, continuing.value ? (selected.value?.memory ?? null) : null)
+    const off = commandOff(cmd.command.name, !continuing.value, continuing.value ? (selected.value?.memory ?? null) : null, cmd.args)
     if (off) {
       toast('info', off)
       return

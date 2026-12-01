@@ -4,7 +4,7 @@ import type { ChildProcess } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { open, readFile, realpath, stat } from 'node:fs/promises'
-import { CLAUDE_MODELS, FAMILY_ORDER, MEMORY_OFF, QUESTION_TOOL, WAKE_PROMPT, commandIn, conversationRef, newId } from '@cockpit/shared'
+import { CLAUDE_MODELS, FAMILY_ORDER, MEMORY_OFF, QUESTION_TOOL, WAKE_PROMPT, commandIn, commandPrompt, conversationRef, newId } from '@cockpit/shared'
 import type {
   AgentAnswers, AgentLoadout, EngineModel, AgentScope, Attachment, ContextBreakdown, AttachmentInput, CockpitEvent, Conversation, ConversationMark, ConversationMarkKind, AgentTurn, LoadoutChoice, MemorySource, PeerMessage, PermissionMode,
   PermissionRequest, QueuedAsk, TurnUsage, BackgroundTask,
@@ -2656,9 +2656,9 @@ async function launch(
     spec,
     withSkills(
       spec,
-      attachments.turnSegments(command || !opening ? '' : opening + '\n\n---\n\n', session.prompt, files),
+      attachments.turnSegments(command || !opening ? '' : opening + '\n\n---\n\n', commandPrompt(session.prompt), files),
       session,
-      session.prompt,
+      commandPrompt(session.prompt),
       files,
       command,
     ),
@@ -3251,7 +3251,7 @@ async function flushQueue(l: Live): Promise<void> {
   const news = command ? '' : agentGit.takeNews(l.session.id) + memoryNews(l) + peersNews(l) + takeInbox(l.session.id)
   const segs = withUltracode(
     l.spec,
-    withSkills(l.spec, attachments.turnSegments(news, prompt, files), l.session, prompt, files, command),
+    withSkills(l.spec, attachments.turnSegments(news, commandPrompt(prompt), files), l.session, commandPrompt(prompt), files, command),
     ultracode && !command,
   )
   l.child.stdin?.write(encode(attachments.flatten(segs), segs) + '\n')

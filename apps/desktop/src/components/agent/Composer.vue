@@ -401,7 +401,7 @@ const commandRows = computed<Row[]>(() => {
   const engine = props.session?.engine ?? props.engine ?? 'claude'
   return AGENT_COMMANDS.filter(
     (c) =>
-      (c.run === 'window' || COMMAND_ENGINES.includes(engine)) && (!c.thread || props.mode !== 'start'),
+      (c.run !== 'engine' || COMMAND_ENGINES.includes(engine)) && (!c.thread || props.mode !== 'start'),
   ).map((c) => ({
     key: '/' + c.name,
     label: '/' + c.name,

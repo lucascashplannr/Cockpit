@@ -6,7 +6,9 @@
  * effort, permissions), a figure it already shows (context, cost), or a
  * terminal's business (config, doctor, color). What is left is the handful
  * with no other door: starting over, making room, and writing the file the
- * engine reads about a repository.
+ * engine reads about a repository. And a few asks typed often enough to deserve
+ * a name — draw it, say it simply, explain this, where are we — written out in
+ * full by the core.
  *
  * One list for both sides. The window reads it to offer and complete; the core
  * reads it to know that a turn is a command and must reach the engine exactly
@@ -22,9 +24,12 @@ export interface AgentCommand {
   hint: string
   /**
    * Who carries it out. `window` never reaches an engine; `engine` is written
-   * to it verbatim, so only an engine that knows the word may be offered it.
+   * to it verbatim, so only an engine that knows the word may be offered it;
+   * `prompt` is an ordinary turn whose words the core writes for the person
+   * (`commandPrompt`), so any engine can take it and the thread still shows
+   * what was typed.
    */
-  run: 'window' | 'engine'
+  run: 'window' | 'engine' | 'prompt'
   /** Means nothing without a conversation behind it. */
   thread?: boolean
 }
@@ -38,6 +43,10 @@ export const AGENT_COMMANDS: AgentCommand[] = [
   { name: 'init', hint: 'Write a CLAUDE.md that describes this repository', run: 'engine' },
   { name: 'memorize', hint: 'Bring the memory up to date, and carry on here', run: 'window', thread: true },
   { name: 'document', hint: 'Propose documentation updates from this conversation', run: 'window', thread: true },
+  { name: 'visualize', args: 'what to draw', hint: 'Draw it as a diagram', run: 'prompt' },
+  { name: 'simplify', args: 'what', hint: 'Explain it again in very simple words', run: 'prompt', thread: true },
+  { name: 'explain', args: 'file, #file or part', hint: 'How this code works, step by step', run: 'prompt' },
+  { name: 'recap', hint: 'Where this conversation stands: done, left, next', run: 'prompt', thread: true },
 ]
 
 /**
@@ -49,8 +58,11 @@ export const AGENT_COMMANDS: AgentCommand[] = [
  * conversation yet have nothing to clear, and `/new` is already where it would
  * take you — not offered there at all (`thread`), and refused here if typed out.
  */
-export function commandOff(name: string, empty: boolean, memory: string | null): string | null {
+export function commandOff(name: string, empty: boolean, memory: string | null, args?: string): string | null {
   if (name === 'clear' && empty) return 'Nothing to clear yet'
+  // `args` only once the turn is sent: the list is shown before they are typed.
+  if (name === 'visualize' && empty && args === '') return 'Say what to draw: /visualize the login flow'
+  if (name === 'explain' && empty && args === '') return 'Say what to explain: /explain #auth.ts'
   if (name === 'erase' && empty) return 'Nothing to erase yet'
   if (name === 'new' && empty) return 'This is already a new conversation'
   if (name === 'erase' && (memory === 'off' || memory === 'new')) return 'This conversation has no memory to erase — /clear it'
@@ -70,6 +82,53 @@ export function commandIn(prompt: string): { command: AgentCommand; args: string
   if (!m) return null
   const command = AGENT_COMMANDS.find((c) => c.name === m[1])
   return command ? { command, args: (m[2] ?? '').trim() } : null
+}
+
+/**
+ * What a `prompt` command asks of the agent, as the turn it reads. Each is a
+ * request the person kept typing out by hand; the words here are the ones that
+ * got the answer they wanted, so nobody has to find them again.
+ *
+ * Without `args` each one is about the last answer, which is what is on
+ * screen when the command is reached for.
+ */
+const COMMAND_PROMPTS: Record<string, (args: string) => string> = {
+  visualize: (args) => [
+    'Visualize: draw ' + (args ? 'this: ' + args : 'what your last answer explains') + ', as a picture rather than words.',
+    'Follow your Drawing rules: one ```diagram fence, or a ```mermaid fence for a sequence, a state machine, an ER diagram or a gantt.',
+    'Pick the one shape that makes it clear (how the parts connect, the flow, or what lives inside what), and leave out what does not serve it.',
+    'Read code only where this conversation does not already say enough. Under the drawing, at most three short lines on how to read it.',
+    'Change no files.',
+  ].join(' '),
+  simplify: (args) => [
+    'Simplify: explain ' + (args ? 'this: ' + args + ',' : 'your last answer') + ' again in very simple words, for someone who is not a developer.',
+    'Short sentences, everyday words, no jargon; where a technical word cannot be avoided, say what it means in a few words.',
+    'One concrete comparison from everyday life if it helps. Keep what matters and leave the details out: shorter than the original.',
+    'Same language as the conversation. Change no files.',
+  ].join(' '),
+  explain: (args) => [
+    'Explain: how ' + (args ? 'this works: ' + args : 'the code behind your last answer works') + '.',
+    'Read the code first. Start with what it is for in one or two lines, then walk through what happens step by step, in the order it runs,',
+    'naming the files and functions where each step lives. Say where it connects to the rest of the project, and point out anything surprising or fragile.',
+    'Draw it (your Drawing rules) only if the shape is the hard part. Change no files.',
+  ].join(' '),
+  recap: () => [
+    'Recap: where this conversation stands, for someone coming back to it after a break. In at most eight short lines:',
+    'what it set out to do, what is done (with the files that matter), what is left, any decision still waiting on me, and the next step.',
+    'Only what is true now: nothing that was tried and dropped, unless it explains a choice. Check git only if you are unsure what is in place.',
+    'Change no files.',
+  ].join(' '),
+}
+
+/**
+ * The turn the engine reads for what was typed: a `prompt` command written out
+ * in full, anything else as it is. The journal keeps what was typed, so the
+ * bubble says `/simplify` and not the paragraph behind it.
+ */
+export function commandPrompt(prompt: string): string {
+  const cmd = commandIn(prompt)
+  const write = cmd?.command.run === 'prompt' ? COMMAND_PROMPTS[cmd.command.name] : undefined
+  return write ? write(cmd!.args) : prompt
 }
 
 /**
