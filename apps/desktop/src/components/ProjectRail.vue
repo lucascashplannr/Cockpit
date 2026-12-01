@@ -178,7 +178,7 @@ function tileTitle(name: string, root: string, projectId: string): string {
            not. It spent another at the head of *this* column, alone above the
            projects, where it read as a group of one. It is an act and not a
            destination, and every other act in this rail is down here. -->
-      <button class="icon-btn find" title="Search or run a command  ⇧⇧" @click="state.paletteOpen = true">
+      <button class="icon-btn find" title="Search files and text  ⇧⇧" @click="state.paletteOpen = true">
         <Search />
       </button>
 
