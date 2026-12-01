@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { LoaderCircle, RefreshCw, TriangleAlert, Unplug } from '@lucide/vue'
-import { client, restartCore, serviceStale, state } from '../core/store.js'
+import { client, openService, restartCore, serviceStale, state } from '../core/store.js'
 
 /**
  * §13 — one of the four consequences of a permanent service that must be
@@ -19,7 +19,7 @@ import { client, restartCore, serviceStale, state } from '../core/store.js'
       The service is still Cockpit {{ state.status?.version }}; this window is
       {{ state.hostInfo?.version }}.
     </span>
-    <button class="btn ghost small" @click="state.serviceOpen = true">Details</button>
+    <button class="btn ghost small" @click="openService()">Details</button>
     <button class="btn primary small" @click="restartCore()"><RefreshCw />Restart the service</button>
   </div>
   <div v-else-if="state.connection !== 'connected'" class="banner" :class="state.connection">

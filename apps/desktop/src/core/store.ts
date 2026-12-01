@@ -223,8 +223,8 @@ export const state = reactive({
   status: null as CoreStatus | null,
   /** This window's own version and paths, read once from the host. */
   hostInfo: null as HostInfo | null,
-  /** The sheet that shows the service: version, PATH, engines, logs. */
-  serviceOpen: false,
+  /** The sheet that counts what was done here: conversations, tools, acts. */
+  usageOpen: false,
 
   activeProjectId: null as string | null,
   activeWorkspaceId: null as string | null,
@@ -407,7 +407,7 @@ export const state = reactive({
   /** §15 — machine-local settings: the Dev folder, the editor, commit rules. */
   settingsOpen: false,
   /** The section the sheet shows; set before opening it to land somewhere. */
-  settingsSection: 'general' as 'general' | 'projects' | 'commits',
+  settingsSection: 'general' as 'general' | 'projects' | 'commits' | 'service',
   settings: null as CockpitSettings | null,
   /** Where projects already live, offered when no Dev folder is set. */
   suggestedDevRoot: null as string | null,
@@ -8358,3 +8358,9 @@ export async function resumeSession(
 
 export const busy = ref(false)
 
+
+/** The service's section of Settings: version, PATH, engines, logs. */
+export function openService(): void {
+  state.settingsSection = 'service'
+  state.settingsOpen = true
+}

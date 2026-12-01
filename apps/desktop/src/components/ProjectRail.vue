@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Activity, ArrowDownToLine, ArrowUp, Asterisk, GitCommitHorizontal, Hand, Hourglass, Plus, RefreshCw, Search, SlidersHorizontal } from '@lucide/vue'
+import { ArrowDownToLine, ArrowUp, Asterisk, ChartColumn, GitCommitHorizontal, Hand, Hourglass, Plus, RefreshCw, Search, SlidersHorizontal } from '@lucide/vue'
 import {
-  activityFor, busyVerb, busyWord, client, gitBusy, guard, layout, newProject, openContextMenu, refreshEverything, onProject, pressProject, projectMark, serviceStale, state,
+  activityFor, busyVerb, busyWord, client, gitBusy, guard, layout, newProject, openContextMenu, openService, refreshEverything, onProject, pressProject, projectMark, serviceStale, state,
 } from '../core/store.js'
 
 /**
@@ -114,6 +114,9 @@ function tileTitle(name: string, root: string, projectId: string): string {
   lines.push('Right-click for more')
   return lines.filter(Boolean).join('\n')
 }
+
+/** Out of step with this window, or not answering. */
+const serviceTrouble = computed(() => serviceStale.value || (state.booted && state.connection === 'disconnected'))
 </script>
 
 <template>
@@ -182,8 +185,8 @@ function tileTitle(name: string, root: string, projectId: string): string {
         <Search />
       </button>
 
-      <!-- A pair: what this window knows about the disk, and what it knows
-           about the service behind it. -->
+      <!-- What this window knows about the disk; the service behind it is a
+           section of Settings, below. -->
       <button
         class="icon-btn"
         :class="{ spinning: refreshing }"
@@ -194,19 +197,19 @@ function tileTitle(name: string, root: string, projectId: string): string {
         <RefreshCw />
       </button>
 
-      <!-- The only mark here that is not an act: a dot when the service is out
-           of step with this window, since the fix is on the other side of it. -->
-      <button
-        class="icon-btn service"
-        :title="serviceStale ? 'Service — running an older version' : 'Service'"
-        @click="state.serviceOpen = true"
-      >
-        <Activity />
-        <i v-if="serviceStale || (state.booted && state.connection === 'disconnected')" class="flag" />
+      <button class="icon-btn" title="Usage" @click="state.usageOpen = true">
+        <ChartColumn />
       </button>
 
-      <button class="icon-btn" title="Settings" @click="state.settingsSection = 'general'; state.settingsOpen = true">
+      <!-- The service is a section of Settings, so its dot is here: out of step
+           with this window or not answering, it opens on that section. -->
+      <button
+        class="icon-btn service"
+        :title="serviceTrouble ? (serviceStale ? 'Settings · the service runs an older version' : 'Settings · the service is not answering') : 'Settings'"
+        @click="serviceTrouble ? openService() : ((state.settingsSection = 'general'), (state.settingsOpen = true))"
+      >
         <SlidersHorizontal />
+        <i v-if="serviceTrouble" class="flag" />
       </button>
     </div>
   </nav>
@@ -242,6 +245,7 @@ function tileTitle(name: string, root: string, projectId: string): string {
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 1px;
 }
 .acts .icon-btn { width: 28px; height: 28px; }
 /* Turning is the feedback; dimming on top of it would read as unavailable. */

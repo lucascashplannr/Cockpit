@@ -348,6 +348,28 @@ function migrate(d: Db): void {
       mark         TEXT NOT NULL,
       PRIMARY KEY (project_id, repo)
     );
+
+    -- The journal's counts, by the hour, kept past its pruning: tool calls and
+    -- a person's acts for the Usage sheet. Derived, so it may be rebuilt from
+    -- whatever the journal still holds; usage_mark is how far it has read.
+    -- New tables an older core never reads, so no version bump.
+    CREATE TABLE IF NOT EXISTS usage_hours (
+      hour        INTEGER NOT NULL,
+      -- Whose it was, resolved to a project when read: projects move and
+      -- rename, and at boot none is loaded yet. s:<session> w:<checkout>
+      -- p:<project> d:<folder>, or '' for the core's own.
+      owner       TEXT NOT NULL,
+      kind        TEXT NOT NULL,
+      name        TEXT NOT NULL,
+      actor       TEXT NOT NULL,
+      n           INTEGER NOT NULL DEFAULT 0,
+      err         INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (hour, owner, kind, name, actor)
+    );
+    CREATE TABLE IF NOT EXISTS usage_mark (
+      id   INTEGER PRIMARY KEY CHECK (id = 1),
+      seq  INTEGER NOT NULL
+    );
   `)
 
   // §16 — "Coût affiché", and §6's whole argument: a conversation whose window

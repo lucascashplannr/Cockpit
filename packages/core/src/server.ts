@@ -53,6 +53,7 @@ import { agentRefusal, writeRefusal } from './protect.js'
 import { defaultBranch } from './git.js'
 import * as restore from './restore.js'
 import * as checkpoints from './checkpoints.js'
+import * as usage from './usage.js'
 import * as scope from './scope.js'
 import { readManifest } from './detect.js'
 import { run } from './exec.js'
@@ -1391,6 +1392,8 @@ const handlers: Record<string, Handler> = {
     if (r.ok) pushWorkspaces()
     return r
   },
+
+  'usage.stats': (p: import('@cockpit/shared').UsageQuery) => usage.stats(p ?? {}),
 
   'journal.tail': (p: { workspaceId?: string; projectId?: string; limit?: number; types?: string[] }) =>
     tail(p ?? {}),

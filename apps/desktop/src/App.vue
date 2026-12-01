@@ -20,7 +20,7 @@ import ProjectDialog from './components/ProjectDialog.vue'
 import NewProjectDialog from './components/NewProjectDialog.vue'
 import AddRepoDialog from './components/AddRepoDialog.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
-import ServiceDialog from './components/ServiceDialog.vue'
+import UsageDialog from './components/UsageDialog.vue'
 import TopicDialog from './components/TopicDialog.vue'
 import GroupDialog from './components/GroupDialog.vue'
 import MarkDialog from './components/MarkDialog.vue'
@@ -143,7 +143,7 @@ function onKey(e: KeyboardEvent) {
     else if (state.newProjectOpen) state.newProjectOpen = false
     else if (state.addRepoProjectId) state.addRepoProjectId = null
     else if (state.settingsOpen) state.settingsOpen = false
-    else if (state.serviceOpen) state.serviceOpen = false
+    else if (state.usageOpen) state.usageOpen = false
     // Before project settings: the sheet stepped into from them sits on top,
     // and Escape takes it back to them rather than past them.
     else if (state.declareOpen) closeDeclarations(state.declareFromProject)
@@ -422,7 +422,7 @@ onUnmounted(() => {
     <NewProjectDialog />
     <AddRepoDialog />
     <SettingsDialog />
-    <ServiceDialog />
+    <UsageDialog />
     <TopicDialog />
     <GroupDialog />
     <MarkDialog />

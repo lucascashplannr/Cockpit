@@ -1274,6 +1274,9 @@ export interface Rpc {
   /** A tidy taken back, line for line, over whatever was written since. */
   'memory.untidy': { params: { tidyId: string }; result: { ok: true; lines: number } | { ok: false; reason: string } }
 
+  /** Counts of what was done in Cockpit over a range, for the Usage sheet. */
+  'usage.stats': { params: import('./usage.js').UsageQuery; result: import('./usage.js').UsageStats }
+
   'journal.tail': {
     params: { workspaceId?: string; projectId?: string; limit?: number; types?: string[] }
     result: CockpitEvent[]

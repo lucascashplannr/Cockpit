@@ -3,10 +3,11 @@ import { computed, reactive, ref, watch } from 'vue'
 import { COMMIT_TYPES, CONTEXT_LIMITS, commitMax, normalizeCommitRules } from '@cockpit/shared'
 import type { CommitRules } from '@cockpit/shared'
 import {
-  Bell, BellOff, FolderOpen, FolderTree, GitCommitHorizontal, Hand, MonitorCog, Moon, SlidersHorizontal, Sun,
+  Activity, Bell, BellOff, FolderOpen, FolderTree, GitCommitHorizontal, Hand, MonitorCog, Moon, SlidersHorizontal, Sun,
 } from '@lucide/vue'
 import DialogShell from './DialogShell.vue'
-import { hostNotify, pickFolder, saveSettings, setNotifyPref, setTheme, state } from '../core/store.js'
+import ServicePanel from './ServicePanel.vue'
+import { hostNotify, pickFolder, saveSettings, serviceStale, setNotifyPref, setTheme, state } from '../core/store.js'
 
 /**
  * §15 — "ce qui vit sur la machine" : settings that belong to this computer and
@@ -23,6 +24,7 @@ const SECTIONS = [
   { id: 'general', label: 'General', icon: SlidersHorizontal },
   { id: 'projects', label: 'Projects', icon: FolderTree },
   { id: 'commits', label: 'Commits', icon: GitCommitHorizontal },
+  { id: 'service', label: 'Service', icon: Activity },
 ] as const
 
 const THEMES = [
@@ -53,6 +55,9 @@ const LIMITS = CONTEXT_LIMITS.map((n) => ({
 async function setContextLimit(n: number | null) {
   if (state.settings && n !== state.settings.contextLimit) await saveSettings({ contextLimit: n })
 }
+
+/** Out of step with this window, or not answering: the rail's dot says so too. */
+const serviceTrouble = computed(() => serviceStale.value || (state.booted && state.connection === 'disconnected'))
 
 const section = computed(() => SECTIONS.find((s) => s.id === state.settingsSection) ?? SECTIONS[0])
 
@@ -171,6 +176,7 @@ function blurOnEnter(e: KeyboardEvent) {
         @click="state.settingsSection = s.id"
       >
         <component :is="s.icon" class="sm ic" />{{ s.label }}
+        <i v-if="s.id === 'service' && serviceTrouble" class="flag" />
       </button>
       <span class="grow" />
       <span class="side-f" title="Kept in this machine's Cockpit folder, never in a repository">
@@ -272,6 +278,9 @@ function blurOnEnter(e: KeyboardEvent) {
         />
       </div>
     </template>
+
+    <!-- Service: what the window is talking to, and the one fix. -->
+    <ServicePanel v-else-if="section.id === 'service'" />
 
     <!-- Commits: read by Draft only; a typed message is never checked. -->
     <template v-else>
@@ -381,6 +390,7 @@ function blurOnEnter(e: KeyboardEvent) {
 .ic { flex: none; color: var(--text-dim); opacity: 0.8; }
 .nav.on .ic { color: var(--accent); opacity: 1; }
 .side-f { padding: 0 10px; font-size: var(--fs-xs); color: var(--text-dim); }
+.flag { width: 6px; height: 6px; margin-left: auto; border-radius: 50%; background: var(--warn); }
 
 /* ── one setting: the project sheet's row — what it is, then the control ── */
 .row {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { Activity, CircleCheck, CircleX, FolderOpen, RefreshCw, TriangleAlert, X } from '@lucide/vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { CircleCheck, CircleX, FolderOpen, RefreshCw, TriangleAlert } from '@lucide/vue'
 import {
   client, readLogs, refreshStatus, restartCore, revealLogs, serviceStale, state,
 } from '../core/store.js'
@@ -10,8 +10,11 @@ import type { LogTail } from '../core/store.js'
  * §13 — the service runs apart from the window, which is what lets agents and
  * servers survive it, and also what makes it invisible: which build it is,
  * what PATH it hands to `claude`, and what it printed on the way to failing
- * were all questions that needed a terminal. This sheet answers them from the
+ * were all questions that needed a terminal. This answers them from the
  * window, and puts the one fix most of them have — restart it — beside them.
+ *
+ * A section of Settings, not a sheet of its own: it was one, drawn by hand
+ * with its own scrim and head, and a fifth glyph at the foot of the rail.
  */
 
 type Engine = { id: string; available: boolean; bin: string }
@@ -38,13 +41,7 @@ async function load() {
   if (pre.value) pre.value.scrollTop = pre.value.scrollHeight
 }
 
-watch(
-  () => state.serviceOpen,
-  (open) => {
-    if (open) void load()
-  },
-  { immediate: true },
-)
+onMounted(() => void load())
 
 watch(which, async () => {
   await nextTick()
@@ -83,36 +80,30 @@ async function restart() {
   await load()
 }
 
-function close() {
-  state.serviceOpen = false
-}
-
-function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') {
-    e.stopPropagation()
-    close()
-  }
-}
 </script>
 
 <template>
-  <div v-if="state.serviceOpen" class="scrim" @mousedown.self="close" @keydown="onKey">
-    <div class="dlg" role="dialog" aria-label="Service" tabindex="-1">
-      <header class="head">
-        <Activity class="sm gi" />
-        <h2>Service</h2>
-        <span class="pill" :class="reachable ? (serviceStale ? 'warn' : 'ok') : 'bad'">
-          <i class="dot" />
-          {{ reachable ? (serviceStale ? 'running an older version' : 'running') : 'unreachable' }}
-        </span>
-        <span class="grow" />
-        <button class="icon-btn" title="Refresh" :disabled="loading" @click="load">
-          <RefreshCw class="sm" :class="{ spin: loading }" />
-        </button>
-        <button class="icon-btn" title="Close (esc)" @click="close"><X class="sm" /></button>
-      </header>
+  <div class="svc">
+    <div class="top">
+      <span class="pill" :class="reachable ? (serviceStale ? 'warn' : 'ok') : 'bad'">
+        <i class="dot" />
+        {{ reachable ? (serviceStale ? 'running an older version' : 'running') : 'unreachable' }}
+      </span>
+      <span class="grow" />
+      <button class="icon-btn" title="Read it again" :disabled="loading" @click="load">
+        <RefreshCw class="sm" :class="{ spin: loading }" />
+      </button>
+      <button
+        class="btn small"
+        :class="serviceStale || !reachable ? 'primary' : ''"
+        :disabled="restarting"
+        title="Ends the conversations running now. Servers keep running."
+        @click="restart"
+      >
+        <RefreshCw :class="{ spin: restarting }" />{{ restarting ? 'Restarting…' : 'Restart the service' }}
+      </button>
+    </div>
 
-      <div class="body">
         <div v-if="serviceStale" class="note warn">
           <TriangleAlert class="sm" />
           <span>
@@ -138,36 +129,26 @@ function onKey(e: KeyboardEvent) {
           <div class="cell">
             <span class="lbl">The service</span>
             <span class="val" :class="{ warn: serviceStale }">{{ s?.version ?? '—' }}</span>
-            <span class="sub">
-              <template v-if="s">
-                {{ s.build === 'packaged' ? 'installed app' : s.build === 'source' ? 'from source' : 'unknown build' }}
-                · protocol {{ s.protocol.major }}.{{ s.protocol.minor }}
-              </template>
-              <template v-else>—</template>
+            <span class="sub" :title="s ? 'Protocol ' + s.protocol.major + '.' + s.protocol.minor : undefined">
+              {{ s ? (s.build === 'packaged' ? 'installed app' : s.build === 'source' ? 'from source' : 'unknown build') : '—' }}
             </span>
           </div>
           <div class="cell">
             <span class="lbl">Up for</span>
             <span class="val">{{ s ? since(s.startedAt) : '—' }}</span>
-            <span class="sub">{{ s ? 'pid ' + s.pid + ' · port ' + (s.port ?? h?.port) : '—' }}</span>
+            <span class="sub" :title="s ? 'pid ' + s.pid : undefined">{{ s ? 'port ' + (s.port ?? h?.port) : '—' }}</span>
           </div>
           <div class="cell">
             <span class="lbl">Running</span>
             <span class="val">{{ s ? s.activeProcesses : '—' }}</span>
-            <span class="sub">{{ s ? s.activeLeases + ' agent leases · Node ' + (s.runtime ?? '?') : '—' }}</span>
+            <span class="sub" :title="s ? 'Node ' + (s.runtime ?? '?') : undefined">{{ s ? s.activeLeases + ' agent leases' : '—' }}</span>
           </div>
         </section>
 
         <section class="field">
-          <span class="lbl">Data</span>
+          <span class="lbl" :title="'The database, attachments, checkpoints and logs.' + (h?.build === 'source' ? ' Development keeps its own, apart from the installed app\'s.' : '')">Data</span>
           <code class="mono path">{{ s?.home ?? h?.home ?? '—' }}</code>
-          <span class="help">
-            The database, attachments, checkpoints and logs.
-            <template v-if="h?.build === 'source'">
-              Development keeps its own, apart from the installed app's.
-            </template>
-          </span>
-        </section>
+          </section>
 
         <section class="field">
           <span class="lbl">Agents</span>
@@ -208,63 +189,12 @@ function onKey(e: KeyboardEvent) {
           }}</pre>
           <code v-if="current" class="mono sub">{{ current.path }}</code>
         </section>
-      </div>
-
-      <footer class="foot">
-        <span class="rp">Restarting ends the conversations running now. Servers keep running.</span>
-        <span class="grow" />
-        <button class="btn ghost" @click="close">Close</button>
-        <button class="btn" :class="serviceStale || !reachable ? 'primary' : ''" :disabled="restarting" @click="restart">
-          <RefreshCw :class="{ spin: restarting }" />{{ restarting ? 'Restarting…' : 'Restart the service' }}
-        </button>
-      </footer>
-    </div>
   </div>
 </template>
 
 <style scoped>
-.scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--scrim);
-  backdrop-filter: blur(6px) saturate(1.1);
-  animation: fade var(--dur-2) var(--ease-soft);
-}
-@keyframes fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-.dlg {
-  width: min(760px, 94vw);
-  max-height: 88vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--overlay);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-lg), var(--inset-top);
-  overflow: hidden;
-  animation: rise var(--dur-3) var(--ease);
-}
-@keyframes rise {
-  from { opacity: 0; transform: translateY(8px) scale(0.985); }
-  to { opacity: 1; transform: none; }
-}
-
-.head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 16px 14px 14px 20px;
-  border-bottom: 1px solid var(--line);
-}
-.head h2 { margin: 0; font-size: var(--fs-lg); font-weight: 640; letter-spacing: -0.01em; }
-.gi { color: var(--text-dim); }
+.svc { display: flex; flex-direction: column; gap: 18px; padding-bottom: 14px; }
+.top { display: flex; align-items: center; gap: 8px; }
 .grow { flex: 1; }
 
 .pill {
@@ -282,18 +212,6 @@ function onKey(e: KeyboardEvent) {
 .pill.ok { color: var(--ok, var(--text-muted)); }
 .pill.warn { color: var(--warn); }
 .pill.bad { color: var(--danger); }
-
-.body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 16px 20px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-/* The body scrolls; its sections never shrink to make room instead. */
-.body > * { flex: none; }
 
 .note {
   display: flex;
@@ -337,13 +255,8 @@ function onKey(e: KeyboardEvent) {
 .sub { font-size: var(--fs-xs); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .field { display: flex; flex-direction: column; gap: 7px; }
-.lbl {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-dim);
-}
+.lbl { font-size: var(--fs-sm); font-weight: 500; color: var(--text-muted); }
+.cell .lbl { font-size: var(--fs-xs); }
 .help { font-size: var(--fs-xs); color: var(--text-dim); line-height: 1.6; }
 .path { font-size: var(--fs-xs); color: var(--text-muted); word-break: break-all; }
 
@@ -388,7 +301,7 @@ function onKey(e: KeyboardEvent) {
 
 .log {
   margin: 0;
-  height: 260px;
+  height: 220px;
   overflow: auto;
   padding: 10px 12px;
   border-radius: var(--radius-md, 8px);
@@ -402,14 +315,4 @@ function onKey(e: KeyboardEvent) {
   user-select: text;
 }
 
-.foot {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 13px 16px;
-  border-top: 1px solid var(--line);
-  background: var(--bg-sunken);
-}
-.rp { font-size: var(--fs-xs); color: var(--text-dim); }
 </style>

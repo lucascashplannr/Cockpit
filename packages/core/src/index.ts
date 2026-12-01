@@ -1,5 +1,6 @@
 import { DEFAULT_PORT, loadConfig } from './config.js'
 import { getDb, pruneJournal, schemaOutcome } from './db.js'
+import { rollUp as rollUpUsage } from './usage.js'
 import { append } from './journal.js'
 import * as registry from './registry.js'
 import { pruneOrphans } from './ports.js'
@@ -39,6 +40,8 @@ async function main(): Promise<void> {
   const reaped = supervisor.reapOrphans()
   agents.reapSessions()
   const staleLeases = leases.releaseAll('service restart')
+  // The counts the Usage sheet keeps, read out before the journal lets them go.
+  rollUpUsage()
   const pruned = pruneJournal(cfg.journalRetentionDays)
   // §13 — the snapshot stores hold trees; left alone they are the one thing
   // here that grows with the size of the code rather than with its history.
@@ -99,6 +102,7 @@ async function main(): Promise<void> {
 
   const daily = setInterval(() => {
     const days = loadConfig().journalRetentionDays
+    rollUpUsage()
     pruneJournal(days)
     void checkpoints.prune(days)
   }, 6 * 3600_000)
