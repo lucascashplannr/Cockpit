@@ -439,9 +439,32 @@ const SHELL_RULES = [
   'Bash in this session runs behind a permission check that reads each command before running it.',
   'A command containing command substitution — $(…) or backticks — cannot be read that way and is',
   'refused with "Contains command_substitution". Retrying it with dangerouslyDisableSandbox does not',
-  'help: this is the permission matcher, not the sandbox. Write it as two calls instead — run the',
-  'inner command, then use its output in the next one. Pipes, &&, ; and redirection are all fine.',
+  'help: this is the permission matcher, not the sandbox. Write it as one command instead where you can',
+  '(a pipe, xargs, or ; and &&); split it into two calls only when you need to read the first output',
+  'before writing the second. Pipes, &&, ; and redirection are all fine.',
 ].join(' ')
+
+/**
+ * How to fetch and change things in fewer model calls. Every call re-reads the
+ * whole context, and spend is context level × calls (`agent_turns`, Nov 2026:
+ * 85% of tool-using calls made one tool call, in long runs of single greps and
+ * `sed -n` slices).
+ *
+ * Replayed on real Cashplannr turns (2026-12-01): long turns made about a third
+ * fewer calls and cost about 20% less; blind-judged quality did not differ
+ * beyond what two runs of the same rules differ by. An earlier wording that
+ * said calls are what a turn costs looked like it made the agent stop sooner,
+ * so it says how, not why, and ends on covering the whole task.
+ */
+const BATCH_RULES = [
+  '# Gathering and editing',
+  'Fetch and change things in as few replies as the work allows:',
+  '- When you can already name several things you need (files to read, patterns to search, commands to run), ask for all of them in one reply: several tool calls side by side, or one Bash command that chains them with `; echo ---;`. Wait for a result only when the next step depends on it.',
+  '- Read a file once. If you will need more than one part of a file under about 600 lines, read it whole instead of in grep and sed -n slices.',
+  '- Search wide first: one grep -rn over every folder that could hold the answer, with a few lines of context, then read the hits together.',
+  '- When you know several edits to make, make them in one reply (several Edit calls side by side), not one per reply.',
+  'Cover everything the task asks for; this changes how you fetch and edit, not how much you do.',
+].join('\n')
 
 /** The tools this process hosts for the conversation: its memory's, its docs', and who works beside it. */
 function cockpitTools(ctx: LaunchContext): string[] {
@@ -568,7 +591,7 @@ function claudeCommon(ctx: LaunchContext): string[] {
     // before it writes its first command rather than after — and when to
     // write the memory, which nothing else would tell it.
     '--append-system-prompt',
-    SHELL_RULES + '\n\n' + wrapTools.WRAP_RULES + (ctx.memory ? '\n\n' + memoryTools.MEMORY_RULES : '') + (ctx.instructions ? '\n\n' + ctx.instructions : ''),
+    SHELL_RULES + '\n\n' + BATCH_RULES + '\n\n' + wrapTools.WRAP_RULES + (ctx.memory ? '\n\n' + memoryTools.MEMORY_RULES : '') + (ctx.instructions ? '\n\n' + ctx.instructions : ''),
     ...(ctx.settings ? ['--settings', JSON.stringify(ctx.settings)] : []),
     ...(ctx.model ? ['--model', ctx.model] : []),
     ...(ctx.effort ? ['--effort', ctx.effort] : []),
