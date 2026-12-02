@@ -191,7 +191,7 @@ const xLabels = computed(() => {
 })
 
 /** Which chart the card belongs to: each draws only its own. */
-const hover = ref<{ plot: 'cols' | 'heat'; x: number; y: number; title: string; lines: [string, string][] } | null>(null)
+const hover = ref<{ plot: 'cols' | 'heat'; x: number; y: number; flip: boolean; title: string; lines: [string, string][] } | null>(null)
 function hoverBucket(e: MouseEvent, b: Bucket) {
   const box = (e.currentTarget as HTMLElement).closest('.plot')!.getBoundingClientRect()
   const title =
@@ -199,7 +199,8 @@ function hoverBucket(e: MouseEvent, b: Bucket) {
       ? 'Week of ' + dayFmt.format(b.start)
       : longFmt.format(b.start)
   const lines: [string, string][] = MEASURES.filter((m) => m.id !== 'conversations').map((m) => [m.label, m.fmt(b.v[m.id])])
-  hover.value = { plot: 'cols', x: e.clientX - box.left, y: e.clientY - box.top, title, lines }
+  const x = e.clientX - box.left
+  hover.value = { plot: 'cols', x, y: e.clientY - box.top, flip: x > box.width / 2, title, lines }
 }
 
 // ── when: weekday by hour ────────────────────────────────────────────────
@@ -221,10 +222,13 @@ function level(v: number): number {
 function hoverCell(e: MouseEvent, day: number, hour: number, v: number) {
   const box = (e.currentTarget as HTMLElement).closest('.plot')!.getBoundingClientRect()
   const m = MEASURES.find((x) => x.id === measure.value)!
+  const x = e.clientX - box.left
   hover.value = {
     plot: 'heat',
-    x: e.clientX - box.left,
+    x,
     y: e.clientY - box.top,
+    // past the middle the card opens to the left, so it never runs off the sheet
+    flip: x > box.width / 2,
     title: WEEKDAYS[day] + ', ' + String(hour).padStart(2, '0') + ':00 to ' + String(hour + 1).padStart(2, '0') + ':00',
     lines: [[m.label, m.fmt(v)]],
   }
@@ -448,7 +452,7 @@ const title = computed(() => SECTIONS.find((s) => s.id === section.value)!.label
             <div class="xl">
               <span v-for="x in xLabels" :key="x.i" :style="{ left: x.left + '%' }">{{ x.text }}</span>
             </div>
-            <div v-if="hover?.plot === 'cols'" class="tip" :style="{ left: hover.x + 'px', top: hover.y + 'px' }">
+            <div v-if="hover?.plot === 'cols'" class="tip" :class="{ flip: hover.flip }" :style="{ left: hover.x + 'px', top: hover.y + 'px' }">
               <b>{{ hover.title }}</b>
               <span v-for="[k, v] in hover.lines" :key="k" class="tr"><span>{{ k }}</span><span>{{ v }}</span></span>
             </div>
@@ -472,7 +476,7 @@ const title = computed(() => SECTIONS.find((s) => s.id === section.value)!.label
               <span class="hd" />
               <span v-for="h in 24" :key="h" class="hh">{{ (h - 1) % 6 === 0 ? h - 1 : '' }}</span>
             </div>
-            <div v-if="hover?.plot === 'heat'" class="tip" :style="{ left: hover.x + 'px', top: hover.y + 'px' }">
+            <div v-if="hover?.plot === 'heat'" class="tip" :class="{ flip: hover.flip }" :style="{ left: hover.x + 'px', top: hover.y + 'px' }">
               <b>{{ hover.title }}</b>
               <span v-for="[k, v] in hover.lines" :key="k" class="tr"><span>{{ k }}</span><span>{{ v }}</span></span>
             </div>
@@ -778,6 +782,7 @@ const title = computed(() => SECTIONS.find((s) => s.id === section.value)!.label
   font-size: var(--fs-xs);
   white-space: nowrap;
 }
+.tip.flip { transform: translate(calc(-100% - 12px), -50%); }
 .tip b { font-weight: 600; color: var(--text); margin-bottom: 2px; }
 .tr { display: flex; justify-content: space-between; gap: 14px; color: var(--text-muted); }
 .tr span:last-child { color: var(--text); font-variant-numeric: tabular-nums; }
