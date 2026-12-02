@@ -229,6 +229,13 @@ export async function plan(input: CommitInput): Promise<{
         return { ok: false, detail: w.name + ' has no origin remote to push to', plan: null, preview: rows }
       }
       const own = g?.upstream === 'origin/' + row.branch
+      // Refused here, before anything is written. It used to be a warning on
+      // the plan, and the agent card runs its plan without showing one: the
+      // commit landed, then the push went to origin only to be turned away,
+      // and the person learnt it from git's rejection a few seconds later.
+      if (own && (g?.incoming ?? 0) > 0) {
+        return { ok: false, detail: behindOrigin(w.name, row.branch, g!.incoming), plan: null, preview: rows }
+      }
       // Rewritten, not merely behind: commits origin has that this branch
       // never held are somebody else's, and no push here replaces those.
       const rewritten = (g?.behind ?? 0) > 0 && (g?.incoming ?? 0) === 0
@@ -239,9 +246,6 @@ export async function plan(input: CommitInput): Promise<{
         cwd: w.path,
         destructive: force,
       })
-      if (own && (g?.incoming ?? 0) > 0) {
-        warnings.push('origin/' + row.branch + ' has ' + g!.incoming + ' commit(s) you do not have; the push will be refused until you pull.')
-      }
     }
     repos.push(w.name)
     // Asked as a question now rather than read as a list of steps, and the one
@@ -289,6 +293,21 @@ export async function plan(input: CommitInput): Promise<{
 }
 
 export { basename }
+
+/**
+ * Why a commit-and-push is refused when origin has moved on. Says the way
+ * out, since the obvious one is blocked: a pull refuses over uncommitted
+ * changes to the files it brings, so "pull first" alone sends the person
+ * into a second refusal. Committing without the push clears that, and the
+ * pull then merges over a clean tree.
+ */
+export function behindOrigin(repo: string, branch: string, incoming: number): string {
+  const commits = incoming === 1 ? '1 commit' : incoming + ' commits'
+  return (
+    'Not committed: origin/' + branch + ' has ' + commits + ' that ' + repo + ' does not, so the push would be refused. ' +
+    'Commit without pushing, pull, then push.'
+  )
+}
 
 /** "a", "a and b", "a, b and c". */
 function and(list: string[]): string {
