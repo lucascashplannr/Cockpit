@@ -2668,6 +2668,13 @@ function ago(ts: number): string {
      the conversation sat half a scrollbar to the left of the box it is typed
      into — close enough to look like a mistake and not close enough to be one. */
   scrollbar-gutter: stable both-edges;
+  /* A pasted URL or hash has no break in it, and without this it set the
+     width of its bubble — past the 76%, past the column, into a sideways
+     scrollbar for the whole thread. `anywhere` rather than `break-word`
+     because only `anywhere` lowers the min-content width that `fit-content`
+     sizes the bubble from. Code blocks keep `white-space: pre` and scroll in
+     their own box, so they are untouched. */
+  overflow-wrap: anywhere;
 }
 .thread > * {
   width: 100%;
