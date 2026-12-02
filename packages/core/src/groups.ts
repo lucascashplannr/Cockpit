@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml'
 import { stableId } from '@cockpit/shared'
@@ -11,6 +10,7 @@ import { git, isRepo } from './git.js'
 import { append } from './journal.js'
 import { leasesCovering } from './leases.js'
 import { isLive } from './agents.js'
+import { engineDirFor } from './engineTranscript.js'
 import * as registry from './registry.js'
 
 /**
@@ -249,20 +249,6 @@ function moveCheckpointStores(ids: Map<string, string>): void {
     const b = join(root, to + '.git')
     if (existsSync(a) && !existsSync(b)) renameSync(a, b)
   }
-}
-
-/**
- * The engine files a transcript under its working directory, spelled with
- * every character that is not a letter or a digit as `-`. `--resume` looks
- * only there, so a conversation whose folder moved has to have its transcript
- * moved with it, or it would start over with no memory of itself.
- */
-function engineProjectsDir(): string {
-  return join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects')
-}
-
-function engineDirFor(cwd: string): string {
-  return join(engineProjectsDir(), resolve(cwd).replace(/[^a-zA-Z0-9]/g, '-'))
 }
 
 function moveTranscripts(sessions: SessionRow[], m: Move): void {

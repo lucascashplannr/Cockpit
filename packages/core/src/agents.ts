@@ -24,6 +24,7 @@ import * as memoryTidy from './memoryTidy.js'
 import * as branchMap from './branchMap.js'
 import * as wrapTools from './wrapTools.js'
 import { DRAW_RULES } from './drawRules.js'
+import { restoredCost } from './engineTranscript.js'
 import * as agentGit from './agentGit.js'
 import * as gitHook from './gitHook.js'
 import * as peersTools from './peersTools.js'
@@ -1374,12 +1375,13 @@ interface Live {
   doneTokens: number
   msgTokens: number
   /**
-   * The engine's running cost for *this process*, as of the last turn.
+   * The engine's running cost as of the last turn.
    *
    * It reports a cumulative figure, so a turn's own cost is the difference.
-   * Per process and not per conversation on purpose: a `--resume` starts a new
-   * process whose total begins again at zero, and a baseline carried across
-   * that boundary would make the first resumed turn cost a negative amount.
+   * A `--resume` (a fork too) does not start that figure at zero: the engine
+   * puts back the total its transcript last recorded (`restoredCost`), so a
+   * launch starts from there. Started at zero, the first turn after every
+   * relaunch paid again for all the turns before it, about 3x on Opus.
    */
   costSoFar: number
   /** §16 — the engine's id for the last message this turn wrote. See `anchorIn`. */
@@ -1755,10 +1757,10 @@ function writeTurnUsage(
     .prepare("SELECT id FROM agent_turns WHERE session_id = ? AND status = 'running' ORDER BY seq DESC LIMIT 1")
     .get(sessionId) as { id: string } | undefined
   if (!row) return
-  // Never negative: a resumed process reports from zero, and if the baseline
-  // is ever ahead of the report the honest answer is "nothing extra", not a
-  // credit.
-  const cost = Math.max(0, u.cumulativeCostUsd - costSoFar)
+  // Within a process the total only grows. A report below the baseline means
+  // the engine did not put back the total we read for it, so the report is
+  // this turn alone.
+  const cost = u.cumulativeCostUsd >= costSoFar ? u.cumulativeCostUsd - costSoFar : u.cumulativeCostUsd
   // A turn that made no call of the main model — a `/compact` — names no
   // window, and the meter reads the window off the same row as the level.
   const prev = u.window
@@ -1914,10 +1916,12 @@ function rollUp(sessionId: string): Conversation['usage'] {
          (SELECT context_window FROM agent_turns WHERE session_id = ? AND context_tokens > 0 AND undone_by IS NULL ORDER BY seq DESC LIMIT 1) AS win,
          (SELECT model         FROM agent_turns WHERE session_id = ? AND context_tokens > 0 AND undone_by IS NULL ORDER BY seq DESC LIMIT 1) AS model,
          (SELECT json_extract(context_breakdown, '$.at') FROM agent_turns WHERE session_id = ? AND context_breakdown IS NOT NULL AND undone_by IS NULL ORDER BY seq DESC LIMIT 1) AS bat,
+         (SELECT json_extract(context_breakdown, '$.max') - json_extract(context_breakdown, '$.compactAt') FROM agent_turns
+           WHERE session_id = ? AND json_extract(context_breakdown, '$.compactAt') > 0 AND undone_by IS NULL ORDER BY seq DESC LIMIT 1) AS buf,
          (SELECT COALESCE(SUM(cost_usd), 0) FROM agent_turns WHERE session_id = ?) AS cost`,
     )
-    .get(sessionId, sessionId, sessionId, sessionId, sessionId) as
-    | { ctx: number | null; win: number | null; model: string | null; bat: number | null; cost: number }
+    .get(sessionId, sessionId, sessionId, sessionId, sessionId, sessionId) as
+    | { ctx: number | null; win: number | null; model: string | null; bat: number | null; buf: number | null; cost: number }
     | undefined
   if (!row?.ctx) return null
   return {
@@ -1926,6 +1930,7 @@ function rollUp(sessionId: string): Conversation['usage'] {
     costUsd: Number(row.cost ?? 0),
     model: String(row.model ?? ''),
     breakdownAt: row.bat == null ? null : Number(row.bat),
+    compactBuffer: row.buf != null && row.buf > 0 ? Number(row.buf) : null,
   }
 }
 
@@ -2688,7 +2693,7 @@ async function launch(
     contextCached: 0,
     doneTokens: 0,
     msgTokens: 0,
-    costSoFar: 0,
+    costSoFar: resuming && spec.id === 'claude' ? restoredCost(cwd, forkFrom ?? session.engineSessionId!) : 0,
     anchor: null,
     busy: true,
     tasks: new Map(),

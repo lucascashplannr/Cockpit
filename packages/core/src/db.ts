@@ -448,6 +448,55 @@ function migrate(d: Db): void {
 
   remapVocabulary(d)
   backfillScopes(d)
+
+  // One-time fixes to rows already written, each run once and named here.
+  d.exec('CREATE TABLE IF NOT EXISTS repairs (name TEXT PRIMARY KEY, at INTEGER NOT NULL)')
+  once(d, 'carried-cost', repairCarriedCost)
+}
+
+function once(d: Db, name: string, fix: (d: Db) => void): void {
+  if (d.prepare('SELECT 1 FROM repairs WHERE name = ?').get(name)) return
+  d.transaction(() => {
+    fix(d)
+    d.prepare('INSERT INTO repairs (name, at) VALUES (?, ?)').run(name, Date.now())
+  })()
+}
+
+/**
+ * Until 2026-12-02 a resumed engine's first turn recorded the whole running
+ * total the engine had put back from its transcript, on top of its own cost:
+ * every relaunch paid again for all the turns before it, about 3x in all.
+ *
+ * What a turn really cost is still on the row, in its tokens. Priced at one
+ * rate per model, taken from that model's first turns (which can never carry
+ * anything), they come out to the cent on Opus 5.5. A turn recorded well above
+ * its tokens is given their price. A model whose first turns do not agree on
+ * one rate is left as it was: no rate, no repair.
+ */
+function repairCarriedCost(d: Db): void {
+  // Relative to input: output 5x, cache read 0.05x, 1h cache write 2x. The
+  // rate per model scales it to dollars.
+  const units = 'input_tokens + 5.0 * output_tokens + 0.05 * cache_read + 2.0 * cache_creation'
+  const firsts = d
+    .prepare(
+      `SELECT model, cost_usd / (${units}) AS rate FROM agent_turns
+        WHERE seq = 1 AND branched = 0 AND cost_usd > 0 AND (${units}) > 0 AND model <> ''`,
+    )
+    .all() as { model: string; rate: number }[]
+  const byModel = new Map<string, number[]>()
+  for (const f of firsts) byModel.set(f.model, [...(byModel.get(f.model) ?? []), f.rate])
+  const fix = d.prepare(
+    `UPDATE agent_turns SET cost_usd = (${units}) * ?
+      WHERE model = ? AND branched = 0 AND cost_usd > (${units}) * ? * 1.25 + 0.05`,
+  )
+  for (const [model, rates] of byModel) {
+    if (rates.length < 3) continue
+    const sorted = [...rates].sort((a, z) => a - z)
+    const rate = sorted[Math.floor(sorted.length / 2)]!
+    const agree = rates.filter((r) => Math.abs(r / rate - 1) <= 0.03).length
+    if (agree < rates.length * 0.8) continue
+    fix.run(rate, model, rate)
+  }
 }
 
 /**

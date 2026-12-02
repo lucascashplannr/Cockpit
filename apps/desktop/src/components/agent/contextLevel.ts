@@ -17,6 +17,11 @@ import { state } from '../../core/store.js'
 export const CROWDED = 70
 /** Past this share of the context limit, a compaction is coming. */
 export const NEAR_COMPACT = 75
+/**
+ * What the engine holds back for the summary, until a breakdown has said: it
+ * compacts this far below the limit, not at it. 33k on claude 2.1.333.
+ */
+const COMPACT_BUFFER = 33_000
 
 export function useContextLevel(session: Ref<Conversation | null | undefined>) {
   return computed(() => {
@@ -28,7 +33,10 @@ export function useContextLevel(session: Ref<Conversation | null | undefined>) {
     // Only the claude engine is given a compaction window. Unknown until the
     // settings arrive, so no mark rather than a wrong one.
     const limit = s.engine === 'claude' && state.settings ? state.settings.contextLimit : null
-    const compactAt = limit && limit < window ? limit : null
+    // Where it really compacts. The limit is the engine's compaction window,
+    // and the engine keeps a buffer below it: "compacts at 200k" on a 200k
+    // limit promised 33k of room that was never there.
+    const compactAt = limit && limit < window ? limit - (u.compactBuffer ?? COMPACT_BUFFER) : null
     const pct = Math.min(100, Math.round((tokens / window) * 100))
     const ofLimit = compactAt ? Math.min(100, Math.round((tokens / compactAt) * 100)) : null
     const nearCompact = ofLimit !== null && ofLimit >= NEAR_COMPACT

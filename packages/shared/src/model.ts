@@ -1459,6 +1459,12 @@ export interface Conversation {
     model: string
     /** When the engine last said what fills the window (`agent.context`); null before it ever has. */
     breakdownAt: number | null
+    /**
+     * What the engine holds back below its compaction window for the summary
+     * itself: it compacts at the limit minus this. From the last breakdown;
+     * null before there is one.
+     */
+    compactBuffer: number | null
   } | null
   /**
    * §16 — the tools the allow-list refused during the last turn, by name.
