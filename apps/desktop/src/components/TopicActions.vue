@@ -112,6 +112,29 @@ function openPrs(): void {
   for (const p of live.value) openPrPage(p.url)
 }
 /**
+ * Two or more open at once (a topic spanning repositories, one request in
+ * each): the chip opens a list, one row per request, rather than every page
+ * at once. The repository names the row, since branch and title are usually
+ * the same in all of them.
+ */
+const liveRows = computed(() =>
+  ws.value
+    .map((w) => ({ repo: w.repoName, pr: prStatus[w.id]?.pr ?? null }))
+    .filter((r): r is { repo: string; pr: NonNullable<typeof r.pr> } => !!r.pr && (r.pr.state === 'open' || r.pr.state === 'draft')),
+)
+type LivePr = (typeof live.value)[number]
+/** The same order as the chip's word, for one request. */
+function oneWord(p: LivePr): { cls: string; text: string } {
+  if (p.conflicts) return { cls: 'bad', text: 'Conflicts' }
+  if (p.checks === 'failing') return { cls: 'bad', text: 'Checks failing' }
+  if (p.review === 'changes') return { cls: 'warn', text: 'Changes asked' }
+  if (p.review === 'approved') return { cls: 'good', text: 'Approved' }
+  if (p.checks === 'pending') return { cls: '', text: 'Checks running' }
+  if (p.state === 'draft') return { cls: '', text: 'Draft' }
+  return { cls: '', text: 'In review' }
+}
+const hostName = computed(() => (live.value[0]?.host === 'bitbucket' ? 'Bitbucket' : 'GitHub'))
+/**
  * §4 — what Send would land, summed. `ahead` is against each branch's own
  * remote and says nothing about the base: push the topic and it reads zero
  * while every commit in it is still unmerged.
@@ -264,9 +287,27 @@ const prepTitle = computed(() => {
     <!-- §5 — an open pull request stands where Send to was: its number and
          the one thing about it that wants you, then Resolve or Merge. -->
     <template v-if="byPr && live.length">
-      <button class="btn ghost prchip" :class="prWord.cls" :title="prTitle" @click="openPrs">
+      <button v-if="live.length === 1" class="btn ghost prchip" :class="prWord.cls" :title="prTitle" @click="openPrs">
         <GitPullRequest /><span class="vl">{{ prLabel }}</span><span class="pw">{{ prWord.text }}</span>
       </button>
+      <OverflowMenu v-else class="prmenu prchip" :class="prWord.cls" label="The pull requests of this topic">
+        <template #trigger>
+          <GitPullRequest /><span class="vl">{{ prLabel }}</span><span class="pw">{{ prWord.text }}</span>
+        </template>
+        <button
+          v-for="r in liveRows"
+          :key="r.pr.url"
+          class="prrow"
+          :title="r.pr.title + '\n' + r.pr.source + ' into ' + r.pr.target + '\nOpen on ' + hostName"
+          @click="openPrPage(r.pr.url)"
+        >
+          <GitPullRequest />
+          <span class="num">#{{ r.pr.number }}</span>
+          <span class="repo">{{ r.repo }}</span>
+          <span class="into">into {{ r.pr.target }}</span>
+          <span class="st" :class="oneWord(r.pr).cls">{{ oneWord(r.pr).text }}</span>
+        </button>
+      </OverflowMenu>
       <button
         v-if="prConflicts"
         class="btn ghost nudge"
@@ -418,6 +459,33 @@ const prepTitle = computed(() => {
 .prchip.bad, .prchip.bad .pw { color: var(--danger); }
 .prchip.warn, .prchip.warn .pw { color: var(--warn); }
 .prchip.good, .prchip.good .pw { color: var(--ok); }
+/* The chip as a menu's trigger: the button is OverflowMenu's own, so the bar's
+   button rules reach it through :deep. */
+.prmenu :deep(> .btn) {
+  height: 26px;
+  padding: 0 9px;
+  font-size: var(--fs-xs);
+  gap: 6px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+.prmenu :deep(> .btn:hover:not(:disabled)),
+.prmenu :deep(> .btn.on) { background: var(--hover); color: var(--text); }
+.prmenu :deep(> .btn .lucide) { width: 14px; height: 14px; }
+.prmenu.bad :deep(> .btn) { color: var(--danger); }
+.prmenu.warn :deep(> .btn) { color: var(--warn); }
+.prmenu.good :deep(> .btn) { color: var(--ok); }
+.prrow .num { font-variant-numeric: tabular-nums; color: var(--text); }
+.prrow .into { color: var(--text-dim); }
+.prrow .st { margin-left: auto; padding-left: 14px; font-size: var(--fs-xs); color: var(--text-dim); }
+.prrow .st.bad { color: var(--danger); }
+.prrow .st.warn { color: var(--warn); }
+.prrow .st.good { color: var(--ok); }
+@container (max-width: 620px) {
+  .prmenu :deep(> .btn) { padding: 0 6px; }
+}
 .verbs .btn .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
