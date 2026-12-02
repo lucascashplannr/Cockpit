@@ -1,7 +1,7 @@
 const { app, BrowserWindow, dialog, ipcMain, Notification, shell, nativeTheme } = require('electron')
 const { execFileSync, spawn } = require('node:child_process')
 const { dirname, join, resolve } = require('node:path')
-const { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, renameSync, statSync } = require('node:fs')
+const { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync } = require('node:fs')
 const { homedir } = require('node:os')
 const { format } = require('node:util')
 const { createConnection } = require('node:net')
@@ -83,6 +83,33 @@ function captureAppLog() {
     }
   }
 }
+
+/**
+ * The token the core's socket asks for (packages/core/src/auth.ts). The core
+ * makes the file, so this only reads it, and again on every connection: a
+ * core started again with a new token is picked up by the next retry rather
+ * than by quitting the app. `COCKPIT_TOKEN` wins, as it does in the core,
+ * which inherits it from here. Null when neither exists yet, which an older
+ * core that asks for nothing takes as well as any.
+ */
+function coreToken() {
+  const fromEnv = (process.env.COCKPIT_TOKEN || '').trim()
+  if (fromEnv) return fromEnv
+  try {
+    return readFileSync(join(HOME, 'token'), 'utf8').trim() || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Synchronous because the renderer's socket is opened synchronously. Never
+ * through argv like the port: a process's arguments are readable by every
+ * user on the machine.
+ */
+ipcMain.on('host:coreToken', (e) => {
+  e.returnValue = coreToken()
+})
 
 /** The last `bytes` of a file, starting at a whole line. */
 function tailFile(file, bytes) {

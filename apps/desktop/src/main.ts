@@ -53,7 +53,7 @@ app.mount('#app')
 // Up until the window has something to show — or has something to say about
 // why it cannot.
 watch(
-  () => state.booted || state.connection === 'disconnected' || state.connection === 'incompatible',
+  () => state.booted || state.connection === 'disconnected' || state.connection === 'incompatible' || state.connection === 'refused',
   (ready) => ready && releaseSplash(),
   { immediate: true },
 )

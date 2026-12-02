@@ -1,4 +1,5 @@
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createConnection } from 'node:net'
@@ -6,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname } from 'node:path'
 import { MANIFEST_TEMPLATE, MEMORY_SECTIONS, parseRemote, slugify } from '@cockpit/shared'
 import type { AddRepoSource, NewProjectSource, SeedProposal, Workspace } from '@cockpit/shared'
-import { CoreClient } from './client.js'
+import { CoreClient, RefusedError } from './client.js'
 
 /**
  * §15 — "le noyau CLI doit être utilisable sans l'application." A colleague
@@ -16,6 +17,23 @@ import { CoreClient } from './client.js'
 
 const PORT = Number(process.env.COCKPIT_PORT ?? 7717)
 const URL = 'ws://127.0.0.1:' + PORT
+/**
+ * Where the service keeps its token. Paired with the port the way the app
+ * pairs them (apps/desktop/electron/main.cjs): 7718 is the dev service.
+ */
+const HOME = process.env.COCKPIT_HOME ?? join(homedir(), PORT === 7718 ? '.cockpit-dev' : '.cockpit')
+const TOKEN_FILE = join(HOME, 'token')
+
+/** `COCKPIT_TOKEN`, else the token file. Never made here: the core makes it. */
+function token(): string | null {
+  const fromEnv = process.env.COCKPIT_TOKEN?.trim()
+  if (fromEnv) return fromEnv
+  try {
+    return readFileSync(TOKEN_FILE, 'utf8').trim() || null
+  } catch {
+    return null
+  }
+}
 
 const C = {
   dim: (s: string) => '\x1b[2m' + s + '\x1b[0m',
@@ -33,10 +51,19 @@ function out(s = ''): void {
 }
 
 async function connect(): Promise<CoreClient> {
-  const client = new CoreClient(URL)
+  const client = new CoreClient(URL, token)
   try {
     await client.connect()
   } catch (e) {
+    if (e instanceof RefusedError) {
+      out(C.red('the cockpit service refused this connection.'))
+      out(
+        token()
+          ? 'Its token is not the one in ' + C.bold(TOKEN_FILE) + ' or COCKPIT_TOKEN.'
+          : 'No token: ' + C.bold(TOKEN_FILE) + ' does not exist. Set COCKPIT_HOME, or COCKPIT_TOKEN.',
+      )
+      process.exit(1)
+    }
     out(C.red('the cockpit service is not running.'))
     out('Start it with:  ' + C.bold('cockpit daemon') + '   (or: pnpm daemon)')
     out(C.dim(String(e instanceof Error ? e.message : e)))
@@ -166,13 +193,19 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
     // Best effort: a core that is not running is not an error here, because
     // "restart" and "start" are the same intent from the user's side.
     try {
-      const c = new CoreClient(URL)
+      const c = new CoreClient(URL, token)
       await c.connect()
       await c.call('core.shutdown', undefined)
       c.close()
       await waitForPort(false, 8000)
       out(C.dim('  stopped the running service'))
-    } catch {
+    } catch (e) {
+      // Running, but this command may not stop it: starting a second one
+      // beside it would only fail on the port.
+      if (e instanceof RefusedError) {
+        out(C.red('the running service refused this connection (' + e.message + ')'))
+        process.exit(1)
+      }
       out(C.dim('  no service was running'))
     }
 

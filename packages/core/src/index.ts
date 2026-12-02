@@ -11,6 +11,7 @@ import * as checkpoints from './checkpoints.js'
 import * as terminals from './terminals.js'
 import * as watcher from './watcher.js'
 import { pushTopics, pushWorkspaces, startServer } from './server.js'
+import { coreToken } from './auth.js'
 
 /**
  * §13 — the core is a permanent service. It starts at login, restarts on
@@ -21,6 +22,9 @@ import { pushTopics, pushWorkspaces, startServer } from './server.js'
 
 async function main(): Promise<void> {
   const port = Number(process.env.COCKPIT_PORT ?? DEFAULT_PORT)
+  // First, so `COCKPIT_TOKEN` is out of the environment before anything here
+  // starts a process that would inherit it.
+  coreToken()
   getDb()
 
   // Never let a schema replacement happen silently: the journal is the one

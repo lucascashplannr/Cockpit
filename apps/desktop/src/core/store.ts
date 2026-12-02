@@ -53,6 +53,8 @@ export interface LogTail {
 /** §13 rule 1 — the whole of what the renderer may ask of its host. */
 interface CockpitHost {
   corePort: number
+  /** The token the core's socket asks for, or null when there is none to read. */
+  coreToken?: () => string | null
   /** `process.platform`, so the window can draw what only macOS needs. */
   platform?: string
   /** Absolute path, or null when the user cancels. Absent outside Electron. */
@@ -641,7 +643,7 @@ export const client = new CoreClient(CORE_URL, {
     }
     for (const fn of logListeners.get(workspaceId) ?? []) fn(chunk)
   },
-})
+}, () => host?.coreToken?.() ?? null)
 
 /**
  * A pushed list, keeping every item that did not change as the very object the

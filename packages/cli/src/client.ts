@@ -1,6 +1,13 @@
 import WebSocket from 'ws'
-import { PROTOCOL_VERSION, protocolCompatible } from '@cockpit/shared'
+import { PROTOCOL_VERSION, coreProtocols, protocolCompatible } from '@cockpit/shared'
 import type { RpcMethod, RpcParams, RpcResult, ServerMessage } from '@cockpit/shared'
+
+/** The core answered the handshake with an HTTP status: 401 no or wrong token, 403 origin. */
+export class RefusedError extends Error {
+  constructor(readonly status: number) {
+    super('the service refused the connection (HTTP ' + status + ')')
+  }
+}
 
 /**
  * §3.2 — "Le noyau est un outil en ligne de commande ; l'interface n'est
@@ -12,15 +19,25 @@ export class CoreClient {
   private nextId = 1
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
 
-  constructor(private url: string) {}
+  /** `token` is read when connecting, so a core that has just made one is found. */
+  constructor(
+    private url: string,
+    private token: () => string | null = () => null,
+  ) {}
 
   connect(timeoutMs = 5000): Promise<void> {
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.url)
+      const ws = new WebSocket(this.url, coreProtocols(this.token()))
       this.ws = ws
       const timer = setTimeout(() => reject(new Error('timed out connecting to ' + this.url)), timeoutMs)
 
       ws.on('open', () => undefined)
+      // The service is there and said no: not the same advice as "not running".
+      ws.on('unexpected-response', (_req, res) => {
+        clearTimeout(timer)
+        ws.terminate()
+        reject(new RefusedError(res.statusCode ?? 0))
+      })
       ws.on('error', (e) => {
         clearTimeout(timer)
         reject(new Error('core unreachable at ' + this.url + ' (' + String(e) + ')'))

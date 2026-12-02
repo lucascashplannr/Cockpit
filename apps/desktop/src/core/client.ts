@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, coreIsBehind, protocolCompatible } from '@cockpit/shared'
+import { CLOSE_TOKEN_REFUSED, PROTOCOL_VERSION, coreIsBehind, coreProtocols, protocolCompatible } from '@cockpit/shared'
 import type {
   CockpitEvent, Topic, Project, RpcMethod, RpcParams, RpcResult, ServerMessage, Workspace,
   Conversation,
@@ -18,6 +18,8 @@ export type ConnectionState =
   | 'incompatible'
   /** Same major, older minor: usable, but methods added since are missing. */
   | 'outdated'
+  /** Running and answering, but it did not take this window's token. */
+  | 'refused'
 
 interface Handlers {
   onProjects(p: Project[]): void
@@ -58,9 +60,14 @@ export class CoreClient {
    */
   private rejected: string | null = null
 
+  /**
+   * `token` is asked again on every connection: a service started again with
+   * a new one is picked up by the next retry.
+   */
   constructor(
     private url: string,
     private h: Handlers,
+    private token: () => string | null = () => null,
   ) {}
 
   connect(): void {
@@ -82,7 +89,7 @@ export class CoreClient {
       this.failPending()
     }
     this.h.onState('connecting')
-    const ws = new WebSocket(this.url)
+    const ws = new WebSocket(this.url, coreProtocols(this.token()))
     this.ws = ws
 
     ws.onmessage = (ev) => {
@@ -166,12 +173,25 @@ export class CoreClient {
       }
     }
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       // Replaced, not lost: the connection is the newer socket, and a retry
       // scheduled from here would open yet another beside it.
       if (this.ws !== ws) return
       this.failPending()
       if (this.closed) return
+      // The service is there and said no. Retrying at the usual pace would
+      // only draw "not answering" over and over; this says what is wrong, and
+      // still tries now and then, since the token is read again each time.
+      if (ev.code === CLOSE_TOKEN_REFUSED) {
+        this.h.onState(
+          'refused',
+          this.token()
+            ? 'Its token does not match this window\'s. Restart it, or check COCKPIT_TOKEN.'
+            : 'No token file in its data folder. Restart it to make one.',
+        )
+        this.timer = window.setTimeout(() => this.connect(), 5000)
+        return
+      }
       // A socket we closed ourselves keeps its verdict: the banner has to say
       // "restart it", not "it is unreachable". Still retried, but slowly — a
       // restarted service should be picked up without a click.

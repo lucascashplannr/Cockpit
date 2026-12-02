@@ -44,6 +44,9 @@ const notice = computed<Notice | null>(() => {
   if (c === 'outdated' || c === 'incompatible') {
     return { key: c, kind: 'warn', text: 'The service runs an older version', line: 'This window cannot talk to it until it restarts', fix: true }
   }
+  if (c === 'refused') {
+    return { key: c, kind: 'error', text: 'The service refused this window', line: state.connectionDetail, fix: true }
+  }
   // Disconnected, or one of the window's own retries in between: one state
   // for the person, so the card does not flicker between two.
   return { key: 'down', kind: 'error', text: 'The service is not answering', line: 'Servers and agents keep running', fix: true }

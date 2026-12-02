@@ -2,7 +2,7 @@ import { join, relative, resolve, sep } from 'node:path'
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
-  MEMORIZE_PROMPT, MEMORY_NEW, MEMORY_OFF, PROJECT_MEMORY, PROTOCOL_VERSION, contractText, documentPrompt, handoffPrompt, isHandoff,
+  CLOSE_TOKEN_REFUSED, MEMORIZE_PROMPT, MEMORY_NEW, MEMORY_OFF, PROJECT_MEMORY, PROTOCOL_VERSION, contractText, documentPrompt, handoffPrompt, isHandoff,
   groupMemoryId, isMemorize, normalizeCommitRules, normalizeContextLimit, normalizePortRange, topicMemoryId,
 } from '@cockpit/shared'
 import type {
@@ -58,6 +58,7 @@ import * as scope from './scope.js'
 import { readManifest } from './detect.js'
 import { run } from './exec.js'
 import { termBus } from './terminals.js'
+import * as auth from './auth.js'
 
 /**
  * §13 — "Transport : WebSocket local, schéma validé. Seule l'adresse change
@@ -1446,9 +1447,34 @@ const handlers: Record<string, Handler> = {
 
 export function startServer(port = DEFAULT_PORT): WebSocketServer {
   listeningOn = port
-  const wss = new WebSocketServer({ host: '127.0.0.1', port })
+  // Read before the socket opens: a token that cannot be read or made is a
+  // core that should not start, not one that refuses every window.
+  auth.coreToken()
+  /** The windows let in only to be told no; see `auth.Verdict`. */
+  const toRefuse = new WeakMap<object, string>()
+  const wss = new WebSocketServer({
+    host: '127.0.0.1',
+    port,
+    handleProtocols: auth.chooseProtocol,
+    verifyClient: ({ req }, done) => {
+      const v = auth.verify(req)
+      if (v.kind === 'refuse') {
+        process.stdout.write('[cockpit-core] refused a connection: ' + v.why + '\n')
+        done(false, v.status)
+        return
+      }
+      if (v.kind === 'close') toRefuse.set(req, v.why)
+      done(true)
+    },
+  })
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    const refused = toRefuse.get(req)
+    if (refused) {
+      process.stdout.write('[cockpit-core] refused a window: ' + refused + '\n')
+      ws.close(CLOSE_TOKEN_REFUSED, refused)
+      return
+    }
     clients.add(ws)
     lastSnapshot.clear()
     // §13 — version handshake, first message, before anything else.

@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('cockpitHost', {
       7717,
   ),
   isElectron: true,
+  /** What the core's socket asks for. Read again on every connection. */
+  coreToken: () => ipcRenderer.sendSync('host:coreToken'),
   /**
    * Resolves to an absolute path, or null when the user cancels. The wording is
    * the caller's: the same dialog picks a Dev folder, a project to register and
