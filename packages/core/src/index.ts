@@ -1,4 +1,4 @@
-import { DEFAULT_PORT, loadConfig } from './config.js'
+import { BIND_ADDRESS, DEFAULT_PORT, PROJECTS_ROOT, loadConfig } from './config.js'
 import { getDb, pruneJournal, schemaOutcome } from './db.js'
 import { rollUp as rollUpUsage } from './usage.js'
 import { append } from './journal.js'
@@ -12,6 +12,7 @@ import * as terminals from './terminals.js'
 import * as watcher from './watcher.js'
 import { pushTopics, pushWorkspaces, startServer } from './server.js'
 import { coreToken } from './auth.js'
+import { keepOwnLog } from './logfile.js'
 
 /**
  * §13 — the core is a permanent service. It starts at login, restarts on
@@ -21,6 +22,7 @@ import { coreToken } from './auth.js'
  */
 
 async function main(): Promise<void> {
+  keepOwnLog()
   const port = Number(process.env.COCKPIT_PORT ?? DEFAULT_PORT)
   // First, so `COCKPIT_TOKEN` is out of the environment before anything here
   // starts a process that would inherit it.
@@ -80,7 +82,10 @@ async function main(): Promise<void> {
 
   const server = startServer(port)
   server.on('listening', () => {
-    process.stdout.write('[cockpit-core] listening on ws://127.0.0.1:' + port + '\n')
+    process.stdout.write('[cockpit-core] listening on ws://' + BIND_ADDRESS + ':' + port + '\n')
+    if (process.env.COCKPIT_PROJECTS && !PROJECTS_ROOT) {
+      process.stdout.write('[cockpit-core] COCKPIT_PROJECTS is not a full path, ignored: ' + process.env.COCKPIT_PROJECTS + '\n')
+    }
   })
   server.on('error', (e) => {
     process.stderr.write('[cockpit-core] ' + String(e) + '\n')

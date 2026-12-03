@@ -4,7 +4,7 @@ import { FolderGit2, FolderOpen, FolderPlus, TriangleAlert, X } from '@lucide/vu
 import type { FolderInfo, NewProjectSource } from '@cockpit/shared'
 import { folderSafe, parseRemote } from '@cockpit/shared'
 import NewProjectSources from './NewProjectSources.vue'
-import { client, createProject, devRoot, pickFolder, state } from '../core/store.js'
+import { client, createProject, devRoot, pickFolder, remoteCore, state } from '../core/store.js'
 
 /**
  * §7 — where a project comes from. Three answers, one layout:
@@ -408,7 +408,7 @@ function onKey(e: KeyboardEvent) {
         <label v-if="!registering" class="field">
           <span class="lbl">Dev folder</span>
           <div class="row">
-            <input v-model="parent" class="input mono" spellcheck="false" placeholder="/Users/you/Dev" />
+            <input v-model="parent" class="input mono" spellcheck="false" :placeholder="remoteCore ? '/srv/cockpit/projects' : '/Users/you/Dev'" />
             <button class="btn" @click="browseParent"><FolderOpen />Browse</button>
           </div>
           <span class="help">

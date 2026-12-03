@@ -58,7 +58,7 @@ import MarkdownPreview from '../MarkdownPreview.vue'
 import Splitter from '../Splitter.vue'
 import {
   LAYOUT_DEFAULTS, LAYOUT_LIMITS, changeCount, client, goTo, guard, layout, openCommits, pickSpanRepo, repoOfFile,
-  resetPlaceWidth, savePlaceWidth, setColumnWidth, state, stopSaveOnProtected, toast,
+  resetPlaceWidth, savePlaceWidth, setColumnWidth, state, stopSaveOnProtected, toast, openIn as openWith, remoteCore,
 } from '../../core/store.js'
 import { buildMarks, changeMarks, noMarks, setMarks } from '../../core/changeMarks.js'
 import { cockpitTheme, languageFor } from '../../core/editor.js'
@@ -742,9 +742,7 @@ async function openInIde() {
   const path = openPath.value
   if (!path) return
   detailOpen.value = false
-  await guard(() =>
-    client.call('workspace.openIn', { workspaceId: props.workspace.id, target: 'ide', path }),
-  )
+  await openWith(props.workspace.id, 'ide', path)
 }
 
 async function revealFolder() {
@@ -753,13 +751,7 @@ async function revealFolder() {
   detailOpen.value = false
   const cut = lastSep(path)
   const dir = cut > 0 ? path.slice(0, cut) : undefined
-  await guard(() =>
-    client.call('workspace.openIn', {
-      workspaceId: props.workspace.id,
-      target: 'finder',
-      ...(dir ? { path: dir } : {}),
-    }),
-  )
+  await openWith(props.workspace.id, 'finder', dir)
 }
 
 watch(openPath, () => {
@@ -1035,7 +1027,7 @@ onBeforeUnmount(() => {
             <button v-if="owner && !image" @click="fileCommits"><GitCommitVertical />Commits</button>
             <button @click="copyPath"><Copy />Copy path</button>
             <button @click="openInIde"><SquareArrowOutUpRight />Open in IDE</button>
-            <button @click="revealFolder"><FolderOpen />Open folder</button>
+            <button v-if="!remoteCore" @click="revealFolder"><FolderOpen />Open folder</button>
           </div>
         </div>
         <div v-if="openPath && !image && (previewKind || owner)" class="seg" role="group" aria-label="File view">

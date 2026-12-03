@@ -1,0 +1,9 @@
+# Read by BuildKit for deploy/Dockerfile, whose context is the repository root.
+**/node_modules
+**/dist
+.git
+.claude
+apps/desktop/release
+apps/desktop/resources
+apps/desktop/build
+deploy/.env

@@ -35,6 +35,8 @@ export interface HostInfo {
   version: string
   build: 'packaged' | 'source'
   port: number
+  /** The address of a core on another machine, or null for this one's. */
+  remote?: string | null
   home: string
   appLog: string
   coreLog: string
@@ -50,11 +52,26 @@ export interface LogTail {
   missing: boolean
 }
 
+/** Which core this window talks to. */
+export interface CoreTarget {
+  url: string
+  /** On another machine: nothing of its disk is this window's disk. */
+  remote: boolean
+  /** For Open in IDE over Remote-SSH: a name from ~/.ssh/config, or user@host. */
+  sshHost: string | null
+  /** Set by `COCKPIT_URL` for this launch, not by Settings. */
+  fromEnv: boolean
+}
+
 /** §13 rule 1 — the whole of what the renderer may ask of its host. */
 interface CockpitHost {
   corePort: number
   /** The token the core's socket asks for, or null when there is none to read. */
   coreToken?: () => string | null
+  /** Where the core is, read once per page load. Absent before stage 3. */
+  coreTarget?: () => CoreTarget
+  /** Saves a core on another machine, or null for this one's; reloads the window. */
+  setRemote?: (opts: { url: string; token?: string; sshHost?: string } | null) => Promise<{ ok: boolean; error?: string }>
   /** `process.platform`, so the window can draw what only macOS needs. */
   platform?: string
   /** Absolute path, or null when the user cancels. Absent outside Electron. */
@@ -96,7 +113,21 @@ export const revealLabel =
       ? 'Reveal in Finder'
       : 'Open containing folder'
 const PORT = host?.corePort ?? 7717
-const CORE_URL = 'ws://127.0.0.1:' + PORT
+
+/**
+ * The core this window talks to: this machine's on its port, or one on a
+ * server (Settings › Service). Read once: switching reloads the window, since
+ * every piece of state here belongs to one core.
+ */
+export const coreTarget: CoreTarget = host?.coreTarget?.() ?? {
+  url: 'ws://127.0.0.1:' + PORT,
+  remote: false,
+  sshHost: null,
+  fromEnv: false,
+}
+/** The core is on another machine: its paths are not this machine's paths. */
+export const remoteCore = coreTarget.remote
+const CORE_URL = coreTarget.url
 
 export type TabId = 'code' | 'diff' | 'agent' | 'memory' | 'docs' | 'output' | 'terminal' | 'ticket'
 
@@ -402,6 +433,12 @@ export const state = reactive({
    * palette closes before the tool has even mounted, so it cannot call it.
    */
   codeRequest: null as { workspaceId: string; path: string; line: number | null } | null,
+  /**
+   * The folder picker drawn by the window (FolderBrowser) for a core on
+   * another machine: its folders, not this machine's. `done` settles the
+   * promise `pickFolder` returned.
+   */
+  folderPick: null as { opts: PickFolderOptions; done: (path: string | null) => void } | null,
   /** §7 — the sheet that creates a project rather than finding one. */
   newProjectOpen: false,
   /** Which of the three sources the sheet opens on. */
@@ -4150,8 +4187,80 @@ export async function guard<T>(fn: () => Promise<T>, okMessage?: string): Promis
  * `window.prompt`, so the fallback exists only for the browser dev server.
  */
 export async function pickFolder(opts: PickFolderOptions = {}): Promise<string | null> {
-  if (host?.pickFolder) return host.pickFolder(opts)
-  return window.prompt(opts.message ?? 'Path of the folder', opts.defaultPath ?? '')
+  // A core elsewhere: the native dialog would show this machine's disk, and
+  // its paths mean nothing there. The core lists its own (FolderBrowser).
+  if (remoteCore || !host?.pickFolder) {
+    return new Promise((done) => {
+      state.folderPick?.done(null)
+      state.folderPick = { opts, done: (p) => ((state.folderPick = null), done(p)) }
+    })
+  }
+  return host.pickFolder(opts)
+}
+
+/**
+ * Open in IDE, in the file manager, in the browser. The core does it on its
+ * own machine, which is this one unless the core is on a server: then the
+ * core only says what (`locate`) and this window opens it here. The editor
+ * goes over Remote-SSH to the server's copy; a file manager has nothing to
+ * show, so that one is refused.
+ */
+export async function openIn(
+  workspaceId: string,
+  target: 'ide' | 'finder' | 'browser',
+  path?: string,
+): Promise<{ ok: boolean; detail?: string } | null> {
+  if (!remoteCore) return guard(() => client.call('workspace.openIn', { workspaceId, target, ...(path ? { path } : {}) }))
+  if (target === 'finder') {
+    toast('info', 'The folder is on the server', { lines: ['Open in IDE reaches it over SSH.'] })
+    return null
+  }
+  if (target === 'ide' && !coreTarget.sshHost) {
+    toast('warn', 'No SSH host to open the editor on', {
+      lines: ['Settings › Service › SSH host'],
+      action: { label: 'Settings', run: openService },
+    })
+    return null
+  }
+  const r = await guard(() =>
+    client.call('workspace.openIn', { workspaceId, target, ...(path ? { path } : {}), locate: true }),
+  )
+  if (!r) return null
+  if (!r.ok) {
+    toast('error', r.detail || 'Nothing to open')
+    return r
+  }
+  const where = target === 'browser' ? r.url : r.path ? remoteEditorUrl(r.path) : null
+  if (!where) return { ok: false }
+  window.open(where, '_blank')
+  return { ok: true, detail: where }
+}
+
+/**
+ * VS Code's Remote-SSH address for a path on the server. The editor setting
+ * picks the scheme for the forks that keep it (Cursor, Windsurf, VSCodium);
+ * anything else is VS Code.
+ */
+function remoteEditorUrl(path: string): string {
+  const ide = (state.settings?.ide ?? 'code').split(/[\\/]/).pop()!.toLowerCase()
+  const scheme = ide.startsWith('cursor')
+    ? 'cursor'
+    : ide.startsWith('windsurf')
+      ? 'windsurf'
+      : ide.startsWith('codium')
+        ? 'vscodium'
+        : 'vscode'
+  return scheme + '://vscode-remote/ssh-remote+' + encodeURIComponent(coreTarget.sshHost!) + encodeURI(path)
+}
+
+/**
+ * Settings › Service, where the core's address lives. Saving reloads the
+ * window onto the new core; an error comes back as the sentence to show.
+ */
+export async function setCoreHost(opts: { url: string; token?: string; sshHost?: string } | null): Promise<string | null> {
+  if (!host?.setRemote) return 'This window cannot change its service'
+  const r = await host.setRemote(opts)
+  return r.ok ? null : (r.error ?? 'Not saved')
 }
 
 /**
@@ -6974,7 +7083,7 @@ export async function markResolved(paths: string[]): Promise<void> {
 export async function openConflictFile(path: string): Promise<void> {
   const w = conflictWorkspace.value
   if (!w) return
-  await guard(() => client.call('workspace.openIn', { workspaceId: w.id, target: 'ide', path }))
+  await openIn(w.id, 'ide', path)
 }
 
 /* ── pull requests (§5, `review`) ─────────────────────────────────────────
@@ -8045,6 +8154,7 @@ export function revealLogs(): void {
  */
 export async function restartCore(): Promise<void> {
   if (state.restarting) return
+  if (remoteCore) return restartRemoteCore()
   if (!host?.restartCore) {
     toast('info', 'This window cannot start the service', { lines: ['Run `cockpit restart` in a terminal.'] })
     return
@@ -8081,6 +8191,43 @@ export async function restartCore(): Promise<void> {
   } finally {
     state.restarting = false
   }
+}
+
+/**
+ * A core on a server is restarted by whatever runs it there (Compose's
+ * `restart: unless-stopped`): asked to stop over its socket, then waited for.
+ * Nothing on this machine is killed: the port here is at most a tunnel.
+ */
+async function restartRemoteCore(): Promise<void> {
+  if (state.connection !== 'connected' && state.connection !== 'outdated') {
+    client.reconnectNow()
+    return
+  }
+  state.restarting = true
+  try {
+    const before = state.status?.pid
+    await Promise.race([client.call('core.shutdown', undefined).catch(() => null), new Promise((r) => setTimeout(r, 2500))])
+    // Gone first, then back: a reconnect before it has stopped would only find the old one.
+    const until = Date.now() + 5000
+    while (state.connection === 'connected' && Date.now() < until) await new Promise((r) => setTimeout(r, 200))
+    client.reconnectNow()
+    const back = await connectedWithin(30_000)
+    await refreshStatus()
+    if (!back || state.status?.pid === before) {
+      toast('error', 'The service on ' + hostName() + ' did not come back', {
+        lines: ['Whatever runs it there starts it again (docker compose).'],
+      })
+      return
+    }
+    toast('ok', 'Service restarted', { icon: 'restart', lines: [hostName()] })
+  } finally {
+    state.restarting = false
+  }
+}
+
+/** `wss://cockpit.example.org` → `cockpit.example.org`: what a sentence names. */
+export function hostName(): string {
+  return coreTarget.url.replace(/^wss?:\/\//, '').replace(/\/.*$/, '')
 }
 
 /** Whether the window is talking to a service again before `ms` runs out. */

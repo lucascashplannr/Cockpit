@@ -11,6 +11,39 @@ import type { CommitRules, ProjectSettings } from '@cockpit/shared'
 export const COCKPIT_HOME = process.env.COCKPIT_HOME ?? join(homedir(), '.cockpit')
 export const DEFAULT_PORT = Number(process.env.COCKPIT_PORT ?? 7717)
 
+/**
+ * The address the socket listens on. Loopback unless whoever starts the core
+ * says otherwise: a server deploy listens on its container's network
+ * (`COCKPIT_BIND=0.0.0.0`) behind Caddy. The token and the Origin check
+ * (auth.ts) are what guard it then, not the address.
+ */
+export const BIND_ADDRESS = process.env.COCKPIT_BIND?.trim() || '127.0.0.1'
+
+/**
+ * Where a new project goes when no Dev folder is set. A server has no Finder
+ * to ask, so its deploy names one (`COCKPIT_PROJECTS=/srv/cockpit/projects`).
+ * Only a full path counts: a relative one would be read against wherever the
+ * core happened to start, which is how a spike project once landed inside the
+ * core's own source folder.
+ */
+export const PROJECTS_ROOT: string | null = (() => {
+  const p = process.env.COCKPIT_PROJECTS?.trim()
+  return p && isAbsolute(p) ? resolve(p) : null
+})()
+
+/**
+ * A path a client sent, as the core will use it. Never resolved against the
+ * core's working folder: the client does not know where that is, and on a
+ * server it is the core's own install.
+ */
+export function absolutePath(path: string | null | undefined, what: string): string {
+  const p = (path ?? '').trim()
+  if (!p) throw new Error('name ' + what)
+  if (p === '~' || p.startsWith('~/')) return resolve(homedir(), p.slice(2))
+  if (!isAbsolute(p)) throw new Error(what + ' must be a full path, starting with /: ' + p)
+  return resolve(p)
+}
+
 export const PROJECT_DEFAULTS: ProjectSettings = {
   // Nothing is protected until someone protects it. The rule that used to
   // refuse a commit on the default branch was a guess about how people work,

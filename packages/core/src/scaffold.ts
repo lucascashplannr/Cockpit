@@ -2,10 +2,11 @@ import {
   copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml'
 import { folderSafe, parseRemote, starterManifest } from '@cockpit/shared'
 import type { AddRepoSource, FolderInfo, NewProjectSource, Project } from '@cockpit/shared'
+import { PROJECTS_ROOT, absolutePath, loadConfig } from './config.js'
 import { childRepos, findManifest } from './detect.js'
 import { run } from './exec.js'
 import { isRepo, listWorktrees } from './git.js'
@@ -47,7 +48,7 @@ function isEmptyDir(path: string): boolean {
 }
 
 function requireDir(path: string, what: string): string {
-  const abs = resolve(path)
+  const abs = absolutePath(path, what)
   if (!existsSync(abs)) throw new Error(what + ' does not exist: ' + abs)
   if (!statSync(abs).isDirectory()) throw new Error(what + ' is not a directory: ' + abs)
   return abs
@@ -130,7 +131,12 @@ export async function createProject(input: CreateProjectInput): Promise<Project>
     return project.name === name ? project : renameProject(project.id, name)
   }
 
-  const parent = resolve(input.parent)
+  // No parent named is the Dev folder, then the deploy's projects root; a
+  // relative one is refused rather than read against the core's own folder.
+  const parent = absolutePath(
+    input.parent?.trim() || loadConfig().devRoot || PROJECTS_ROOT,
+    'the folder the project goes in',
+  )
   // One level of folder may be created — a Dev folder that does not exist yet
   // is normal. Two would mean a typo turned into a directory tree.
   if (!existsSync(parent)) requireDir(dirname(parent), 'the folder above ' + basename(parent))
@@ -512,10 +518,12 @@ export async function addRepo(input: AddRepoInput): Promise<AddRepoResult> {
  * after.
  */
 export function inspectFolder(path: string): FolderInfo {
-  const abs = resolve(path)
+  // A relative path is nothing yet: read against the core's own folder it
+  // would describe a place the person never meant.
+  const abs = isAbsolute(path.trim()) ? resolve(path.trim()) : null
   const info: FolderInfo = {
-    path: abs,
-    exists: existsSync(abs),
+    path: abs ?? path,
+    exists: !!abs && existsSync(abs),
     isDirectory: false,
     empty: false,
     isRepo: false,
@@ -524,7 +532,7 @@ export function inspectFolder(path: string): FolderInfo {
     remote: null,
     projectId: null,
   }
-  if (!info.exists) return info
+  if (!info.exists || !abs) return info
   try {
     info.isDirectory = statSync(abs).isDirectory()
   } catch {
@@ -563,6 +571,13 @@ function firstRemote(dir: string): string | null {
  * created at on its own.
  */
 export function suggestedDevRoot(): string | null {
+  // A deploy that names where projects go has answered the question; the
+  // registered ones only guess, and one created in the wrong place once would
+  // otherwise keep suggesting that place.
+  return PROJECTS_ROOT ?? sharedParent()
+}
+
+function sharedParent(): string | null {
   const counts = new Map<string, number>()
   for (const p of allProjects()) {
     const parent = dirname(p.root)

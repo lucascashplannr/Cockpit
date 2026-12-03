@@ -6,7 +6,7 @@ import DialogShell from './DialogShell.vue'
 import OverflowMenu from './OverflowMenu.vue'
 import {
   client, guard, refreshCommands, runningServers, runtimeBusy, startTopic, state, stopTopic, switchWorkspaces, toast,
-  toggleWorkspaceRuntime,
+  toggleWorkspaceRuntime, openIn,
 } from '../core/store.js'
 
 /**
@@ -135,7 +135,7 @@ const openable = computed(() => urlOf(opener.value))
 
 async function openPreview() {
   const w = opener.value
-  if (w) await guard(() => client.call('workspace.openIn', { workspaceId: w.id, target: 'browser' }))
+  if (w) await openIn(w.id, 'browser')
 }
 
 /** A row's own address, while it answers and is a page. */

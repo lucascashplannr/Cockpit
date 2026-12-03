@@ -1,0 +1,99 @@
+# Cockpit beside Dokploy on one server: its own Compose project, network and
+# folders, no port on the host, nothing of Dokploy's touched. Run as the host
+# user `server`, from /opt/cockpit:
+#
+#   docker compose up -d
+#
+# Every container is named cockpit-* and has a memory and CPU limit, so
+# Cockpit can run out of room but cannot take the apps' share.
+name: cockpit
+
+services:
+  # Cockpit's own node on the tailnet. Its state travels with /srv/cockpit, so
+  # the address survives a move to another machine.
+  tailscale:
+    image: tailscale/tailscale:stable
+    container_name: cockpit-tailscale
+    hostname: cockpit
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in .env}
+      TS_HOSTNAME: cockpit
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+      TS_AUTH_ONCE: "true"
+    volumes:
+      - /srv/cockpit/tailscale:/var/lib/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    networks:
+      - cockpit
+    mem_limit: 256m
+    cpus: 1
+    restart: unless-stopped
+
+  # On the tailscale container's network: 80 and 443 on the tailnet address.
+  caddy:
+    build: ./caddy
+    image: cockpit-caddy:local
+    container_name: cockpit-caddy
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+      - core
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /srv/cockpit/caddy:/data
+    mem_limit: 256m
+    cpus: 1
+    restart: unless-stopped
+
+  core:
+    image: ${CORE_IMAGE:-cockpit-core:local}
+    build:
+      # The repository root. On the server the source sits in /opt/cockpit/src.
+      context: ${CORE_SOURCE:-..}
+      dockerfile: deploy/Dockerfile
+    container_name: cockpit-core
+    init: false # tini is the image's entrypoint
+    # The host's docker group, so the core can start project containers. It
+    # acts only on cockpit-* containers (a check in the core, not a habit).
+    group_add:
+      - "${DOCKER_GID:-110}"
+    environment:
+      COCKPIT_HOME: /srv/cockpit/home
+      COCKPIT_PROJECTS: /srv/cockpit/projects
+      COCKPIT_BIND: 0.0.0.0
+      COCKPIT_PORT: "7717"
+      COCKPIT_TOKEN: ${COCKPIT_TOKEN:?set COCKPIT_TOKEN in .env}
+      # A browser client served from Caddy (phase 4); the desktop app is file://.
+      COCKPIT_ORIGINS: https://cockpit.${DOMAIN}
+      # Git keys and config, shell history: kept with the data, not the image.
+      HOME: /srv/cockpit/home/user
+      CLAUDE_CONFIG_DIR: /srv/cockpit/accounts/claude-personal
+    volumes:
+      # Same path inside and out: Compose files the core starts are read by
+      # the host's engine, so paths must mean the same thing on both sides.
+      - /srv/cockpit:/srv/cockpit
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - cockpit
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    mem_limit: ${CORE_MEMORY:-6g}
+    cpus: ${CORE_CPUS:-6}
+    restart: unless-stopped
+
+networks:
+  cockpit:
+    name: cockpit
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16

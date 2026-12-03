@@ -7,9 +7,9 @@ import {
 import { attentionIcon } from './agent/attention.js'
 import { markIcon } from './agent/mark.js'
 import {
-  addRepoTo, adoptTopic, attentionOf, askDeleteTopic, askTrashProject, askUngroup, askUntrackProject, askUntrackRepo, client, closeTopic, groupRepos, guard, isBranchProtected, isBusy, isRepoGroup,
+  addRepoTo, adoptTopic, attentionOf, askDeleteTopic, askTrashProject, askUngroup, askUntrackProject, askUntrackRepo, closeTopic, groupRepos, isBranchProtected, isBusy, isRepoGroup,
   markThreadRead, markThreadUnread, newConversationOn, openDeclarations, openProjectDeclarations, openMarkDialog, readThreadOn, revealLabel, selectProject, setBranchProtected, startTopic, state,
-  stopTopic, toast, toggleWorkspaceRuntime,
+  stopTopic, toast, toggleWorkspaceRuntime, openIn, remoteCore,
 } from '../core/store.js'
 
 /**
@@ -232,12 +232,13 @@ function newTopicOn(projectId: string) {
       </button>
       <span class="rule" />
       <button
-        @click="act(() => guard(() => client.call('workspace.openIn', { workspaceId: group!.id, target: 'ide' })))"
+        @click="act(() => openIn(group!.id, 'ide'))"
       >
         <FileCode /> Open in the editor
       </button>
       <button
-        @click="act(() => guard(() => client.call('workspace.openIn', { workspaceId: group!.id, target: 'finder' })))"
+        v-if="!remoteCore"
+        @click="act(() => openIn(group!.id, 'finder'))"
       >
         <FolderOpen /> {{ revealLabel }}
       </button>
@@ -275,12 +276,13 @@ function newTopicOn(projectId: string) {
       </template>
       <span class="rule" />
       <button
-        @click="act(() => guard(() => client.call('workspace.openIn', { workspaceId: ws!.id, target: 'ide' })))"
+        @click="act(() => openIn(ws!.id, 'ide'))"
       >
         <FileCode /> Open in the editor
       </button>
       <button
-        @click="act(() => guard(() => client.call('workspace.openIn', { workspaceId: ws!.id, target: 'finder' })))"
+        v-if="!remoteCore"
+        @click="act(() => openIn(ws!.id, 'finder'))"
       >
         <FolderOpen /> {{ revealLabel }}
       </button>
@@ -400,12 +402,13 @@ function newTopicOn(projectId: string) {
       <span class="rule" />
       <template v-if="projectRoot">
         <button
-          @click="act(() => guard(() => client.call('workspace.openIn', { workspaceId: projectRoot!.id, target: 'ide' })))"
+          @click="act(() => openIn(projectRoot!.id, 'ide'))"
         >
           <FileCode /> Open in the editor
         </button>
         <button
-          @click="act(() => guard(() => client.call('workspace.openIn', { workspaceId: projectRoot!.id, target: 'finder' })))"
+          v-if="!remoteCore"
+          @click="act(() => openIn(projectRoot!.id, 'finder'))"
         >
           <FolderOpen /> {{ revealLabel }}
         </button>

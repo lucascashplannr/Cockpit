@@ -1,7 +1,7 @@
 const { app, BrowserWindow, dialog, ipcMain, Notification, shell, nativeTheme } = require('electron')
 const { execFileSync, spawn } = require('node:child_process')
 const { dirname, join, resolve } = require('node:path')
-const { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync } = require('node:fs')
+const { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs')
 const { homedir } = require('node:os')
 const { format } = require('node:util')
 const { createConnection } = require('node:net')
@@ -32,6 +32,51 @@ const HOME = process.env.COCKPIT_HOME || join(homedir(), DEV ? '.cockpit-dev' : 
 const LOGS = join(HOME, 'logs')
 const CORE_LOG = join(LOGS, 'core.log')
 const APP_LOG = join(LOGS, 'app.log')
+
+/**
+ * A core on another machine (stage 3 of "Cockpit on a server"): its address
+ * and token, kept beside this app's data rather than in the core's config,
+ * since the core in question is not this machine's. Mode 0600: the token is a
+ * password to a machine's shells.
+ *
+ * `COCKPIT_URL` (with `COCKPIT_TOKEN`) says the same for one launch, without
+ * touching the file.
+ */
+const REMOTE_FILE = join(HOME, 'remote.json')
+const TOKEN_RE = /^[A-Za-z0-9._~-]{16,256}$/
+const SSH_HOST_RE = /^[A-Za-z0-9._@:-]{1,200}$/
+
+function readRemoteFile() {
+  try {
+    const r = JSON.parse(readFileSync(REMOTE_FILE, 'utf8'))
+    if (r && typeof r.url === 'string' && /^wss?:\/\//.test(r.url)) {
+      return {
+        url: r.url,
+        token: typeof r.token === 'string' ? r.token : null,
+        sshHost: typeof r.sshHost === 'string' && r.sshHost ? r.sshHost : null,
+      }
+    }
+  } catch {
+    /* none saved, or unreadable: this Mac's own core */
+  }
+  return null
+}
+
+/** The core this app talks to when it is not this machine's, or null. */
+function remoteCore() {
+  const url = (process.env.COCKPIT_URL || '').trim()
+  if (url) {
+    const saved = readRemoteFile()
+    return {
+      url,
+      token: (process.env.COCKPIT_TOKEN || '').trim() || null,
+      sshHost: (process.env.COCKPIT_SSH_HOST || '').trim() || (saved && saved.url === url ? saved.sshHost : null),
+      fromEnv: true,
+    }
+  }
+  const saved = readRemoteFile()
+  return saved ? Object.assign(saved, { fromEnv: false }) : null
+}
 
 /**
  * A first development run starts from the installed app's list of projects
@@ -93,6 +138,8 @@ function captureAppLog() {
  * core that asks for nothing takes as well as any.
  */
 function coreToken() {
+  const remote = remoteCore()
+  if (remote) return remote.token
   const fromEnv = (process.env.COCKPIT_TOKEN || '').trim()
   if (fromEnv) return fromEnv
   try {
@@ -109,6 +156,46 @@ function coreToken() {
  */
 ipcMain.on('host:coreToken', (e) => {
   e.returnValue = coreToken()
+})
+
+/**
+ * Where the window's socket goes. Synchronous for the same reason as the
+ * token; read once per page load, so changing it reloads the window.
+ */
+ipcMain.on('host:coreTarget', (e) => {
+  const r = remoteCore()
+  e.returnValue = r
+    ? { url: r.url, remote: true, sshHost: r.sshHost, fromEnv: r.fromEnv }
+    : { url: 'ws://127.0.0.1:' + CORE_PORT, remote: false, sshHost: null, fromEnv: false }
+})
+
+/**
+ * Saves, or with `null` forgets, the core on another machine, then reloads
+ * every window onto it. The token is never sent back to the renderer: an
+ * empty one keeps the saved token. Going back to this Mac starts its core
+ * first, the way launch does.
+ */
+ipcMain.handle('host:setRemote', async (_e, opts) => {
+  const o = opts && typeof opts === 'object' ? opts : null
+  if (o) {
+    const url = typeof o.url === 'string' ? o.url.trim().replace(/\/+$/, '') : ''
+    if (!/^wss?:\/\/[^\s/]+(\/[^\s]*)?$/.test(url)) return { ok: false, error: 'An address starts with wss:// (or ws://)' }
+    const prev = readRemoteFile()
+    const token = typeof o.token === 'string' && o.token.trim() ? o.token.trim() : prev?.token
+    if (!token || !TOKEN_RE.test(token)) return { ok: false, error: 'The token is 16 to 256 characters of A-Z a-z 0-9 . _ ~ -' }
+    const sshHost = typeof o.sshHost === 'string' ? o.sshHost.trim() : ''
+    if (sshHost && !SSH_HOST_RE.test(sshHost)) return { ok: false, error: 'The SSH host is a name from ~/.ssh/config or user@host' }
+    mkdirSync(HOME, { recursive: true })
+    writeFileSync(REMOTE_FILE, JSON.stringify({ url, token, sshHost: sshHost || null }, null, 2) + '\n', { mode: 0o600 })
+    chmodSync(REMOTE_FILE, 0o600)
+    console.log('[cockpit] service set to ' + url)
+  } else {
+    rmSync(REMOTE_FILE, { force: true })
+    console.log('[cockpit] service set to this machine')
+    await ensureCore()
+  }
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.reload()
+  return { ok: true }
 })
 
 /** The last `bytes` of a file, starting at a whole line. */
@@ -252,6 +339,13 @@ function coreLog() {
 const FD_FLOOR = 'ulimit -n 65536 2>/dev/null || ulimit -n 10240 2>/dev/null; exec "$@"'
 
 async function ensureCore() {
+  // A core on another machine is that machine's to start. Nothing here
+  // probes, adopts or starts one: a tunnel on the port is not ours either.
+  const remote = remoteCore()
+  if (remote) {
+    console.log('[cockpit] service on ' + remote.url + ', none started here')
+    return
+  }
   if (await probeCore(CORE_PORT)) {
     console.log('[cockpit] core already running on ' + CORE_PORT)
     return
@@ -391,6 +485,7 @@ ipcMain.handle('host:info', () => ({
   version: app.getVersion(),
   build: DEV ? 'source' : 'packaged',
   port: CORE_PORT,
+  remote: remoteCore()?.url ?? null,
   home: HOME,
   appLog: APP_LOG,
   coreLog: CORE_LOG,
@@ -415,6 +510,10 @@ ipcMain.handle('host:revealLogs', () => {
  * renderer cannot do for itself: it has no child processes (rule 1).
  */
 ipcMain.handle('core:restart', async () => {
+  // Never on a core elsewhere: whatever listens on the port here is at best a
+  // tunnel to it, and killing it only cuts this window off. The renderer
+  // restarts a remote core over its socket instead.
+  if (remoteCore()) return false
   // The core is asked to stop over its own socket before this point; wait for
   // the port to clear so `ensureCore` does not adopt the dying one.
   for (let i = 0; i < 40; i++) {

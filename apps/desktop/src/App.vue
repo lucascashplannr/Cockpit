@@ -20,6 +20,7 @@ import ProjectDialog from './components/ProjectDialog.vue'
 import NewProjectDialog from './components/NewProjectDialog.vue'
 import AddRepoDialog from './components/AddRepoDialog.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
+import FolderBrowser from './components/FolderBrowser.vue'
 import UsageDialog from './components/UsageDialog.vue'
 import TopicDialog from './components/TopicDialog.vue'
 import GroupDialog from './components/GroupDialog.vue'
@@ -31,7 +32,7 @@ import Splitter from './components/Splitter.vue'
 import {
   LAYOUT_LIMITS, LIST_NARROW, activeWorkspace, client, closeDeclarations, state, goTo, guard, keyTargets, layout, listWide,
   conflictWorkspace, onProject, requestPlan, resetColumnWidth, resetPlaceWidth, saveLayout, savePlaceWidth, setColumnWidth, showsAgent, showsReview, shownReviewTool, stepAttachment,
-  openPalette, searchFor, stepThread, stepView, toggleList,
+  openPalette, searchFor, stepThread, stepView, toggleList, openIn,
 } from './core/store.js'
 
 /**
@@ -245,7 +246,7 @@ function onKey(e: KeyboardEvent) {
       void requestPlan(w.id, 'push')
     } else if (e.key === 'o') {
       e.preventDefault()
-      void guard(() => client.call('workspace.openIn', { workspaceId: w.id, target: 'ide' }))
+      void openIn(w.id, 'ide')
     } else if (e.key === 'g') {
       e.preventDefault()
       void guard(() => client.call('workspace.probe', { workspaceId: w.id }))
@@ -425,6 +426,8 @@ onUnmounted(() => {
     <TopicDialog />
     <GroupDialog />
     <MarkDialog />
+    <!-- After every sheet: it is opened from them, so it sits over them. -->
+    <FolderBrowser v-if="state.folderPick" />
     <Toast />
 
     <!-- Over everything: the native buttons are drawn rather than laid out,

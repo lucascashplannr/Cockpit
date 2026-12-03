@@ -8,7 +8,7 @@ import OverflowMenu from './OverflowMenu.vue'
 import {
   activeWorkspace, askCommand, chooseCommand, chooseServer, chosenCommand, chosenServer, client,
   busyVerb, busyWord, gitBusy, guard, openCommit, openDeclarations, requestPlan, runningServers, runtimeBusy, state, stillBusy,
-  pushCount, toggleWorkspaceRuntime,
+  pushCount, toggleWorkspaceRuntime, openIn,
 } from '../core/store.js'
 
 /**
@@ -349,13 +349,13 @@ async function toggleRuntime() {
 async function openIde() {
   const ws = w.value
   if (!ws) return
-  await guard(() => client.call('workspace.openIn', { workspaceId: ws.id, target: 'ide' }))
+  await openIn(ws.id, 'ide')
 }
 
 async function openPreview() {
   const ws = w.value
   if (!ws) return
-  await guard(() => client.call('workspace.openIn', { workspaceId: ws.id, target: 'browser' }))
+  await openIn(ws.id, 'browser')
 }
 
 async function undo() {

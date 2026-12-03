@@ -196,12 +196,32 @@ export interface FolderInfo {
   projectId: string | null
 }
 
+/**
+ * One folder on the core's machine, for a window that is somewhere else
+ * (`host.browse`). Folders only: it exists to choose where things live.
+ */
+export interface FolderListing {
+  /** The folder listed: the one asked for, or its nearest existing parent. */
+  path: string
+  /** What was asked for when it does not exist yet, so the window can keep it. */
+  asked: string | null
+  /** Null at the root. */
+  parent: string | null
+  /** Hidden ones left out. `repo` when it holds a `.git`. */
+  dirs: { name: string; repo: boolean }[]
+  /** Where to start from: the projects root, the Dev folder, home. */
+  places: { label: string; path: string }[]
+  /** Why the list is empty when it is not because the folder is. */
+  error: string | null
+}
+
 export interface ConfigView {
   settings: CockpitSettings
   /**
-   * Where projects already live, when they agree: the parent folder most of
-   * the registered ones share. It is a suggestion for the Dev folder and never
-   * a value — nothing is created at a path nobody confirmed.
+   * Where projects go: the core's projects root when its deploy names one
+   * (`COCKPIT_PROJECTS`), else the parent folder most of the registered ones
+   * share. A suggestion for the Dev folder, never a value: nothing is created
+   * at a path nobody confirmed.
    */
   suggestedDevRoot: string | null
 }
@@ -416,6 +436,12 @@ export interface Rpc {
    * is a name already taken. It asks.
    */
   'project.inspect': { params: { path: string }; result: FolderInfo }
+  /**
+   * The folders in one folder on the core's machine. The window's folder
+   * picker when the core is not on the window's machine; no path starts at
+   * the Dev folder, the projects root, or home.
+   */
+  'host.browse': { params: { path?: string | null }; result: FolderListing }
 
   'config.get': { params: void; result: ConfigView }
   /** Only the keys present are written; the rest keep their value. */
@@ -429,9 +455,14 @@ export interface Rpc {
    * changes often enough to be worth probing on every refresh.
    */
   'workspace.details': { params: { workspaceId: string }; result: WorkspaceDetails | null }
+  /**
+   * `locate`: run nothing, say what would be opened (`path` for the editor
+   * and the file manager, `url` for the browser). A window on another
+   * machine than the core opens it itself.
+   */
   'workspace.openIn': {
-    params: { workspaceId: string; target: 'ide' | 'finder' | 'browser'; path?: string }
-    result: { ok: boolean; detail?: string }
+    params: { workspaceId: string; target: 'ide' | 'finder' | 'browser'; path?: string; locate?: boolean }
+    result: { ok: boolean; detail?: string; path?: string; url?: string }
   }
 
   'topic.list': { params: { projectId?: string; includeArchived?: boolean }; result: Topic[] }

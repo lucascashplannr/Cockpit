@@ -4,7 +4,7 @@ import { CloudDownload, FolderGit2, FolderOpen, FolderPlus, TriangleAlert } from
 import type { AddRepoSource, FolderInfo, NewProjectSource } from '@cockpit/shared'
 import { folderSafe, parseRemote } from '@cockpit/shared'
 import DialogShell from './DialogShell.vue'
-import { addRepo, addingRepoTo, client, pickFolder, state } from '../core/store.js'
+import { addRepo, addingRepoTo, client, pickFolder, remoteCore, state } from '../core/store.js'
 
 /**
  * §7 — the second repository, and every one after it.
@@ -233,7 +233,7 @@ async function submit() {
  */
 const MODES: { kind: Mode; label: string; icon: typeof FolderPlus; tip: string }[] = [
   { kind: 'scratch', label: 'New', icon: FolderPlus, tip: 'A new folder, git init, one commit' },
-  { kind: 'folder', label: 'From this machine', icon: FolderOpen, tip: 'Move a folder already on this machine in' },
+  { kind: 'folder', label: remoteCore ? 'From the server' : 'From this machine', icon: FolderOpen, tip: remoteCore ? 'Move a folder already on the server in' : 'Move a folder already on this machine in' },
   { kind: 'clone', label: 'Clone', icon: CloudDownload, tip: 'Clone it in beside the others' },
 ]
 </script>
@@ -273,7 +273,7 @@ const MODES: { kind: Mode; label: string; icon: typeof FolderPlus; tip: string }
       <div v-else-if="mode === 'folder'" class="field">
         <span class="lbl" title="It moves into the project folder; nothing is copied">Folder</span>
         <div class="row">
-          <input v-model="folder" class="input mono" spellcheck="false" placeholder="/Users/you/somewhere/api" />
+          <input v-model="folder" class="input mono" spellcheck="false" :placeholder="remoteCore ? '/srv/somewhere/api' : '/Users/you/somewhere/api'" />
           <button class="btn" @click="browseFolder"><FolderOpen />Browse</button>
         </div>
         <span v-if="folderInfo?.exists && !folderInfo.isRepo" class="hint">

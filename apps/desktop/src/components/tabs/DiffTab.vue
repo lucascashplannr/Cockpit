@@ -16,7 +16,7 @@ import { paintDiff } from '../../core/editor.js'
 import { useFindKey, useTextFind } from '../../core/find.js'
 import {
   LAYOUT_DEFAULTS, LAYOUT_LIMITS, busyAmong, busyVerb, busyWord, gitBusy, commit, commitPreview, openCommits, discard, lastCommitMessage, discardTick, draftCommitMessage, cancelCommitDraft, commitBox, guard, layout, resetPlaceWidth,
-  activeProject, changeCount, pickSpanRepo, reviewSpan, shortName, saveLayout, savePlaceWidth, setColumnWidth, spanBoxKey, stash, stashList, toast, client, state,
+  activeProject, changeCount, pickSpanRepo, reviewSpan, shortName, saveLayout, savePlaceWidth, setColumnWidth, spanBoxKey, stash, stashList, toast, client, state, openIn, remoteCore,
 } from '../../core/store.js'
 
 /**
@@ -1130,25 +1130,13 @@ async function revealFolder() {
   if (!path) return
   detailOpen.value = false
   const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : undefined
-  await guard(() =>
-    client.call('workspace.openIn', {
-      workspaceId: props.workspace.id,
-      target: 'finder',
-      ...(dir ? { path: dir } : {}),
-    }),
-  )
+  await openIn(props.workspace.id, 'finder', dir)
 }
 
 async function openInIde() {
   if (!selected.value) return
   detailOpen.value = false
-  await guard(() =>
-    client.call('workspace.openIn', {
-      workspaceId: props.workspace.id,
-      target: 'ide',
-      path: selected.value!,
-    }),
-  )
+  await openIn(props.workspace.id, 'ide', selected.value!)
 }
 
 /**
@@ -1711,7 +1699,7 @@ const mark: Record<string, Component> = {
             <div class="rule" />
             <button @click="copyPath"><Copy />Copy path</button>
             <button @click="openInIde"><SquareArrowOutUpRight />Open in IDE</button>
-            <button @click="revealFolder"><FolderOpen />Open folder</button>
+            <button v-if="!remoteCore" @click="revealFolder"><FolderOpen />Open folder</button>
           </div>
         </div>
         <span class="grow" />

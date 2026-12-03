@@ -1916,6 +1916,10 @@ export interface CoreStatus {
   /** Absent from services older than protocol 2.8, as is everything below. */
   build?: 'packaged' | 'source'
   port?: number
+  /** The address it listens on: `127.0.0.1` unless a deploy said otherwise. Since 2.47. */
+  bind?: string
+  /** `COCKPIT_PROJECTS`: where a new project goes when no Dev folder is set. Since 2.47. */
+  projectsRoot?: string | null
   /** COCKPIT_HOME: the database, attachments, checkpoints and logs. */
   home?: string
   /** Where this service's own output is written. */

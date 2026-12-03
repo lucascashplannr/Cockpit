@@ -1,0 +1,18 @@
+# Cockpit's own Caddy. It shares the `cockpit-tailscale` container's network,
+# so it answers on that node's tailnet address only: no port on the host, and
+# Dokploy's Traefik keeps 80 and 443 there.
+{
+	acme_dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+}
+
+# The core's socket. The token and the Origin check in the core guard it;
+# Caddy only carries it (WebSockets pass through reverse_proxy as they are).
+cockpit.{$DOMAIN} {
+	reverse_proxy core:7717
+}
+
+# Dev server previews, one name per topic and project (phase 2). Until the core
+# hands Caddy its routes, nothing is here.
+*.dev.{$DOMAIN} {
+	respond "No preview at this address yet." 404
+}

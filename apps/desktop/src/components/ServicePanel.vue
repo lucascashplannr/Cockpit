@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ChevronRight, FolderOpen, RefreshCw } from '@lucide/vue'
+import { ChevronRight, FolderOpen, RefreshCw, Server } from '@lucide/vue'
 import { HISTORY_DAYS } from '@cockpit/shared'
 import {
-  readLogs, refreshStatus, restartCore, revealLabel, revealLogs, saveSettings, serviceStale, state,
+  coreTarget, hostName, readLogs, refreshStatus, remoteCore, restartCore, revealLabel, revealLogs, saveSettings,
+  serviceStale, setCoreHost, state,
 } from '../core/store.js'
 import type { LogTail } from '../core/store.js'
 
@@ -87,6 +88,29 @@ async function setHistory(d: number) {
   if (state.settings && d !== state.settings.journalRetentionDays) await saveSettings({ journalRetentionDays: d })
 }
 
+/*
+ * Where the service runs: this machine, or a server (stage 3 of "Cockpit on a
+ * server"). Saved by the app, not the service; saving reloads the window onto
+ * the new one. The token is never shown again, only replaced.
+ */
+const hostOpen = ref(false)
+const hostUrl = ref(remoteCore ? coreTarget.url : '')
+const hostToken = ref('')
+const hostSsh = ref(coreTarget.sshHost ?? '')
+const hostError = ref('')
+const hostBusy = ref(false)
+
+async function saveHost(remote: boolean) {
+  hostBusy.value = true
+  hostError.value = ''
+  const err = await setCoreHost(
+    remote ? { url: hostUrl.value, token: hostToken.value, sshHost: hostSsh.value } : null,
+  )
+  hostBusy.value = false
+  // On success the window reloads; nothing more happens here.
+  if (err) hostError.value = err
+}
+
 async function restart() {
   await restartCore()
   await load()
@@ -95,6 +119,49 @@ async function restart() {
 
 <template>
   <div class="svc">
+    <!-- Where it runs: this machine, or a server. -->
+    <div class="row" :class="{ stack: hostOpen }">
+      <div class="head-row">
+        <div class="txt">
+          <span class="t">Runs on</span>
+        </div>
+        <span class="grow" />
+        <span class="val" :title="coreTarget.url">
+          <Server v-if="remoteCore" class="ic" />{{ remoteCore ? hostName() : 'This machine' }}
+        </span>
+        <button v-if="!hostOpen" class="btn" @click="hostOpen = true">Change</button>
+      </div>
+      <div v-if="hostOpen" class="host">
+        <p v-if="coreTarget.fromEnv" class="d warn">COCKPIT_URL chooses it for this launch; a saved one applies without it.</p>
+        <label class="lbl" for="svc-url">Address</label>
+        <input id="svc-url" v-model="hostUrl" class="input mono" spellcheck="false" placeholder="wss://cockpit.example.org" />
+        <div class="pair">
+          <div class="field">
+            <label class="lbl" for="svc-token" title="COCKPIT_TOKEN on the server">Token</label>
+            <input
+              id="svc-token"
+              v-model="hostToken"
+              class="input mono"
+              type="password"
+              autocomplete="off"
+              :placeholder="remoteCore ? 'Saved' : ''"
+            />
+          </div>
+          <div class="field">
+            <label class="lbl" for="svc-ssh" title="For Open in IDE over Remote-SSH: a name from ~/.ssh/config, or user@host">SSH host</label>
+            <input id="svc-ssh" v-model="hostSsh" class="input mono" spellcheck="false" placeholder="homeserver" />
+          </div>
+        </div>
+        <p v-if="hostError" class="d bad">{{ hostError }}</p>
+        <div class="acts">
+          <button v-if="remoteCore" class="btn" :disabled="hostBusy" @click="saveHost(false)">Use this machine</button>
+          <span class="grow" />
+          <button class="btn" :disabled="hostBusy" @click="hostOpen = false">Cancel</button>
+          <button class="btn primary" :disabled="hostBusy || !hostUrl.trim()" @click="saveHost(true)">Connect</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Status: what is running, and the fix. -->
     <div class="row">
       <div class="txt">
@@ -102,7 +169,10 @@ async function restart() {
           <i class="dot" :class="!reachable ? 'bad' : serviceStale ? 'warn' : 'ok'" />
           {{ !reachable ? 'Not answering' : serviceStale ? 'Running an older version' : 'Running' }}
         </span>
-        <span v-if="!reachable" class="d">
+        <span v-if="!reachable && remoteCore" class="d">
+          Nothing answers at {{ hostName() }}. Check the network, then Restart to try again.
+        </span>
+        <span v-else-if="!reachable" class="d">
           Nothing answers on port {{ h?.port ?? '?' }}. Restart starts it again.
         </span>
         <span v-else-if="serviceStale" class="d warn">
@@ -113,7 +183,8 @@ async function restart() {
           class="d"
           :title="'pid ' + s.pid + ' · protocol ' + s.protocol.major + '.' + s.protocol.minor + (s.runtime ? ' · Node ' + s.runtime : '')"
         >
-          {{ s.version }}, {{ build(s.build) }}. Up {{ since(s.startedAt) }} on port {{ s.port ?? h?.port }}.
+          {{ s.version }}, {{ build(s.build) }}. Up {{ since(s.startedAt) }}
+          {{ remoteCore ? 'on ' + hostName() : 'on port ' + (s.port ?? h?.port) }}.
         </span>
       </div>
       <button
@@ -175,7 +246,7 @@ async function restart() {
             <button :class="{ on: which === 'app' }" @click="which = 'app'">App</button>
           </div>
         </template>
-        <button class="icon-btn" :title="revealLabel + ': the logs folder'" @click="revealLogs"><FolderOpen class="sm" /></button>
+        <button class="icon-btn" :title="revealLabel + (remoteCore ? ': this app\'s logs folder' : ': the logs folder')" @click="revealLogs"><FolderOpen class="sm" /></button>
       </div>
       <pre v-if="logsOpen" ref="pre" class="mono log" :title="current?.path">{{
         current
@@ -183,7 +254,9 @@ async function restart() {
             ? 'Nothing written yet.'
             : current.text || '(empty)'
           : which === 'service' && !reachable
-            ? 'The service is not answering, so it cannot send its log. Open the logs folder to read it.'
+            ? remoteCore
+              ? 'The service is not answering, so it cannot send its log.'
+              : 'The service is not answering, so it cannot send its log. Open the logs folder to read it.'
             : 'No log here.'
       }}</pre>
     </div>
@@ -209,6 +282,26 @@ async function restart() {
 .d { font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); }
 .d.warn { color: var(--warn); }
 .grow { flex: 1; }
+.d.bad { color: var(--danger); }
+.row > .head-row { flex: 1; min-width: 0; }
+.head-row > .val { display: inline-flex; align-items: center; gap: 6px; }
+.val .ic { width: 13px; height: 13px; flex: none; }
+
+/* The address form, TopicDialog's fields in a well. */
+.host {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 13px 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+}
+.host .lbl { font-size: var(--fs-xs); color: var(--text-muted); }
+.host p { margin: 0; }
+.pair { display: flex; gap: 12px; }
+.pair .field { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.acts { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .row > .seg, .row > .btn { flex: none; }
 
 .val { flex: none; font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }

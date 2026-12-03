@@ -17,3 +17,6 @@ apps/desktop/build/icon.iconset/
 # package. Committing it would mean a second copy of the core that can disagree
 # with packages/core/src.
 apps/desktop/resources/
+
+# The server stack's secrets; deploy/.env.example is the template.
+deploy/.env

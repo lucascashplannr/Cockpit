@@ -151,8 +151,14 @@
  * gone, `landsOn` remembers where each repository was last sent, and
  * `review.merge` no longer asks the project. An older core drops `landsOn`
  * and refuses the merge.
+ *
+ * 2.47 — the core can live on another machine: `host.browse` lists its
+ * folders for the window's picker, `CoreStatus.bind` and `projectsRoot` say
+ * where it listens and where new projects go, and `workspace.openIn {locate}`
+ * hands back the path or address for the window to open itself. An older core
+ * answers `unknown_method` to the first and runs the last on its own machine.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 46 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 47 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

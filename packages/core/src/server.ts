@@ -9,7 +9,7 @@ import type {
   AgentAnswers, AgentScope, AttachmentInput, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, RpcRequest, RpcResponse,
   Conversation, ConversationMarkKind, LoadoutChoice, PermissionMode, Project, ProjectSettings, ServerBoardRow, ServerPush, SkillWhere, TicketEvent, TicketMove, Workspace,
 } from '@cockpit/shared'
-import { COCKPIT_HOME, DEFAULT_PORT, loadConfig, safeResolve, updateConfig } from './config.js'
+import { BIND_ADDRESS, COCKPIT_HOME, DEFAULT_PORT, PROJECTS_ROOT, absolutePath, loadConfig, safeResolve, updateConfig } from './config.js'
 import { append, bus, countEvents, forSession, tail, touchedBy } from './journal.js'
 import * as commands from './commands.js'
 import * as declare from './declare.js'
@@ -56,6 +56,8 @@ import * as checkpoints from './checkpoints.js'
 import * as usage from './usage.js'
 import * as scope from './scope.js'
 import { readManifest } from './detect.js'
+import { browse } from './browse.js'
+import { LOG_PATH } from './logfile.js'
 import { run } from './exec.js'
 import { termBus } from './terminals.js'
 import * as auth from './auth.js'
@@ -81,12 +83,6 @@ const clients = new Set<WebSocket>()
 const startedAt = Date.now()
 let listeningOn = DEFAULT_PORT
 
-/**
- * Written by whoever started this process (apps/desktop/electron/main.cjs),
- * which is also who opened the file for its stdout. Read from the same place
- * so the sheet shows the file this service is actually writing to.
- */
-const LOG_PATH = join(COCKPIT_HOME, 'logs', 'core.log')
 
 function status(): CoreStatus {
   return {
@@ -98,6 +94,8 @@ function status(): CoreStatus {
     startedAt,
     build: process.env.COCKPIT_BUILD === 'packaged' ? 'packaged' : 'source',
     port: listeningOn,
+    bind: BIND_ADDRESS,
+    projectsRoot: PROJECTS_ROOT,
     home: COCKPIT_HOME,
     logPath: LOG_PATH,
     runtime: process.versions.node,
@@ -281,11 +279,22 @@ async function openWithOs(target: string) {
   return { ok: r.ok, stderr: r.stderr }
 }
 
-async function openIn(workspaceId: string, target: string, path?: string) {
+/**
+ * `locate`: a window on another machine opens it itself (an editor over
+ * Remote-SSH, its own browser), so the core only says what it would have
+ * opened. Nothing runs here: on a server there is no screen to open it on.
+ */
+async function openIn(workspaceId: string, target: string, path?: string, locate?: boolean) {
   const ws = registry.requireWorkspace(workspaceId)
   const cfg = loadConfig()
   const full = path ? ws.path + '/' + path : ws.path
 
+  if (locate) {
+    if (target !== 'browser') return { ok: true, detail: '', path: full }
+    const p = await runtime.preview(ws)
+    if (p.kind !== 'url' || !p.value) return { ok: false, detail: 'no preview URL for this workspace' }
+    return { ok: true, detail: '', url: p.value }
+  }
   if (target === 'finder') {
     const r = await openWithOs(full)
     return { ok: r.ok, detail: r.stderr }
@@ -556,6 +565,7 @@ const handlers: Record<string, Handler> = {
   },
 
   'project.inspect': (p: { path: string }) => scaffold.inspectFolder(p.path),
+  'host.browse': (p: { path?: string | null }) => browse(p?.path),
 
   'config.get': () => configView(),
   'config.set': (p: Partial<CockpitSettings>) => {
@@ -563,7 +573,7 @@ const handlers: Record<string, Handler> = {
     const range = p.portRange ? normalizePortRange(p.portRange) : null
     if (p.portRange && !range) throw new Error('a port range is two ports between 1024 and 65535, at least 10 apart')
     updateConfig((c) => {
-      if ('devRoot' in p) c.devRoot = p.devRoot?.trim() ? resolve(p.devRoot.trim()) : null
+      if ('devRoot' in p) c.devRoot = p.devRoot?.trim() ? absolutePath(p.devRoot, 'the Dev folder') : null
       if (p.ide?.trim()) c.ide = p.ide.trim()
       // Merged over what is stored, then normalized: a patch may carry one rule.
       if (p.commitRules) c.commitRules = normalizeCommitRules({ ...c.commitRules, ...p.commitRules })
@@ -593,8 +603,8 @@ const handlers: Record<string, Handler> = {
     return w
   },
   'workspace.details': (p: { workspaceId: string }) => registry.workspaceDetails(p.workspaceId),
-  'workspace.openIn': (p: { workspaceId: string; target: string; path?: string }) =>
-    openIn(p.workspaceId, p.target, p.path),
+  'workspace.openIn': (p: { workspaceId: string; target: string; path?: string; locate?: boolean }) =>
+    openIn(p.workspaceId, p.target, p.path, p.locate),
 
   'topic.list': (p: { projectId?: string; includeArchived?: boolean }) =>
     registry.allTopics(p?.projectId, p?.includeArchived ?? false),
@@ -980,7 +990,7 @@ const handlers: Record<string, Handler> = {
     return made
   },
   'skills.import': (p: { from: string; where: SkillWhere }) => {
-    const res = skills.importFrom(p)
+    const res = skills.importFrom({ ...p, from: absolutePath(p.from, 'the folder to import from') })
     if (res.imported.length) append({ type: 'skills.added', actor: { kind: 'human' }, payload: { names: res.imported, from: p.from } })
     return res
   },
@@ -1453,7 +1463,7 @@ export function startServer(port = DEFAULT_PORT): WebSocketServer {
   /** The windows let in only to be told no; see `auth.Verdict`. */
   const toRefuse = new WeakMap<object, string>()
   const wss = new WebSocketServer({
-    host: '127.0.0.1',
+    host: BIND_ADDRESS,
     port,
     handleProtocols: auth.chooseProtocol,
     verifyClient: ({ req }, done) => {

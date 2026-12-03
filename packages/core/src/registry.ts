@@ -8,7 +8,7 @@ import * as topicStore from './topics/store.js'
 import type { TopicRecord } from './topics/store.js'
 import * as preparing from './topics/preparing.js'
 import { markOf } from './repoMarks.js'
-import { loadConfig, migrateLegacyLocks, updateConfig, projectSettings, setProjectSettings } from './config.js'
+import { absolutePath, loadConfig, migrateLegacyLocks, updateConfig, projectSettings, setProjectSettings } from './config.js'
 import { childRepos, detectCapabilities, findManifest, groupedRepos, projectNameFor, readManifest } from './detect.js'
 import { commonDirOf, fetchRemote, git, isRepo, isWorktree, listWorktrees, probeGit } from './git.js'
 import { run } from './exec.js'
@@ -209,7 +209,7 @@ export function workspaceForPath(path: string): Workspace | null {
 }
 
 export function addProject(root: string): Project {
-  const abs = resolve(root)
+  const abs = absolutePath(root, 'the project folder')
   if (!existsSync(abs) || !statSync(abs).isDirectory()) {
     throw new Error('not a directory: ' + abs)
   }
@@ -311,7 +311,7 @@ export function renameProject(projectId: string, name: string | null): Project {
  */
 export function moveProject(projectId: string, root: string, moveFiles: boolean): Project {
   const p = requireProject(projectId)
-  const abs = resolve(root)
+  const abs = absolutePath(root, 'the new folder')
   if (abs === p.root) return p
 
   const live = liveWork(p)
