@@ -7,6 +7,7 @@ import OverflowMenu from './OverflowMenu.vue'
 import {
   client, guard, refreshCommands, runningServers, runtimeBusy, startTopic, state, stopTopic, switchWorkspaces, toast,
   toggleWorkspaceRuntime, openIn,
+  openLink,
 } from '../core/store.js'
 
 /**
@@ -143,7 +144,7 @@ const rowUrl = (s: Row) => (s.url && s.open && isAlive(s) ? s.url : null)
 
 function openRow(s: Row) {
   const url = rowUrl(s)
-  if (url) window.open(url, '_blank')
+  if (url) openLink(url)
 }
 
 function noteOf(s: Row): string {

@@ -1,6 +1,7 @@
-# Cockpit's own Caddy. It shares the `cockpit-tailscale` container's network,
-# so it answers on that node's tailnet address only: no port on the host, and
-# Dokploy's Traefik keeps 80 and 443 there.
+# Cockpit's own Caddy. It shares the core's network namespace, where the
+# `cockpit-tailscale` node also lives, so it answers on that node's tailnet
+# address only: no port on the host, and Dokploy's Traefik keeps 80 and 443
+# there. The core and its dev servers are at localhost.
 {
 	acme_dns cloudflare {env.CLOUDFLARE_API_TOKEN}
 }
@@ -8,11 +9,25 @@
 # The core's socket. The token and the Origin check in the core guard it;
 # Caddy only carries it (WebSockets pass through reverse_proxy as they are).
 cockpit.{$DOMAIN} {
-	reverse_proxy core:7717
+	reverse_proxy localhost:7717
 }
 
-# Dev server previews, one name per topic and project (phase 2). Until the core
-# hands Caddy its routes, nothing is here.
+# Dev server previews: 8174.dev.<domain> is whatever listens on port 8174 in
+# the core (COCKPIT_PREVIEWS tells the app to open that address). The Host is
+# rewritten to localhost because that is the only name a dev server trusts by
+# default (Vite refuses any other). The core's own port is not a preview.
 *.dev.{$DOMAIN} {
-	respond "No preview at this address yet." 404
+	@core vars_regexp {http.request.host} ^7717\.dev\.
+	@preview vars_regexp port {http.request.host} ^([0-9]{4,5})\.dev\.
+	handle @core {
+		respond "No preview at this address." 404
+	}
+	handle @preview {
+		reverse_proxy localhost:{re.port.1} {
+			header_up Host localhost:{re.port.1}
+		}
+	}
+	handle {
+		respond "No preview at this address." 404
+	}
 }

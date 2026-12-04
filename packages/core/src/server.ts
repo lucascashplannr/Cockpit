@@ -9,7 +9,7 @@ import type {
   AgentAnswers, AgentScope, AttachmentInput, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, RpcRequest, RpcResponse,
   Conversation, ConversationMarkKind, LoadoutChoice, PermissionMode, Project, ProjectSettings, ServerBoardRow, ServerPush, SkillWhere, TicketEvent, TicketMove, Workspace,
 } from '@cockpit/shared'
-import { BIND_ADDRESS, COCKPIT_HOME, DEFAULT_PORT, PROJECTS_ROOT, absolutePath, loadConfig, safeResolve, updateConfig } from './config.js'
+import { BIND_ADDRESS, COCKPIT_HOME, DEFAULT_PORT, PROJECTS_ROOT, PREVIEWS, absolutePath, loadConfig, safeResolve, updateConfig } from './config.js'
 import { append, bus, countEvents, forSession, tail, touchedBy } from './journal.js'
 import * as commands from './commands.js'
 import * as declare from './declare.js'
@@ -96,6 +96,7 @@ function status(): CoreStatus {
     port: listeningOn,
     bind: BIND_ADDRESS,
     projectsRoot: PROJECTS_ROOT,
+    previews: PREVIEWS,
     home: COCKPIT_HOME,
     logPath: LOG_PATH,
     runtime: process.versions.node,

@@ -157,8 +157,11 @@
  * where it listens and where new projects go, and `workspace.openIn {locate}`
  * hands back the path or address for the window to open itself. An older core
  * answers `unknown_method` to the first and runs the last on its own machine.
+ *
+ * 2.48 — `CoreStatus.previews`: the address a dev server on a remote core is
+ * opened at. An older core leaves it out, and links stay at localhost.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 47 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 48 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

@@ -1920,6 +1920,12 @@ export interface CoreStatus {
   bind?: string
   /** `COCKPIT_PROJECTS`: where a new project goes when no Dev folder is set. Since 2.47. */
   projectsRoot?: string | null
+  /**
+   * `COCKPIT_PREVIEWS`: where a browser reaches a dev server this core runs,
+   * with `{port}` for its port (`https://{port}.dev.example.org`). Null on a
+   * core whose servers are on the window's own machine, at localhost. Since 2.48.
+   */
+  previews?: string | null
   /** COCKPIT_HOME: the database, attachments, checkpoints and logs. */
   home?: string
   /** Where this service's own output is written. */

@@ -4232,7 +4232,7 @@ export async function openIn(
   }
   const where = target === 'browser' ? r.url : r.path ? remoteEditorUrl(r.path) : null
   if (!where) return { ok: false }
-  window.open(where, '_blank')
+  openLink(where)
   return { ok: true, detail: where }
 }
 
@@ -7314,8 +7314,25 @@ export function askMergePr(ws: Workspace[], next = false): boolean {
 }
 
 export function openPrPage(url: string): void {
-  // The main process sends any window.open to the system browser (§13 rule 1).
-  window.open(url, '_blank')
+  openLink(url)
+}
+
+/**
+ * Where a link a dev server printed really is. `localhost:8174` is the core's
+ * machine, not this one: on a core that announces `previews`, the browser
+ * goes to that address instead. Anything else is left as it is.
+ */
+export function browserUrl(url: string): string {
+  const tpl = state.status?.previews
+  if (!tpl) return url
+  const m = /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::(\d+))(\/.*)?$/i.exec(url.trim())
+  if (!m) return url
+  return tpl.replace('{port}', m[1]!).replace(/\/$/, '') + (m[2] ?? '/')
+}
+
+/** The one way a link leaves the app: the main process hands it to the system browser (§13 rule 1). */
+export function openLink(url: string): void {
+  window.open(browserUrl(url), '_blank')
 }
 
 /**

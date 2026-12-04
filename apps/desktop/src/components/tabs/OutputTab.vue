@@ -8,6 +8,8 @@ import Splitter from '../Splitter.vue'
 import {
   LAYOUT_LIMITS, clearRuntimeLogs, layout, loadRuntimeLogs, onRuntimeLogData, openDeclarations, refreshBoard,
   resetRunningHeight, saveLayout, setRunningHeight, state, toast, toggleWorkspaceRuntime,
+  browserUrl,
+  openLink,
 } from '../../core/store.js'
 
 /**
@@ -156,7 +158,7 @@ function linkify(text: string): Line['parts'] {
 }
 
 function openUrl(url: string) {
-  window.open(url, '_blank')
+  openLink(url)
 }
 
 /* ── what a run's header says ──────────────────────────────────────── */
@@ -407,7 +409,7 @@ async function start() {
           <button
             v-if="portOf(r)"
             class="rport num"
-            :title="'Open http://localhost:' + portOf(r)"
+            :title="'Open ' + browserUrl('http://localhost:' + portOf(r))"
             @click="openUrl('http://localhost:' + portOf(r))"
           >:{{ portOf(r) }}<ExternalLink /></button>
         </header>

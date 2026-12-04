@@ -32,6 +32,17 @@ export const PROJECTS_ROOT: string | null = (() => {
 })()
 
 /**
+ * Where a browser reaches a dev server this core runs, with `{port}` for its
+ * port: `https://{port}.dev.example.org` on a server whose proxy sends that
+ * name to the port (deploy/Caddyfile). Unset, servers are at localhost, which
+ * is only right while the window shares this machine.
+ */
+export const PREVIEWS: string | null = (() => {
+  const p = process.env.COCKPIT_PREVIEWS?.trim()
+  return p && /^https?:\/\//.test(p) && p.includes('{port}') ? p : null
+})()
+
+/**
  * A path a client sent, as the core will use it. Never resolved against the
  * core's working folder: the client does not know where that is, and on a
  * server it is the core's own install.

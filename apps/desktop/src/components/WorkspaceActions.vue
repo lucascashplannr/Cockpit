@@ -9,6 +9,7 @@ import {
   activeWorkspace, askCommand, chooseCommand, chooseServer, chosenCommand, chosenServer, client,
   busyVerb, busyWord, gitBusy, guard, openCommit, openDeclarations, requestPlan, runningServers, runtimeBusy, state, stillBusy,
   pushCount, toggleWorkspaceRuntime, openIn,
+  openLink,
 } from '../core/store.js'
 
 /**
@@ -336,7 +337,7 @@ const rowUrl = (s: Served) => (s.url && s.open && alive.value.has(s.name) ? s.ur
 
 function openRow(s: Served) {
   const url = rowUrl(s)
-  if (url) window.open(url, '_blank')
+  if (url) openLink(url)
 }
 
 /** One path for the bar and the row alike, so they cannot come to disagree

@@ -7,7 +7,7 @@ import { SearchAddon, type ISearchOptions } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import type { TerminalCommand, Workspace } from '@cockpit/shared'
-import { client, guard, onTermData, onTermExit, state, terminalRan, toast } from '../../core/store.js'
+import { client, guard, onTermData, onTermExit, openLink, state, terminalRan, toast } from '../../core/store.js'
 
 /**
  * §2 — "Il en embarque un, indispensable comme porte de sortie."
@@ -206,7 +206,7 @@ async function boot() {
   // selection starting, and a dev server prints its URL on every restart.
   t.loadAddon(
     new WebLinksAddon((ev, uri) => {
-      if (ev.metaKey || ev.ctrlKey) window.open(uri, '_blank')
+      if (ev.metaKey || ev.ctrlKey) openLink(uri)
     }),
   )
   s.onDidChangeResults(({ resultIndex, resultCount }) => {

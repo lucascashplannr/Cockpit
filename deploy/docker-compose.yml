@@ -10,17 +10,25 @@ name: cockpit
 
 services:
   # Cockpit's own node on the tailnet. Its state travels with /srv/cockpit, so
-  # the address survives a move to another machine.
+  # the address survives a move to another machine. It lives in the core's
+  # network namespace, as Caddy does: the tailnet address, Caddy's 443 and
+  # every dev server's localhost are then one place, so a preview reaches a
+  # server that listens on localhost only (Vite's default) without telling
+  # each tool to listen wider.
   tailscale:
     image: tailscale/tailscale:stable
     container_name: cockpit-tailscale
-    hostname: cockpit
+    network_mode: service:core
+    depends_on:
+      - core
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in .env}
       TS_HOSTNAME: cockpit
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: "false"
       TS_AUTH_ONCE: "true"
+      # No diagnostic logs to Tailscale (the price: no support for this node).
+      TS_TAILSCALED_EXTRA_ARGS: --no-logs-no-support
     volumes:
       - /srv/cockpit/tailscale:/var/lib/tailscale
     devices:
@@ -28,21 +36,20 @@ services:
     cap_add:
       - NET_ADMIN
       - NET_RAW
-    networks:
-      - cockpit
     mem_limit: 256m
     cpus: 1
     restart: unless-stopped
 
-  # On the tailscale container's network: 80 and 443 on the tailnet address.
+  # In the core's network namespace too: 80 and 443 on the tailnet address,
+  # and the core and its dev servers at localhost.
   caddy:
     build: ./caddy
     image: cockpit-caddy:local
     container_name: cockpit-caddy
-    network_mode: service:tailscale
+    network_mode: service:core
     depends_on:
-      - tailscale
       - core
+      - tailscale
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
       CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN in .env}
@@ -73,6 +80,9 @@ services:
       COCKPIT_TOKEN: ${COCKPIT_TOKEN:?set COCKPIT_TOKEN in .env}
       # A browser client served from Caddy (phase 4); the desktop app is file://.
       COCKPIT_ORIGINS: https://cockpit.${DOMAIN}
+      # Where a browser opens a dev server: Caddy sends <port>.dev.<domain> to
+      # that port here (Caddyfile).
+      COCKPIT_PREVIEWS: https://{port}.dev.${DOMAIN}
       # Git keys and config, shell history: kept with the data, not the image.
       HOME: /srv/cockpit/home/user
       CLAUDE_CONFIG_DIR: /srv/cockpit/accounts/claude-personal
