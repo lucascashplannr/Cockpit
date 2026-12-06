@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { FolderGit2, FolderOpen, TriangleAlert } from '@lucide/vue'
+import { Check, Copy, FolderGit2, FolderOpen, RotateCw, TriangleAlert } from '@lucide/vue'
 import { addRemoteRepo, client, pickRemoteFolder } from '../core/store.js'
 import type { RemoteConnInput } from '../core/store.js'
 
@@ -9,9 +9,10 @@ import type { RemoteConnInput } from '../core/store.js'
  * VPS, a box at home) and is reached by the core over SSH. Nothing is copied
  * and nothing is installed there; the machine needs git and an SSH login.
  *
- * The key is the core machine's own by default, which is what `ssh` in a
- * terminal there would use. A key can be pasted instead: it is saved as a
- * file only ssh reads, and never shown again.
+ * The key is Cockpit's own by default: made by the core on first ask, its
+ * public half shown as the one line to run on the server, once. No
+ * `~/.ssh/config` and no key file to find. The core machine's own ssh setup,
+ * or a pasted private key, are the other two.
  *
  * As soon as there is a machine and a folder, the core goes and looks, and
  * the line under the folder says what is there. Add checks again before
@@ -22,7 +23,11 @@ const props = defineProps<{ projectId: string }>()
 
 const target = ref('')
 const port = ref('')
-const keyMode = ref<'machine' | 'paste'>('machine')
+const keyMode = ref<'cockpit' | 'machine' | 'paste'>('cockpit')
+/** Cockpit's public key, once the core has it; '' until then. */
+const pubKey = ref('')
+const pubError = ref('')
+const copied = ref(false)
 const key = ref('')
 const folder = ref('')
 const name = ref('')
@@ -38,13 +43,42 @@ const conn = computed<RemoteConnInput>(() => ({
   target: target.value.trim(),
   port: Number(port.value) > 0 ? Number(port.value) : null,
   key: keyMode.value === 'paste' && key.value.trim() ? key.value : null,
+  keyId: keyMode.value === 'cockpit' ? 'cockpit' : null,
 }))
+
+/**
+ * The line to run on the server: the key appended to the login's
+ * authorized_keys, the folder and file made with the modes sshd insists on.
+ */
+const installLine = computed(() =>
+  pubKey.value
+    ? "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '" + pubKey.value + "' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+    : '',
+)
+
+async function loadKey() {
+  if (pubKey.value) return
+  pubError.value = ''
+  try {
+    pubKey.value = (await client.call('remote.publicKey', {})).key
+  } catch (e) {
+    pubError.value = e instanceof Error ? e.message : String(e)
+  }
+}
+watch(keyMode, (m) => m === 'cockpit' && void loadKey(), { immediate: true })
+
+async function copyLine() {
+  if (!installLine.value) return
+  await navigator.clipboard.writeText(installLine.value)
+  copied.value = true
+  setTimeout(() => (copied.value = false), 1500)
+}
 
 const base = (p: string) => p.replace(/\/+$/, '').split('/').pop() ?? ''
 const defaultName = computed(() => (folder.value.trim() === '~' ? '' : base(folder.value.trim())))
 const finalName = computed(() => (nameTouched.value && name.value.trim() ? name.value.trim() : defaultName.value))
 
-const ready = computed(() => !!conn.value.target && !!folder.value.trim() && (keyMode.value === 'machine' || !!key.value.trim()))
+const ready = computed(() => !!conn.value.target && !!folder.value.trim() && (keyMode.value !== 'paste' || !!key.value.trim()))
 const canAdd = computed(() => ready.value && !busy.value && !!finalName.value && found.value?.state === 'ok' && found.value.repo)
 
 let seq = 0
@@ -122,8 +156,22 @@ onMounted(() => void nextTick(() => hostInput.value?.focus()))
   <div class="field">
     <span class="lbl">Key</span>
     <div class="seg">
+      <button :class="{ on: keyMode === 'cockpit' }" title="A key Cockpit makes and keeps. You add it on the server once" @click="keyMode = 'cockpit'">Cockpit's</button>
       <button :class="{ on: keyMode === 'machine' }" title="The keys and agent ssh already uses on the machine Cockpit's service runs on" @click="keyMode = 'machine'">This machine's</button>
       <button :class="{ on: keyMode === 'paste' }" title="Saved as a file only ssh reads, never shown again" @click="keyMode = 'paste'">Paste a key</button>
+    </div>
+    <!-- Run once on the server, logged in however you log in today. -->
+    <div v-if="keyMode === 'cockpit'" class="install">
+      <span v-if="pubError" class="line bad"><TriangleAlert />{{ pubError }}</span>
+      <template v-else>
+        <span class="lbl">Run this once on the server</span>
+        <div class="cmd">
+          <code class="mono">{{ installLine || 'Making a key…' }}</code>
+          <button class="icon-btn" :disabled="!installLine" :title="copied ? 'Copied' : 'Copy'" @click="copyLine">
+            <Check v-if="copied" /><Copy v-else />
+          </button>
+        </div>
+      </template>
     </div>
     <textarea
       v-if="keyMode === 'paste'"
@@ -145,7 +193,10 @@ onMounted(() => void nextTick(() => hostInput.value?.focus()))
     <span v-if="found?.state === 'checking'" class="line dim">Connecting…</span>
     <span v-else-if="found?.state === 'ok' && found.repo" class="line"><FolderGit2 class="ok" />Repository<template v-if="found.branch"> on <code class="mono">{{ found.branch }}</code></template></span>
     <span v-else-if="found?.state === 'ok'" class="line bad"><TriangleAlert />Not a git repository</span>
-    <span v-else-if="found?.state === 'bad'" class="line bad"><TriangleAlert />{{ found.reason }}</span>
+    <span v-else-if="found?.state === 'bad'" class="line bad">
+      <TriangleAlert /><span class="why">{{ found.reason }}</span>
+      <button class="retry" title="Try again" @click="check"><RotateCw />Try again</button>
+    </span>
   </div>
 
   <div class="pair">
@@ -163,7 +214,7 @@ onMounted(() => void nextTick(() => hostInput.value?.focus()))
     </div>
   </div>
 
-  <label class="live" title="Production: every command the agent runs there is shown to you first">
+  <label class="opt" title="Production: the agent asks before every command it runs there, whatever the mode">
     <input v-model="live" type="checkbox" />
     <span>Live</span>
   </label>
@@ -190,5 +241,33 @@ onMounted(() => void nextTick(() => hostInput.value?.focus()))
 .line code { color: var(--text); }
 .line.dim { color: var(--text-dim); }
 .line.bad { color: var(--danger); }
-.live { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text); cursor: pointer; align-self: flex-start; }
+.line .why { min-width: 0; }
+.retry { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex: none; font-size: var(--fs-xs); color: var(--text-muted); }
+.retry:hover { color: var(--text); }
+.install { display: flex; flex-direction: column; gap: 6px; }
+.cmd {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 6px 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+}
+.cmd code { flex: 1; min-width: 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text); word-break: break-all; user-select: all; }
+.cmd .icon-btn { flex: none; }
+.opt {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-soft);
+}
+.opt:hover { background: var(--hover); }
+.opt input { flex: none; }
 </style>

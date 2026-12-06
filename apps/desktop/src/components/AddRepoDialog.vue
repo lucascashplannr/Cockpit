@@ -371,7 +371,9 @@ const MODES: { kind: Mode; label: string; icon: typeof FolderPlus; tip: string }
 .grow { flex: 1; }
 
 .seg.wide { display: flex; }
-.seg.wide > button { flex: 1; justify-content: center; gap: 7px; height: 28px; font-size: var(--fs-sm); white-space: nowrap; min-width: 0; }
+/* Sized to their words, then sharing what is left: equal widths put "From this
+   machine" over its neighbours' halves once the dialog is narrow. */
+.seg.wide > button { flex: 1 1 auto; justify-content: center; gap: 7px; height: 28px; padding: 0 12px; font-size: var(--fs-sm); white-space: nowrap; }
 .seg.wide > button .lucide { width: 14px; height: 14px; }
 
 .pair { display: flex; gap: 12px; }

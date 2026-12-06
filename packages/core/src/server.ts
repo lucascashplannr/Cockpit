@@ -1276,6 +1276,7 @@ const handlers: Record<string, Handler> = {
 
   // Repositories on other machines (remote.ts). A pasted key is saved once,
   // as a file only ssh reads, and never sent back.
+  'remote.publicKey': async () => ({ key: await sshKeys.cockpitPublicKey() }),
   'remote.test': async (p: RemoteConn) => {
     const h = remoteHost(p)
     try {

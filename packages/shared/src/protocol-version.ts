@@ -174,8 +174,11 @@
  *
  * 2.52 — Feature switches per project and repository: `ProjectSettings.
  * features` / `repoFeatures`, `Workspace.off`. Set through `project.settings`.
+ *
+ * 2.53 — `remote.publicKey`: Cockpit's own SSH key, `keyId: 'cockpit'`. An
+ * older core answers `unknown_method` and the form offers the other two keys.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 52 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 53 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

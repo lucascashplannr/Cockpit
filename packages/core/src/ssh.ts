@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { newId } from '@cockpit/shared'
 import { COCKPIT_HOME } from './config.js'
@@ -56,8 +57,35 @@ export function saveKey(pem: string): string {
   return id
 }
 
+/**
+ * Cockpit's own key on the machine its service runs on: made the first time
+ * it is asked for, kept for every repository after. Its public half is what
+ * the person adds to the server, once; nothing on either machine's own ssh
+ * setup changes. A core on a server has its own, as it should.
+ */
+export const COCKPIT_KEY = 'cockpit'
+
+export async function cockpitPublicKey(): Promise<string> {
+  const keys = join(dir(), 'keys')
+  if (!existsSync(keys)) mkdirSync(keys, { recursive: true, mode: 0o700 })
+  const priv = keyPath(COCKPIT_KEY)
+  const pub = priv + '.pub'
+  if (!existsSync(priv)) {
+    const host = hostname().replace(/\.local$/, '').replace(/[^\w.-]/g, '') || 'cockpit'
+    const r = await run('ssh-keygen', ['-t', 'ed25519', '-N', '', '-q', '-C', 'cockpit@' + host, '-f', priv], { timeoutMs: 20_000 })
+    if (!r.ok || !existsSync(priv)) throw new Error('Could not make a key: ' + (r.stderr.trim() || 'ssh-keygen failed'))
+  }
+  if (!existsSync(pub)) {
+    const r = await run('ssh-keygen', ['-y', '-f', priv], { timeoutMs: 10_000 })
+    if (!r.ok) throw new Error('Could not read the key: ' + r.stderr.trim())
+    writeFileSync(pub, r.stdout.trim() + '\n', { mode: 0o644 })
+  }
+  return readFileSync(pub, 'utf8').trim()
+}
+
 export function removeKey(keyId: string | null): void {
-  if (!keyId || !/^[\w-]+$/.test(keyId)) return
+  // Cockpit's own key outlives every repository that used it.
+  if (!keyId || keyId === COCKPIT_KEY || !/^[\w-]+$/.test(keyId)) return
   rmSync(keyPath(keyId), { force: true })
 }
 

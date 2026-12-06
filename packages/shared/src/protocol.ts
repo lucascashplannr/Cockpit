@@ -1130,6 +1130,8 @@ export interface Rpc {
    * whether it answered, and what is there (a git repository, its branch).
    * `key` is a private key pasted to be saved with the repository.
    */
+  /** Cockpit's own key on the core's machine, made on first ask: the line to add on a server. */
+  'remote.publicKey': { params: Record<string, never>; result: { key: string } }
   'remote.test': {
     params: { target: string; port?: number | null; path: string; keyId?: string | null; key?: string | null }
     result: { ok: true; branch: string | null; repo: boolean; home: string } | { ok: false; reason: string }
