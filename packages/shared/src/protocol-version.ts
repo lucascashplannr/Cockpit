@@ -160,8 +160,12 @@
  *
  * 2.48 — `CoreStatus.previews`: the address a dev server on a remote core is
  * opened at. An older core leaves it out, and links stay at localhost.
+ *
+ * 2.49 — Accounts: `accounts.*`, `Conversation.account`, `agent.start
+ * {account}` and `agent.setAccount`. An older core answers `unknown_method`
+ * and runs every conversation as the machine's own login.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 48 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 49 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

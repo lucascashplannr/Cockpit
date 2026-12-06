@@ -1408,6 +1408,12 @@ export interface Conversation {
   engineSessionId: string | null
   /** Ended, but the engine can pick the conversation back up. */
   resumable: boolean
+  /**
+   * The account it runs as (`Account.id`), or null for the engine's own login
+   * on the machine the core runs on. Picked in the composer; between turns it
+   * can change, and the next turn resumes as the other account.
+   */
+  account: string | null
   /** The opening prompt, kept so a resumed session is recognisable in a list. */
   prompt: string
   /** §7 — what this session is for. Resolved to `paths` at launch. */
@@ -2062,4 +2068,70 @@ export interface ContextBreakdown {
   categories: { id: string; name: string; tokens: number; kind: string }[]
   /** The parts of a category, keyed by the category's `id`, largest first. */
   parts: Record<string, { name: string; tokens: number; detail?: string }[]>
+}
+
+/* ── Accounts ─────────────────────────────────────────────────────────── */
+
+/**
+ * The kinds of account Cockpit holds. Agents run conversations; code hosts
+ * answer pull requests; Jira answers tickets.
+ */
+export type AccountKind = 'claude' | 'codex' | 'github' | 'bitbucket' | 'jira'
+
+export const AGENT_KINDS: AccountKind[] = ['claude', 'codex']
+export const isAgentKind = (k: AccountKind): k is 'claude' | 'codex' => k === 'claude' || k === 'codex'
+
+/**
+ * One account, as the window sees it. Never carries a token: those stay with
+ * the core (the engine's own folder, the keychain, or a 0600 file).
+ */
+export interface Account {
+  id: string
+  kind: AccountKind
+  /** What the person calls it: "Personal", "Cashplannr". */
+  name: string
+  /** Who it is signed in as: an email, a username. Null while signed out. */
+  identity: string | null
+  /** The plan or organisation behind it, when the service says: "Max", "Team · Cashplannr". */
+  plan: string | null
+  /**
+   * Where it applies. A code host: `bitbucket.org/cashplannr` (one workspace)
+   * or `github.com` (every one). Jira: the site. Null for an agent.
+   */
+  host: string | null
+  signedIn: boolean
+  /** Why it is not usable, when it was checked and is not. */
+  problem: string | null
+  /**
+   * The engine's own login on the core's machine, which Cockpit did not make
+   * and does not remove. Every other agent account is a folder Cockpit keeps.
+   */
+  machine: boolean
+  /** Its engine is not installed where the core runs. */
+  missing?: boolean
+}
+
+/** Which agent account a project or topic starts its conversations with. */
+export interface AccountUses {
+  /** The account a conversation starts with when nothing narrower is set. */
+  default: string | null
+  projects: Record<string, string>
+  topics: Record<string, string>
+}
+
+export interface AccountsState {
+  accounts: Account[]
+  uses: AccountUses
+}
+
+/** A sign-in under way: the address to open, and whether it wants a code back. */
+export interface AccountSignIn {
+  id: string
+  accountId: string
+  /** Open this to sign in. Null until the engine has printed it. */
+  url: string | null
+  /** A code the person types on the page (device sign-in), when there is one. */
+  userCode: string | null
+  state: 'starting' | 'waiting' | 'done' | 'failed'
+  error: string | null
 }

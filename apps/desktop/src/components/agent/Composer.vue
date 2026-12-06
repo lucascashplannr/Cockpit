@@ -5,6 +5,7 @@ import {
   UnfoldVertical, X,
 } from '@lucide/vue'
 import {
+  accountFor, agentAccounts, chooseAccount, setConversationAccount,
   activeDraftKey, attachConversation, attachFiles, attachText, client, dataUrl, detachFile,
   draftKey, engineName, guard, isLive, isLongPaste, lastActivityAt, loadoutChoiceFor, modeFor, openDraftFiles, skillsKey,
   pickMode, placedHandles, projectOfConversation, saveComposer, state, switchMode,
@@ -148,6 +149,36 @@ const engineOptions = computed<Option[]>(() =>
       disabled: !e.available,
     })),
 )
+
+/**
+ * Who it runs as: an account is an engine and a sign-in together, so this is
+ * also how Codex is picked. A conversation under way offers its own engine's
+ * accounts only, and a change takes effect from the next turn. Hidden while
+ * there is only one account to be.
+ */
+const accountOptions = computed<Option[]>(() => {
+  const all = agentAccounts().filter((a) => !props.session || a.kind === props.session.engine)
+  const kinds = new Set(all.map((a) => a.kind))
+  return all.map((a) => ({
+    id: a.id,
+    label: a.name + (kinds.size > 1 && a.kind === 'codex' ? ' · Codex' : ''),
+    hint: a.signedIn ? (a.identity ?? a.plan ?? undefined) : 'signed out',
+    disabled: !a.signedIn,
+  }))
+})
+const accountValue = computed(() =>
+  props.session ? (props.session.account ?? props.session.engine) : (props.scope ? accountFor(props.scope)?.id : undefined),
+)
+function pickAccount(id: string): void {
+  if (props.session) {
+    void setConversationAccount(props.session, id)
+    return
+  }
+  if (!props.scope) return
+  chooseAccount(props.scope, id)
+  const kind = agentAccounts().find((a) => a.id === id)?.kind
+  if (kind) emit('update:engine', kind)
+}
 
 /* ── @ mentions ───────────────────────────────────────────────────────────
  *
@@ -1108,11 +1139,17 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
         @attach="pick"
       />
 
-      <!-- Engine first: it decides what every control after it means. With
-           one engine installed there is nothing to pick, so nothing is shown;
-           nor once the conversation is under way, which keeps its engine. -->
+      <!-- The account first: it decides the engine, and so what every control
+           after it means. With one account there is nothing to pick. An older
+           service has no accounts, and the engine picker stands in. -->
       <Picker
-        v-if="!session && engineOptions.length > 1"
+        v-if="accountOptions.length > 1"
+        :options="accountOptions"
+        :model-value="accountValue"
+        @update:model-value="pickAccount"
+      />
+      <Picker
+        v-else-if="!session && !accountOptions.length && engineOptions.length > 1"
         :options="engineOptions"
         :model-value="engine"
         @update:model-value="emit('update:engine', $event)"

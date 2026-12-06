@@ -3,10 +3,11 @@ import { computed, reactive, ref, watch } from 'vue'
 import { COMMIT_TYPES, CONTEXT_LIMITS, CONTEXT_LIMIT_DEFAULT, commitMax, normalizeCommitRules, normalizePortRange } from '@cockpit/shared'
 import type { CockpitSettings, CommitRules, EngineModel } from '@cockpit/shared'
 import {
-  Activity, Bell, BellOff, Bot, ChevronRight, FolderOpen, FolderTree, GitCommitHorizontal, Hand, MonitorCog, Moon, SlidersHorizontal, Sun,
+  Activity, Bell, BellOff, Bot, ChevronRight, FolderOpen, FolderTree, GitCommitHorizontal, Hand, KeyRound, MonitorCog, Moon, SlidersHorizontal, Sun,
 } from '@lucide/vue'
 import DialogShell from './DialogShell.vue'
 import ServicePanel from './ServicePanel.vue'
+import AccountsPanel from './AccountsPanel.vue'
 import { client, hostNotify, pickFolder, refreshStatus, saveSettings, serviceStale, setNotifyPref, setTheme, state } from '../core/store.js'
 
 /**
@@ -23,6 +24,7 @@ import { client, hostNotify, pickFolder, refreshStatus, saveSettings, serviceSta
 const SECTIONS = [
   { id: 'general', label: 'General', icon: SlidersHorizontal },
   { id: 'agents', label: 'Agents', icon: Bot },
+  { id: 'accounts', label: 'Accounts', icon: KeyRound },
   { id: 'projects', label: 'Projects', icon: FolderTree },
   { id: 'commits', label: 'Commits', icon: GitCommitHorizontal },
   { id: 'service', label: 'Service', icon: Activity },
@@ -431,6 +433,7 @@ function blurOnEnter(e: KeyboardEvent) {
     </template>
 
     <!-- Service: what the window is talking to, and the one fix. -->
+    <AccountsPanel v-else-if="section.id === 'accounts'" />
     <ServicePanel v-else-if="section.id === 'service'" />
 
     <!-- Commits: read by Draft only; a typed message is never checked. -->

@@ -1,5 +1,6 @@
 import { computed, nextTick, reactive, ref, shallowRef, toRaw, watch } from 'vue'
 import type {
+  Account, AccountsState,
   AddRepoSource, AgentAnswers, AgentLoadout, AgentScope, AgentScopePreview, AgentTurn, Attachment, AttachmentInput,
   BranchRef, Conversation, ConversationMarkKind, CockpitEvent, CockpitSettings,
   CommitPreview, ConflictProposal, CoreStatus, ReviewStatus, Declaration, Declarations, DeclaredCommand, DeclaredServer, EngineOptions, GuessedServer, PermissionMode,
@@ -328,6 +329,10 @@ export const state = reactive({
   memoryChoice: {} as Record<string, string>,
   /** §6 — instruction files, skills and docs for the next conversation, per scope. */
   loadoutChoice: {} as Record<string, Partial<LoadoutChoice>>,
+  /** Every account the service holds, and which one each project and topic uses. Null until asked. */
+  accounts: null as AccountsState | null,
+  /** The agent account picked for the next conversation on a scope, by scope key. */
+  accountChoice: {} as Record<string, string>,
   /** §6 — the skills on disk for a set of checkouts, keyed by their ids joined. */
   skillsOnDisk: {} as Record<string, SkillInfo[]>,
   /** §6 — what Claude would load in a set of checkouts, asked without a conversation. */
@@ -478,7 +483,7 @@ export const state = reactive({
   /** §15 — machine-local settings: the Dev folder, the editor, commit rules. */
   settingsOpen: false,
   /** The section the sheet shows; set before opening it to land somewhere. */
-  settingsSection: 'general' as 'general' | 'agents' | 'projects' | 'commits' | 'service',
+  settingsSection: 'general' as 'general' | 'agents' | 'accounts' | 'projects' | 'commits' | 'service',
   settings: null as CockpitSettings | null,
   /** Where projects already live, offered when no Dev folder is set. */
   suggestedDevRoot: null as string | null,
@@ -887,6 +892,9 @@ async function load(): Promise<void> {
     state.suggestedDevRoot = config.suggestedDevRoot
   }
   ensureSelection()
+  // Not awaited: the engines are asked who is signed in, which takes a moment
+  // the window should not wait for.
+  void loadAccounts()
 }
 
 function ensureSelection(): void {
@@ -1714,7 +1722,8 @@ export async function startAgentIn(
   if (stopAgentOnProtected(scopeCheckouts(scope), key)) return false
   const res = await guard(() =>
     client.call('agent.start', {
-      engine,
+      engine: accountFor(scope)?.kind ?? engine,
+      account: accountWire(accountFor(scope)),
       scope,
       prompt,
       options: engineOptions(key),
@@ -1729,6 +1738,7 @@ export async function startAgentIn(
   // scope starts from the default again, unless a `/next` says otherwise.
   delete state.memoryChoice[scopeKey(scope)]
   if (!('denied' in res)) delete state.loadoutChoice[scopeKey(scope)]
+  if (!('denied' in res)) delete state.accountChoice[scopeKey(scope)]
   if (!('denied' in res)) delete state.alongside[scopeKey(scope)]
   if ('denied' in res) {
     // §7 — a refusal explains itself; a silent no is worse than a blocked run.
@@ -8602,4 +8612,89 @@ export const busy = ref(false)
 export function openService(): void {
   state.settingsSection = 'service'
   state.settingsOpen = true
+}
+
+
+/* ── Accounts ─────────────────────────────────────────────────────────── */
+
+/** Asked of the service; `refresh` asks each engine again who is signed in. */
+export async function loadAccounts(refresh = false): Promise<AccountsState | null> {
+  try {
+    state.accounts = await client.call('accounts.list', { refresh })
+  } catch {
+    // An older service has no accounts: the composer then offers engines as before.
+    state.accounts = null
+  }
+  return state.accounts
+}
+
+/** The agent accounts a conversation can run as: installed, and signed in. */
+export function agentAccounts(): Account[] {
+  return (state.accounts?.accounts ?? []).filter((a) => (a.kind === 'claude' || a.kind === 'codex') && !a.missing)
+}
+
+export function accountById(id: string | null | undefined): Account | null {
+  return id ? (state.accounts?.accounts.find((a) => a.id === id) ?? null) : null
+}
+
+function topicOfScope(scope: AgentScope): string | null {
+  if (scope.kind === 'topic') return scope.topicId
+  if (scope.kind === 'workspace') return state.topics.find((t) => t.workspaceIds.includes(scope.workspaceId))?.id ?? null
+  return null
+}
+
+/**
+ * The account the next conversation on this scope runs as: the one picked in
+ * the composer, else the topic's, else the project's, else the default. Null
+ * when the service holds no accounts (an older one), and the engine picker
+ * decides as it used to.
+ */
+export function accountFor(scope: AgentScope | null): Account | null {
+  if (!state.accounts) return null
+  const uses = state.accounts.uses
+  const topic = scope ? topicOfScope(scope) : null
+  const project = scope ? projectOfScope(scope) : null
+  const chain = [
+    scope ? state.accountChoice[scopeKey(scope)] : undefined,
+    topic ? uses.topics[topic] : undefined,
+    project ? uses.projects[project] : undefined,
+    uses.default ?? undefined,
+  ]
+  for (const id of chain) {
+    const a = id ? accountById(id) : null
+    if (a && (a.kind === 'claude' || a.kind === 'codex') && !a.missing) return a
+  }
+  // Nothing chosen anywhere: the machine's login, unless it is signed out and
+  // another account is not.
+  const machine = accountById('claude')
+  return machine?.signedIn ? machine : (agentAccounts().find((a) => a.signedIn) ?? machine)
+}
+
+/** On the wire, the machine's own login is null. */
+export function accountWire(a: Account | null): string | null | undefined {
+  if (!a) return undefined
+  return a.machine ? null : a.id
+}
+
+/** The account a running conversation is on, as the list shows it. */
+export function accountOfConversation(c: Conversation): Account | null {
+  return accountById(c.account ?? c.engine)
+}
+
+export function chooseAccount(scope: AgentScope, id: string): void {
+  state.accountChoice[scopeKey(scope)] = id
+}
+
+/** From the next turn on; the service lets an idle process go to make it so. */
+export async function setConversationAccount(c: Conversation, id: string): Promise<void> {
+  const a = accountById(id)
+  if (!a) return
+  const r = await guard(() => client.call('agent.setAccount', { sessionId: c.id, accountId: accountWire(a) ?? null }))
+  if (r && !r.ok) toast('error', r.reason)
+}
+
+/** Which account the default, a project or a topic starts with. */
+export async function useAccount(scope: 'default' | 'project' | 'topic', id: string | undefined, accountId: string | null): Promise<void> {
+  const r = await guard(() => client.call('accounts.use', { scope, id, accountId }))
+  if (r) state.accounts = r
 }

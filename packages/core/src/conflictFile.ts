@@ -6,6 +6,7 @@ import { run, which } from './exec.js'
 import { read as readFile, write as writeFile } from './files.js'
 import { append } from './journal.js'
 import { requireWorkspace } from './registry.js'
+import { envFor } from './accounts.js'
 
 /**
  * §3.7 — a conflict, read as what it is to the person resolving it: two
@@ -231,7 +232,7 @@ export async function propose(workspaceId: string, path: string, signal?: AbortS
     '--strict-mcp-config',
     '--model', RESOLVE_MODEL,
     '--output-format', 'text',
-  ], { input: prompt, timeoutMs: 240_000, maxBuffer: 2 * 1024 * 1024, signal })
+  ], { input: prompt, timeoutMs: 240_000, maxBuffer: 2 * 1024 * 1024, signal, env: envFor('claude', undefined) })
 
   if (signal?.aborted) return { ok: false, detail: 'stopped', hunks: [] }
   if (!r.ok) return { ok: false, detail: (r.stderr || 'the model did not answer').trim().slice(-300), hunks: [] }

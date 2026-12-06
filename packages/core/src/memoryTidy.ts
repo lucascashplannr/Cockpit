@@ -9,6 +9,7 @@ import { append } from './journal.js'
 import * as memory from './memory.js'
 import { NOTE_MAX } from './memoryTools.js'
 import { allWorkspaces, getProject, getTopic, getWorkspace } from './registry.js'
+import { envFor } from './accounts.js'
 
 /**
  * §6 — the tidy: a memory made short again by a model reading it whole.
@@ -327,7 +328,7 @@ async function ask(
     '--strict-mcp-config',
     '--model', 'sonnet',
     '--output-format', 'text',
-  ], { input: prompt, timeoutMs: 240_000, maxBuffer: 512 * 1024 })
+  ], { input: prompt, timeoutMs: 240_000, maxBuffer: 512 * 1024, env: envFor('claude', undefined) })
   return r.ok ? r.stdout : ''
 }
 

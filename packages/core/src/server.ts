@@ -28,6 +28,7 @@ import * as memoryTidy from './memoryTidy.js'
 import * as docs from './docs.js'
 import * as docsSignals from './docsSignals.js'
 import * as leases from './leases.js'
+import * as accounts from './accounts.js'
 import * as agents from './agents.js'
 import * as attachments from './attachments.js'
 import * as summary from './summary.js'
@@ -1006,6 +1007,7 @@ const handlers: Record<string, Handler> = {
     memory?: string
     alongside?: boolean
     choice?: LoadoutChoice | null
+    account?: string | null
   }) => {
     // §7 — the scope says what this is for. A caller that only knows where it
     // is standing may still pass workspaces, and that reads as a workspace
@@ -1058,6 +1060,13 @@ const handlers: Record<string, Handler> = {
       alongside: !!p.alongside,
       // §6 — instruction files, skills and docs, as chosen in the composer.
       choice: p.choice ?? null,
+      // As picked in the composer, else the topic's, the project's, the default.
+      account: accounts.resolve({
+        engine: p.engine,
+        asked: p.account,
+        topicId: r.topicId,
+        projectId: r.workspaces[0]?.projectId,
+      }).account,
     })
     pushAgentActivity()
     return 'denied' in res ? res : { ...res, restorePoints }
@@ -1227,6 +1236,31 @@ const handlers: Record<string, Handler> = {
     append({ type: 'docs.flagged', projectId: p.projectId, payload: { flagId: p.flagId, dropped: true } })
     return { ok: true as const }
   },
+  'accounts.list': (p: { refresh?: boolean } | undefined) => accounts.state(!!p?.refresh),
+  'accounts.signIn': (p: { kind: 'claude' | 'codex'; name?: string; accountId?: string; openHere?: boolean }) => accounts.signIn(p),
+  'accounts.signInState': (p: { id: string }) => accounts.signInState(p.id),
+  'accounts.signInCode': (p: { id: string; code: string }) => accounts.signInCode(p.id, p.code),
+  'accounts.signInCancel': (p: { id: string }) => {
+    accounts.cancel(p.id)
+    return { ok: true as const }
+  },
+  'accounts.saveToken': async (p: Parameters<typeof accounts.saveToken>[0]) => {
+    const r = await accounts.saveToken(p)
+    return r.ok ? { ok: true as const, state: await accounts.state() } : r
+  },
+  'accounts.rename': async (p: { accountId: string; name: string }) => {
+    accounts.rename(p.accountId, p.name)
+    return accounts.state()
+  },
+  'accounts.remove': async (p: { accountId: string }) => {
+    const r = await accounts.remove(p.accountId)
+    return r.ok ? { ok: true as const, state: await accounts.state() } : r
+  },
+  'accounts.use': async (p: { scope: 'default' | 'project' | 'topic'; id?: string; accountId: string | null }) => {
+    accounts.use(p.scope, p.id, p.accountId)
+    return accounts.state()
+  },
+  'agent.setAccount': (p: { sessionId: string; accountId: string | null }) => agents.setAccount(p.sessionId, p.accountId),
   'tickets.status': (p: { projectId: string }) => tickets.status(p.projectId),
   'tickets.connect': (p: { projectId: string; email: string; token: string }) => tickets.connect(p.projectId, p.email, p.token),
   'tickets.disconnect': (p: { projectId: string }) => tickets.disconnect(p.projectId),

@@ -4,6 +4,7 @@ import { run } from './exec.js'
 import { append } from './journal.js'
 import { pushRefusal } from './protect.js'
 import { requireWorkspace } from './registry.js'
+import { codeHostCredential } from './accounts.js'
 
 /**
  * §5 — the `review` capability: pull requests, on the host `origin` lives on.
@@ -57,6 +58,10 @@ export async function onHost(cwd: string): Promise<boolean> {
  * configured helper and prompts nobody: no terminal, no GUI fallback.
  */
 async function credential(cwd: string, rem: Remote): Promise<Cred | null> {
+  // An account kept in Settings › Accounts answers first: one for this
+  // owner, then one for the whole host. git's own credential is the fallback.
+  const kept = await codeHostCredential(rem.host, rem.owner)
+  if (kept) return { user: kept.user, secret: kept.secret }
   const input = 'protocol=https\nhost=' + rem.domain + '\n' + (rem.user ? 'username=' + rem.user + '\n' : '') + '\n'
   const r = await run('git', ['-c', 'credential.interactive=never', 'credential', 'fill'], {
     cwd,
@@ -132,7 +137,7 @@ async function api(
     const why = data?.message ?? data?.error?.message ?? text.slice(0, 200)
     if (res.status === 401 || res.status === 403) {
       throw new HostError(
-        (rem.host === 'github' ? 'GitHub' : 'Bitbucket') + ' refused the credential git pushes with (' + res.status + '). ' +
+        (rem.host === 'github' ? 'GitHub' : 'Bitbucket') + ' refused the account\'s token (' + res.status + '). ' +
           (rem.host === 'bitbucket'
             ? /email/i.test(text) ? 'An Atlassian API token is answered only for your Atlassian email; set it as this repository\'s git user.email.' : 'An app password or API token needs the "Pull requests: read and write" scope.'
             : 'The token needs the "repo" scope, or "Pull requests: write" for a fine-grained one.'),
@@ -262,7 +267,7 @@ async function probe(workspaceId: string, force?: boolean): Promise<ReviewStatus
   if (!branch) return base
   const cred = await credential(ws.path, rem)
   if (!cred) {
-    return { ...base, error: 'git has no stored credential for ' + rem.domain + ' to read pull requests with. Push once over https so it keeps one.' }
+    return { ...base, error: 'No account for ' + rem.domain + '/' + rem.owner + '. Add one in Settings › Accounts.' }
   }
   try {
     await fetchRemote(ws.path, { force })
@@ -295,7 +300,7 @@ export async function open(
   const rem = await remoteOf(ws.path)
   if (!rem) return { ok: false, detail: ws.name + ': origin is not on GitHub or Bitbucket', status: null }
   const cred = await credential(ws.path, rem)
-  if (!cred) return { ok: false, detail: ws.name + ': git has no stored credential for ' + rem.domain, status: null }
+  if (!cred) return { ok: false, detail: ws.name + ': no account for ' + rem.domain + '/' + rem.owner + '. Add one in Settings › Accounts.', status: null }
 
   const refusal = await pushRefusal(ws, branch)
   if (refusal) return { ok: false, detail: refusal, status: null }
@@ -338,7 +343,7 @@ export async function merge(workspaceId: string): Promise<{ ok: boolean; detail:
   if (pr.conflicts) return { ok: false, detail: 'it conflicts with ' + pr.target + '. Resolve the conflicts first.', status: s }
   const rem = (await remoteOf(ws.path))!
   const cred = await credential(ws.path, rem)
-  if (!cred) return { ok: false, detail: 'git has no stored credential for ' + rem.domain, status: s }
+  if (!cred) return { ok: false, detail: 'No account for ' + rem.domain + '/' + rem.owner + '. Add one in Settings › Accounts.', status: s }
   try {
     if (rem.host === 'github') {
       await api(rem, cred, 'PUT', `/repos/${rem.owner}/${rem.repo}/pulls/${pr.number}/merge`, { merge_method: 'merge' })

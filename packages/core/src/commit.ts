@@ -10,6 +10,7 @@ import { append } from './journal.js'
 import * as plans from './plans.js'
 import { isProtected } from './protect.js'
 import * as registry from './registry.js'
+import { envFor } from './accounts.js'
 
 /**
  * §16 — "revue humaine du diff avant tout commit."
@@ -709,7 +710,7 @@ async function draftWith(input: DraftInput, signal: AbortSignal): Promise<DraftR
   // with, no lease, no checkpoint, nothing to resume. `--restricted` drops the
   // command-running tools and the project's own settings files, so a repo's
   // CLAUDE.md cannot dress this up into something other than one sentence.
-  const r = await run(bin, draftArgs(), { input: prompt, timeoutMs: 90_000, maxBuffer: 256 * 1024, signal })
+  const r = await run(bin, draftArgs(), { input: prompt, timeoutMs: 90_000, maxBuffer: 256 * 1024, signal, env: envFor('claude', undefined) })
 
   if (signal.aborted) return stopped(ctx.truncated)
   if (!r.ok) {
@@ -775,6 +776,7 @@ async function fitRules(
     timeoutMs: 60_000,
     maxBuffer: 64 * 1024,
     signal,
+    env: envFor('claude', undefined),
   })
   const again = r.ok ? cleanDraft(r.stdout, rules) : ''
   if (again) message = again

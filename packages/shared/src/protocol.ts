@@ -17,6 +17,7 @@ import type {
   ProjectSettings, SearchHit, SeedProposal, StashEntry,
   TicketDetail, TicketEvent, TicketMove, TicketRef, TicketSummary, TicketsStatus,
   Workspace,
+  AccountSignIn, AccountsState,
 } from './model.js'
 
 /**
@@ -997,6 +998,8 @@ export interface Rpc {
       alongside?: boolean
       /** §6 — instruction files and skills left out, and the docs it reads. */
       choice?: LoadoutChoice | null
+      /** The agent account to run as; absent, the topic's, the project's, then the default. */
+      account?: string | null
     }
     result: AgentStartResult
   }
@@ -1088,6 +1091,54 @@ export interface Rpc {
     params: { projectId: string; key: string; topicId?: string }
     result: { ticket: TicketDetail | null; error: string | null }
   }
+  /** Every account Cockpit holds, checked now, and which one each project and topic uses. */
+  'accounts.list': { params: { refresh?: boolean } | void; result: AccountsState }
+  /**
+   * A new agent account (a folder of its own), or an existing one signed in
+   * again. Answers at once with the sign-in; `accounts.signInState` follows it.
+   * `openHere`: the core shares the window's machine, so the engine may open
+   * the browser itself and catch the answer without a pasted code.
+   */
+  'accounts.signIn': {
+    params: { kind: 'claude' | 'codex'; name?: string; accountId?: string; openHere?: boolean }
+    result: { ok: true; signIn: AccountSignIn } | { ok: false; reason: string }
+  }
+  'accounts.signInState': { params: { id: string }; result: AccountSignIn | null }
+  /** The code the sign-in page showed, pasted back. */
+  'accounts.signInCode': { params: { id: string; code: string }; result: { ok: true } | { ok: false; reason: string } }
+  'accounts.signInCancel': { params: { id: string }; result: { ok: true } }
+  /**
+   * A code host or Jira account, checked against the service before it is
+   * kept. The token goes to the keychain (or a 0600 file), never to config.
+   * With `accountId`, that account is changed; an empty token keeps its own.
+   */
+  'accounts.saveToken': {
+    params: {
+      kind: 'github' | 'bitbucket' | 'jira'
+      accountId?: string
+      name?: string
+      /** github.com, bitbucket.org/<workspace>, or a Jira site. */
+      host: string
+      /** Bitbucket and Jira: the Atlassian email. GitHub: not needed. */
+      user?: string
+      token: string
+    }
+    result: { ok: true; state: AccountsState } | { ok: false; reason: string }
+  }
+  'accounts.rename': { params: { accountId: string; name: string }; result: AccountsState }
+  /** Signs out and forgets it. The machine's own login is only signed out of Cockpit's list, never removed. */
+  'accounts.remove': { params: { accountId: string }; result: { ok: true; state: AccountsState } | { ok: false; reason: string } }
+  /** Which agent account the default, a project or a topic uses; null clears it. */
+  'accounts.use': {
+    params: { scope: 'default' | 'project' | 'topic'; id?: string; accountId: string | null }
+    result: AccountsState
+  }
+  /**
+   * The account a conversation runs as from its next turn. Refused while a
+   * turn is in flight; an idle process is let go so the next turn resumes as
+   * the new account.
+   */
+  'agent.setAccount': { params: { sessionId: string; accountId: string | null }; result: { ok: true } | { ok: false; reason: string } }
   /** §9 — draft documentation proposals in this conversation. Answers once sent. */
   'docs.document': { params: { sessionId: string }; result: { ok: true; setId: string } | { ok: false; reason: string } }
   'docs.info': { params: { projectId: string }; result: DocsInfo | null }

@@ -9,6 +9,7 @@ import type {
   AgentAnswers, AgentLoadout, EngineModel, AgentScope, Attachment, ContextBreakdown, AttachmentInput, CockpitEvent, Conversation, ConversationMark, ConversationMarkKind, AgentTurn, LoadoutChoice, MemorySource, PeerMessage, PermissionMode,
   PermissionRequest, QueuedAsk, TurnUsage, BackgroundTask,
 } from '@cockpit/shared'
+import * as accounts from './accounts.js'
 import { getDb } from './db.js'
 import { cleanMark, readMark } from './mark.js'
 import { append, forSession, recordTouch, touchedBy } from './journal.js'
@@ -653,8 +654,10 @@ const INHERITED_SESSION_VARS = [
   'CLAUDE_CODE_EXECPATH',
 ]
 
-function engineEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env }
+function engineEnv(engine = 'claude', account?: string | null): NodeJS.ProcessEnv {
+  // The account's folder, or the default account's when none is named
+  // (accounts.ts). Set before the scrub, which never touches these.
+  const env = { ...process.env, ...accounts.envFor(engine, account) }
   for (const key of INHERITED_SESSION_VARS) delete env[key]
   env.CLAUDE_CODE_PROMPT_CACHE_TTL ??= '1h'
   // §6 — one memory, Cockpit's. `claude` keeps an "auto memory" of its own in
@@ -1492,13 +1495,13 @@ agentBus.setMaxListeners(50)
 function persist(s: Conversation): void {
   getDb()
     .prepare(
-      `INSERT INTO agent_sessions (id, engine, paths, workspace_ids, status, started_at, ended_at, turns, lease_id, last_message, topic_id, engine_session_id, prompt, scope_kind, scope_id, scope_subpath, title, denials, memory, alongside, choice)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO agent_sessions (id, engine, paths, workspace_ids, status, started_at, ended_at, turns, lease_id, last_message, topic_id, engine_session_id, prompt, scope_kind, scope_id, scope_subpath, title, denials, memory, alongside, choice, account)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(id) DO UPDATE SET status=excluded.status, ended_at=excluded.ended_at,
          turns=excluded.turns, last_message=excluded.last_message,
          lease_id=excluded.lease_id, engine_session_id=excluded.engine_session_id,
          prompt=excluded.prompt, denials=excluded.denials, memory=excluded.memory,
-         alongside=excluded.alongside, choice=excluded.choice`,
+         alongside=excluded.alongside, choice=excluded.choice, account=excluded.account`,
     )
     .run(
       s.id,
@@ -1523,6 +1526,7 @@ function persist(s: Conversation): void {
       s.memory,
       s.alongside ? 1 : 0,
       s.choice ? JSON.stringify(s.choice) : null,
+      s.account,
     )
 }
 
@@ -1885,6 +1889,7 @@ function hydrate(r: Record<string, unknown>): Conversation {
     hiddenAt: r.hidden_at == null ? null : Number(r.hidden_at),
     alongside: !!r.alongside,
     choice: readChoice(r.choice),
+    account: r.account == null ? null : String(r.account),
     mark: readMark(r.mark),
     inbox: inboxOf(String(r.id)),
     loadout: loadouts.get(String(r.id)) ?? null,
@@ -2115,6 +2120,8 @@ export interface StartAgentInput {
    * than be refused by its lock. Chosen by the person, never by default.
    */
   alongside?: boolean
+  /** The account it runs as (accounts.ts); null is the engine's own login here. */
+  account?: string | null
 }
 
 export type StartAgentResult = { sessionId: string } | { denied: true; reason: string }
@@ -2172,6 +2179,7 @@ export async function startAgent(input: StartAgentInput): Promise<StartAgentResu
     hiddenAt: null,
     alongside: !!input.alongside,
     choice: cleanChoice(input.choice),
+    account: input.account ?? null,
   }
 
   // Marked before the row exists, so the window never gets a frame of the
@@ -2241,7 +2249,7 @@ async function nameConversation(bin: string, sessionId: string, typed: string, p
     '--strict-mcp-config',
     '--model', 'haiku',
     '--output-format', 'text',
-  ], { input: ask, timeoutMs: 60_000, maxBuffer: 64 * 1024 })
+  ], { input: ask, timeoutMs: 60_000, maxBuffer: 64 * 1024, env: namingEnv(sessionId) })
   if (!r.ok) return
 
   const name = cleanName(r.stdout)
@@ -2675,7 +2683,7 @@ async function launch(
     : spec.buildArgs(withFiles, ctx)
   const child = spawn(spec.bin, args, {
     cwd,
-    env: engineEnv(),
+    env: engineEnv(spec.id, session.account),
     stdio: ['pipe', 'pipe', 'pipe'],
   })
 
@@ -3814,6 +3822,40 @@ export function stop(sessionId: string): void {
   // Not live: still release the lease so a crashed core does not wedge a path.
   const s = list().find((x) => x.id === sessionId)
   if (s?.leaseId) leases.release(s.leaseId)
+}
+
+/** The name is written as the conversation's own Claude account, or the default one. */
+function namingEnv(sessionId: string): Record<string, string> {
+  const s = get(sessionId)
+  return accounts.envFor('claude', s?.engine === 'claude' ? s.account : undefined)
+}
+
+/**
+ * The account a conversation runs as from its next turn. The engine reads its
+ * sign-in once, at launch, so an idle process is let go and the next turn
+ * resumes as the other account: the transcript is shared between accounts
+ * (accounts.ts), and `--resume` finds it. Refused mid-turn, when letting go
+ * would cut the answer off.
+ */
+export async function setAccount(sessionId: string, accountId: string | null): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const s = get(sessionId)
+  if (!s) return { ok: false, reason: 'unknown session: ' + sessionId }
+  const next = accounts.validAgentAccount(s.engine, accountId)
+  if (next === false) return { ok: false, reason: 'That account does not run ' + s.engine + '.' }
+  if (next === s.account) return { ok: true }
+  const l = live.get(sessionId)
+  if (l && (l.busy || l.queue.length || l.tasks.size || l.session.status === 'starting')) {
+    return { ok: false, reason: 'It is still working. Change the account once it is done.' }
+  }
+  if (l) {
+    l.session.account = next
+    persist(l.session)
+    await release(l)
+  } else {
+    getDb().prepare('UPDATE agent_sessions SET account = ? WHERE id = ?').run(next, sessionId)
+  }
+  agentBus.emit('changed')
+  return { ok: true }
 }
 
 /**

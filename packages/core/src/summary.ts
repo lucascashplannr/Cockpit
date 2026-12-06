@@ -2,6 +2,7 @@ import type { AgentTurn, CockpitEvent, ConversationSummary } from '@cockpit/shar
 import { readPrompt } from '@cockpit/shared'
 import * as agents from './agents.js'
 import { run, which } from './exec.js'
+import { envFor } from './accounts.js'
 
 /**
  * Another conversation, as something this one can be told about.
@@ -181,7 +182,7 @@ async function draft(title: string, text: string): Promise<string | null> {
     '--strict-mcp-config',
     '--model', 'haiku',
     '--output-format', 'text',
-  ], { input: ask, timeoutMs: 90_000, maxBuffer: 256 * 1024 })
+  ], { input: ask, timeoutMs: 90_000, maxBuffer: 256 * 1024, env: envFor('claude', undefined) })
   const out = r.ok ? r.stdout.trim() : ''
   return out || null
 }

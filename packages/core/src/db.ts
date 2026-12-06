@@ -290,6 +290,9 @@ function migrate(d: Db): void {
   // §6 — instruction files, skills and docs as chosen in the composer, as
   // JSON. Nullable, so an older core reads nothing and launches as it did.
   addColumn(d, 'agent_sessions', 'choice', 'TEXT')
+  // The account a conversation runs as (accounts.ts). Null is the engine's
+  // own login on this machine, which is what every older row meant.
+  addColumn(d, 'agent_sessions', 'account', 'TEXT')
   addColumn(d, 'leases', 'shared', 'INTEGER NOT NULL DEFAULT 0')
 
   // §7 — a message one conversation left for another. Undelivered until the
