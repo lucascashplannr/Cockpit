@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, sym
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isAgentKind, newId } from '@cockpit/shared'
-import type { Account, AccountKind, AccountSignIn, AccountsState, AccountUses } from '@cockpit/shared'
+import type { Account, AccountKind, AccountSignIn, AccountsState, AccountUses, HostedRepo } from '@cockpit/shared'
 import { COCKPIT_HOME, loadConfig } from './config.js'
 import { run, which } from './exec.js'
 import { allProjects, getProject } from './registry.js'
@@ -365,6 +365,7 @@ export async function remove(id: string): Promise<{ ok: true } | { ok: false; re
     }
   }
   checked.delete(id)
+  reposCache = null
   update((f) => {
     f.accounts = f.accounts.filter((x) => x.id !== id)
     delete f.names[id]
@@ -435,6 +436,7 @@ export async function saveToken(p: {
   }
   const id = prev?.id ?? newId('acc_')
   await secrets.write(tokenKey(id), token)
+  reposCache = null
   update((f) => {
     const name = p.name?.trim() || prev?.name || (p.kind === 'github' ? 'GitHub' : 'Bitbucket')
     const row: Stored = { id, kind: p.kind, name, host, ...(user ? { user } : {}), identity, createdAt: prev?.createdAt ?? Date.now() }
@@ -501,6 +503,114 @@ export async function codeHostCredential(
     if (secret) return { user: a.user ?? a.identity ?? '', secret }
   }
   return null
+}
+
+/* ── code hosts: what there is to clone ─────────────────────────────── */
+
+let reposCache: { at: number; value: { repos: HostedRepo[]; errors: string[] } } | null = null
+
+/**
+ * Every repository the code-host accounts can see, most recently pushed
+ * first, for the clone field to offer. An account for one owner or workspace
+ * lists only that one. Kept two minutes: the list is asked for on every
+ * keystroke's worth of opening the dialog, and it changes far more slowly.
+ */
+export async function repos(refresh = false): Promise<{ repos: HostedRepo[]; errors: string[] }> {
+  if (!refresh && reposCache && Date.now() - reposCache.at < 2 * 60_000) return reposCache.value
+  const all = load().accounts.filter((a) => a.kind === 'github' || a.kind === 'bitbucket')
+  const errors: string[] = []
+  const lists = await Promise.all(
+    all.map(async (a) => {
+      const secret = await secrets.read(tokenKey(a.id))
+      if (!secret) {
+        errors.push(a.name + ': its token is gone from the keychain.')
+        return []
+      }
+      try {
+        return a.kind === 'github' ? await githubRepos(a, secret) : await bitbucketRepos(a, secret)
+      } catch (e) {
+        errors.push(a.name + ': ' + (e as Error).message)
+        return []
+      }
+    }),
+  )
+  const seen = new Set<string>()
+  const out: HostedRepo[] = []
+  for (const r of lists.flat().sort((x, y) => y.updatedAt - x.updatedAt)) {
+    const key = r.host + ':' + r.fullName.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(r)
+  }
+  const value = { repos: out, errors }
+  reposCache = { at: Date.now(), value }
+  return value
+}
+
+const ownerOf = (a: Stored) => a.host?.split('/')[1] ?? null
+
+async function hostGet(url: string, auth: string): Promise<any> {
+  const res = await fetch(url, {
+    headers: { Authorization: auth, Accept: 'application/json', 'User-Agent': 'cockpit' },
+    signal: AbortSignal.timeout(20_000),
+  })
+  if (!res.ok) throw new Error('answered ' + res.status + (res.status === 401 || res.status === 403 ? ', the token may lack read access to repositories.' : '.'))
+  return res.json()
+}
+
+async function githubRepos(a: Stored, token: string): Promise<HostedRepo[]> {
+  const owner = ownerOf(a)
+  const out: HostedRepo[] = []
+  for (let page = 1; page <= 5; page++) {
+    const list = (await hostGet(
+      'https://api.github.com/user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member&page=' + page,
+      'Bearer ' + token,
+    )) as any[]
+    for (const r of list) {
+      if (owner && String(r.owner?.login ?? '').toLowerCase() !== owner) continue
+      out.push({
+        accountId: a.id,
+        host: 'github',
+        fullName: String(r.full_name),
+        https: String(r.clone_url),
+        ssh: String(r.ssh_url),
+        private: !!r.private,
+        updatedAt: Date.parse(r.pushed_at ?? r.updated_at ?? '') || 0,
+        description: r.description ? String(r.description) : null,
+      })
+    }
+    if (list.length < 100) break
+  }
+  return out
+}
+
+async function bitbucketRepos(a: Stored, token: string): Promise<HostedRepo[]> {
+  const ws = ownerOf(a)
+  const auth = 'Basic ' + Buffer.from((a.user ?? '') + ':' + token).toString('base64')
+  let url: string | null = ws
+    ? 'https://api.bitbucket.org/2.0/repositories/' + encodeURIComponent(ws) + '?pagelen=100&sort=-updated_on'
+    : 'https://api.bitbucket.org/2.0/repositories?role=member&pagelen=100&sort=-updated_on'
+  const out: HostedRepo[] = []
+  for (let page = 0; url && page < 5; page++) {
+    const body = (await hostGet(url, auth)) as { values?: any[]; next?: string }
+    for (const r of body.values ?? []) {
+      const links = (r.links?.clone ?? []) as { name: string; href: string }[]
+      const https = links.find((l) => l.name === 'https')?.href ?? ''
+      out.push({
+        accountId: a.id,
+        host: 'bitbucket',
+        fullName: String(r.full_name),
+        // Bitbucket puts the account's name in the address; git asks its own helper instead.
+        https: https.replace(/^https:\/\/[^@/]+@/, 'https://'),
+        ssh: links.find((l) => l.name === 'ssh')?.href ?? '',
+        private: !!r.is_private,
+        updatedAt: Date.parse(r.updated_on ?? '') || 0,
+        description: r.description ? String(r.description) : null,
+      })
+    }
+    url = body.next ?? null
+  }
+  return out
 }
 
 /* ── agents: signing in ──────────────────────────────────────────────── */

@@ -1237,6 +1237,7 @@ const handlers: Record<string, Handler> = {
     return { ok: true as const }
   },
   'accounts.list': (p: { refresh?: boolean } | undefined) => accounts.state(!!p?.refresh),
+  'accounts.repos': (p: { refresh?: boolean } | undefined) => accounts.repos(!!p?.refresh),
   'accounts.signIn': (p: { kind: 'claude' | 'codex'; name?: string; accountId?: string; openHere?: boolean }) => accounts.signIn(p),
   'accounts.signInState': (p: { id: string }) => accounts.signInState(p.id),
   'accounts.signInCode': (p: { id: string; code: string }) => accounts.signInCode(p.id, p.code),

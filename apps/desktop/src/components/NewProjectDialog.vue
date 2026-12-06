@@ -4,6 +4,7 @@ import { FolderGit2, FolderOpen, FolderPlus, TriangleAlert, X } from '@lucide/vu
 import type { FolderInfo, NewProjectSource } from '@cockpit/shared'
 import { folderSafe, parseRemote } from '@cockpit/shared'
 import NewProjectSources from './NewProjectSources.vue'
+import RepoPicker from './RepoPicker.vue'
 import { client, createProject, devRoot, pickFolder, remoteCore, state } from '../core/store.js'
 
 /**
@@ -308,6 +309,7 @@ function onKey(e: KeyboardEvent) {
             credentials this machine already has.
           </span>
         </label>
+        <RepoPicker v-if="mode === 'clone'" v-model="url" />
 
         <div v-else-if="mode === 'folder'" class="field">
           <span class="lbl">Folder</span>

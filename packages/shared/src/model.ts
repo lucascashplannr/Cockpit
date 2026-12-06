@@ -2135,3 +2135,17 @@ export interface AccountSignIn {
   state: 'starting' | 'waiting' | 'done' | 'failed'
   error: string | null
 }
+
+/** A repository a code-host account can see, offered when cloning. */
+export interface HostedRepo {
+  accountId: string
+  host: 'github' | 'bitbucket'
+  /** `owner/name`. */
+  fullName: string
+  https: string
+  ssh: string
+  private: boolean
+  /** Last push or update, ms. */
+  updatedAt: number
+  description: string | null
+}

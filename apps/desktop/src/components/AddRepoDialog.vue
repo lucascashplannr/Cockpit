@@ -4,6 +4,7 @@ import { CloudDownload, FolderGit2, FolderOpen, FolderPlus, TriangleAlert } from
 import type { AddRepoSource, FolderInfo, NewProjectSource } from '@cockpit/shared'
 import { folderSafe, parseRemote } from '@cockpit/shared'
 import DialogShell from './DialogShell.vue'
+import RepoPicker from './RepoPicker.vue'
 import { addRepo, addingRepoTo, client, pickFolder, remoteCore, state } from '../core/store.js'
 
 /**
@@ -268,6 +269,7 @@ const MODES: { kind: Mode; label: string; icon: typeof FolderPlus; tip: string }
           <code class="mono">{{ remote.owner ? remote.owner + '/' : '' }}{{ remote.repo }}</code>
           <span>on {{ remote.host }}</span>
         </span>
+        <RepoPicker v-model="url" />
       </div>
 
       <div v-else-if="mode === 'folder'" class="field">

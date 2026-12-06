@@ -17,7 +17,7 @@ import type {
   ProjectSettings, SearchHit, SeedProposal, StashEntry,
   TicketDetail, TicketEvent, TicketMove, TicketRef, TicketSummary, TicketsStatus,
   Workspace,
-  AccountSignIn, AccountsState,
+  AccountSignIn, AccountsState, HostedRepo,
 } from './model.js'
 
 /**
@@ -1125,6 +1125,8 @@ export interface Rpc {
     }
     result: { ok: true; state: AccountsState } | { ok: false; reason: string }
   }
+  /** Every repository the GitHub and Bitbucket accounts can see, most recently pushed first. */
+  'accounts.repos': { params: { refresh?: boolean } | void; result: { repos: HostedRepo[]; errors: string[] } }
   'accounts.rename': { params: { accountId: string; name: string }; result: AccountsState }
   /** Signs out and forgets it. The machine's own login is only signed out of Cockpit's list, never removed. */
   'accounts.remove': { params: { accountId: string }; result: { ok: true; state: AccountsState } | { ok: false; reason: string } }
