@@ -1319,7 +1319,11 @@ const handlers: Record<string, Handler> = {
   },
   'remote.remove': async (p: { projectId: string; id: string }) => {
     const before = registry.getProject(p.projectId)?.settings.remoteRepos.find((x) => x.id === p.id)
+    const wsId = registry.allWorkspaces().find((w) => w.remote?.id === p.id)?.id
     const project = registry.removeRemote(p.projectId, p.id)
+    // Its Undo snapshots on that machine go with it (a copy of the whole
+    // tree), before the key that reaches them does. Unreachable: left there.
+    if (before && wsId) await remote.forgetStore(before, wsId)
     // A key saved for it alone goes with it.
     const stillUsed = registry.allProjects().some((x) => x.settings.remoteRepos.some((r) => r.keyId && r.keyId === before?.keyId))
     if (before?.keyId && !stillUsed) sshKeys.removeKey(before.keyId)

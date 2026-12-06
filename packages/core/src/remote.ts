@@ -85,12 +85,18 @@ function translate(v: string, here: Mount): string | false {
   return false
 }
 
+/** Removes a repository's Undo store from its machine, once it is no longer one of ours. */
+export async function forgetStore(repo: RemoteRepo, workspaceId: string): Promise<void> {
+  if (!/^ws_[\w-]+$/.test(workspaceId)) return
+  await ssh.exec(hostOf(repo), 'rm -rf ' + farQuote(remoteJoin(FAR_CHECKPOINTS, workspaceId + '.git')), { timeoutMs: 10_000 })
+}
+
 /** `~/…` is left for that machine's shell to expand; the rest is quoted. */
 function farQuote(s: string): string {
   return s.startsWith('~/') ? '~/' + ssh.q(s.slice(2)) : ssh.q(s)
 }
 
-setRemoteRoute((cmd, args, cwd, env) => {
+setRemoteRoute((cmd, args, cwd, env, timeoutMs) => {
   const at = remoteAt(cwd)
   if (!at) return null
   const refuse = (why: string) => ({ refused: why })
@@ -101,17 +107,16 @@ setRemoteRoute((cmd, args, cwd, env) => {
     if (t === false) return refuse('a path of this machine')
     farArgs.push(t)
   }
-  const farEnv: string[] = []
+  // Never a question nobody can answer, there as here (exec.ts sets it locally).
+  const farEnv: string[] = ['GIT_TERMINAL_PROMPT=0']
   for (const [k, v] of Object.entries(env ?? {})) {
     if (!k.startsWith('GIT_')) continue
     const t = translate(v, at.mount)
     if (t === false) return refuse('a path of this machine')
     farEnv.push(k + '=' + farQuote(t))
   }
-  const script =
-    'cd ' + ssh.q(at.remotePath) + ' && exec ' + (farEnv.length ? 'env ' + farEnv.join(' ') + ' ' : '') +
-    'git ' + farArgs.map(farQuote).join(' ')
-  return { command: 'ssh', args: [...ssh.sshArgs(hostOf(at.mount.repo)), ssh.posix(script)] }
+  const script = 'cd ' + ssh.q(at.remotePath) + ' && exec env ' + farEnv.join(' ') + ' git ' + farArgs.map(farQuote).join(' ')
+  return { command: 'ssh', args: [...ssh.sshArgs(hostOf(at.mount.repo)), ssh.bounded(script, timeoutMs)] }
 })
 
 /* ── reaching it ──────────────────────────────────────────────────────── */
@@ -185,7 +190,11 @@ function fail(r: RunResult): never {
   throw new Error(ssh.reason(r))
 }
 
-export async function list(standIn: string, rel: string, status: Map<string, string>): Promise<FileEntry[]> {
+export async function list(
+  standIn: string,
+  rel: string,
+  marks: Map<string, string> | Promise<Map<string, string>>,
+): Promise<FileEntry[]> {
   const m = need(standIn)
   const dir = inside(m, rel)
   // GNU find says it all in one go; anything else gets a portable loop.
@@ -194,7 +203,8 @@ export async function list(standIn: string, rel: string, status: Map<string, str
     "find . -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%f\\n' 2>/dev/null || " +
     'for f in * .[!.]* ..?*; do [ -e "$f" ] || [ -L "$f" ] || continue; ' +
     'if [ -L "$f" ]; then t=l; elif [ -d "$f" ]; then t=d; else t=f; fi; printf "%s\\t0\\t0\\t%s\\n" "$t" "$f"; done'
-  const r = await ssh.exec(hostOf(m.repo), script, { timeoutMs: 20_000 })
+  // The listing and the marks side by side: two round trips cost one.
+  const [r, status] = await Promise.all([ssh.exec(hostOf(m.repo), script, { timeoutMs: 20_000 }), marks])
   if (r.code === 3) throw new Error('There is no folder ' + (rel || '.') + ' there.')
   if (!r.ok) fail(r)
   const out: FileEntry[] = []
@@ -324,7 +334,10 @@ export async function instructions(standIn: string): Promise<string> {
  * The watcher's half for these repositories: nothing on this disk changes
  * when someone edits a file there, so each one is asked every few seconds
  * what `git status` says, and a refresh is raised when the answer moved.
- * One cheap command over the open connection; slower while unreachable.
+ * Only a checksum of the answer crosses: on a large repository the answer
+ * itself is megabytes. Never a write there (GIT_OPTIONAL_LOCKS=0: `status`
+ * leaves the index alone). Spaced to the repository: ten times what one look
+ * costs, never under 4 seconds; 30 while unreachable.
  */
 const seen = new Map<string, string>()
 let timer: NodeJS.Timeout | null = null
@@ -345,13 +358,17 @@ export function poll(onChange: (standIns: string[]) => void): void {
     ticking = true
     const changed: string[] = []
     let down = false
+    let slowest = 0
     await Promise.all(
       allMounts().map(async (m) => {
+        const t0 = Date.now()
         const r = await ssh.exec(
           hostOf(m.repo),
-          'cd ' + ssh.q(m.repo.path) + ' && git status --porcelain=v2 --branch --untracked-files=all 2>&1; git log -1 --format=%H 2>/dev/null',
+          'cd ' + ssh.q(m.repo.path) +
+            ' && { GIT_OPTIONAL_LOCKS=0 git status --porcelain=v2 --branch --untracked-files=all; git log -1 --format=%H; } 2>&1 | cksum',
           { timeoutMs: 20_000 },
         )
+        slowest = Math.max(slowest, Date.now() - t0)
         const now = r.ok ? r.stdout : '\0' + ssh.reason(r)
         if (!r.ok) down = true
         if (seen.get(m.standIn) !== now) {
@@ -362,7 +379,7 @@ export function poll(onChange: (standIns: string[]) => void): void {
     )
     ticking = false
     if (changed.length) onChange(changed)
-    timer = setTimeout(() => void tick?.(), down ? 30_000 : 4_000)
+    timer = setTimeout(() => void tick?.(), down ? 30_000 : Math.min(60_000, Math.max(4_000, slowest * 10)))
     timer.unref?.()
   }
   timer = setTimeout(() => void tick?.(), 4_000)

@@ -98,6 +98,7 @@ export type RemoteRoute = (
   args: string[],
   cwd: string,
   env: Record<string, string> | undefined,
+  timeoutMs: number,
 ) => { command: string; args: string[] } | { refused: string } | null
 
 let remoteRoute: RemoteRoute | null = null
@@ -113,7 +114,7 @@ export function setRemoteRoute(fn: RemoteRoute): void {
  */
 export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolveRun) => {
-    const routed = remoteRoute && opts.cwd ? remoteRoute(cmd, args, opts.cwd, opts.env) : null
+    const routed = remoteRoute && opts.cwd ? remoteRoute(cmd, args, opts.cwd, opts.env, opts.timeoutMs ?? 60_000) : null
     if (routed && 'refused' in routed) {
       resolveRun({ code: 1, stdout: '', stderr: '[cockpit] refused: ' + routed.refused, ok: false })
       return

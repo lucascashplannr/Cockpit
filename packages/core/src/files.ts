@@ -58,7 +58,8 @@ export async function list(workspaceId: string, rel: string): Promise<FileEntry[
   const ws = requireWorkspace(workspaceId)
   if (ws.remote) {
     // Marks keyed by path in the repository, which is what a listing there names.
-    return remote.list(ws.path, rel, await statusMap(ws.path))
+    const under = rel.split(/[\\/]+/).filter((p) => p && p !== '.').join('/')
+    return remote.list(ws.path, rel, statusMap(ws.path, under))
   }
   const dir = safeResolve(ws.path, rel || '.')
   // From a folder, the marks of whichever repository this directory is in.

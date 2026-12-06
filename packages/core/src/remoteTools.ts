@@ -146,13 +146,28 @@ function pick(c: Conversation, name: unknown): Workspace | string {
 }
 
 /**
- * Whether a command needs the person. Only on a Live repository: elsewhere a
- * command there is no different from Bash here, which the mode decides.
+ * Whether a command there may run without the person. As Bash here would in
+ * the same mode: only when they chose not to be asked (bypassPermissions).
+ * Every other mode asks, as Bash does for anything but a plain read, and the
+ * reads have tools of their own that never ask. A Live repository asks in
+ * every mode, that one included.
  */
-export function autoAllow(c: Conversation, tool: string, input: Record<string, unknown>): boolean {
-  if (tool !== RUN_TOOL) return false
+export function autoAllow(c: Conversation, tool: string, input: Record<string, unknown>, mode: string | undefined): boolean {
+  if (tool !== RUN_TOOL || mode !== 'bypassPermissions') return false
   const w = pick(c, input.repo)
   return typeof w !== 'string' && !w.remote!.live
+}
+
+/**
+ * The person's git steps, wherever they sit in a command line: after `;`,
+ * `&&`, `|` or a new line, behind options (`git -C x commit`) or inside a
+ * `sh -c '…'`. Loose on purpose (`git log --grep push` is caught too): a
+ * guard so the agent is told no, not the boundary. The approval is that.
+ */
+const PERSON_GIT = /\bgit\b[^;&|\n]*?\s(add|commit|push)(?=$|[\s;&|'")])/m
+
+export function personGit(command: string): boolean {
+  return PERSON_GIT.test(command)
 }
 
 /** What the engine is told about them, in its system prompt. */
@@ -269,7 +284,7 @@ export async function call(c: Conversation, name: string, args: Record<string, u
       case RUN: {
         const command = str('command').trim()
         if (!command) return text('command is empty.', true)
-        if (/(^|[;&|]\s*)git\s+(add|commit|push)\b/.test(command)) {
+        if (personGit(command)) {
           return text('git add, commit and push are the person\'s to do. Say in your recap what is ready to commit.', true)
         }
         const ms = Math.min(600_000, Math.max(1_000, Number(args.timeout_ms) || 120_000))

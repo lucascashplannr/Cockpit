@@ -2959,9 +2959,10 @@ async function launch(
         case 'permission': {
           const id = ev.requestId ?? ''
           if (!id || !spec.control) break
-          // §7 — a command on another machine is only the person's to approve
-          // when that machine is Live; elsewhere it goes as Bash would.
-          if (remoteTools.autoAllow(l.session, ev.tool ?? '', ev.input ?? {})) {
+          // §7 — a command on another machine is asked as Bash here would be:
+          // let through only when the person chose not to be asked, and never
+          // on a Live one (remoteTools.autoAllow).
+          if (remoteTools.autoAllow(l.session, ev.tool ?? '', ev.input ?? {}, l.engineMode ?? l.mode)) {
             child.stdin?.write(spec.control.answer(id, true, ev.input ?? {}) + '\n')
             break
           }

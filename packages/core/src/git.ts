@@ -706,17 +706,23 @@ export async function trackedFiles(cwd: string): Promise<string[]> {
  */
 const statusInFlight = new Map<string, Promise<Map<string, string>>>()
 
-export function statusMap(cwd: string): Promise<Map<string, string>> {
-  const running = statusInFlight.get(cwd)
+/**
+ * `under`: only what is in that folder of the repository. For a repository on
+ * another machine, whose whole status can be megabytes to send for one
+ * folder opened in the tree.
+ */
+export function statusMap(cwd: string, under = ''): Promise<Map<string, string>> {
+  const key = cwd + '\0' + under
+  const running = statusInFlight.get(key)
   if (running) return running
-  const p = readStatusMap(cwd).finally(() => statusInFlight.delete(cwd))
-  statusInFlight.set(cwd, p)
+  const p = readStatusMap(cwd, under).finally(() => statusInFlight.delete(key))
+  statusInFlight.set(key, p)
   return p
 }
 
-async function readStatusMap(cwd: string): Promise<Map<string, string>> {
+async function readStatusMap(cwd: string, under: string): Promise<Map<string, string>> {
   const m = new Map<string, string>()
-  const r = await git(cwd, ['status', '--porcelain', '--untracked-files=all'])
+  const r = await git(cwd, ['status', '--porcelain', '--untracked-files=all', ...(under ? ['--', ':(literal)' + under] : [])])
   if (!r.ok) return m
   for (const line of r.stdout.split('\n')) {
     if (line.length < 4) continue

@@ -99,6 +99,21 @@ export function sshArgs(h: SshHost, opts: { tty?: boolean; master?: boolean } = 
 }
 
 const opening = new Map<string, Promise<void>>()
+/** When each shared connection was last seen answering. */
+const checked = new Map<string, number>()
+
+/**
+ * Whether the socket still has a master behind it. One that died with the
+ * network leaves its file: every command would then fall back to a whole new
+ * connection (ten times slower) and nothing would ever open a fresh master.
+ */
+async function alive(cp: string, h: SshHost): Promise<boolean> {
+  const at = checked.get(cp) ?? 0
+  if (Date.now() - at < 60_000) return true
+  const r = await run('ssh', ['-o', 'ControlPath=' + cp, '-O', 'check', '--', h.target], { timeoutMs: 5_000 })
+  if (r.ok) checked.set(cp, Date.now())
+  return r.ok
+}
 
 /**
  * The shared connection, opened once and kept for ten idle minutes. Started
@@ -108,10 +123,21 @@ const opening = new Map<string, Promise<void>>()
 export function ensure(h: SshHost): Promise<void> {
   if (IS_WIN) return Promise.resolve()
   const cp = controlPath(h)
-  if (existsSync(cp)) return Promise.resolve()
   const had = opening.get(cp)
   if (had) return had
-  const p = new Promise<void>((resolve) => {
+  const p = (async () => {
+    if (existsSync(cp)) {
+      if (await alive(cp, h)) return
+      rmSync(cp, { force: true })
+    }
+    await openMaster(h, cp)
+  })().finally(() => opening.delete(cp))
+  opening.set(cp, p)
+  return p
+}
+
+function openMaster(h: SshHost, cp: string): Promise<void> {
+  return new Promise<void>((resolve) => {
     const child = spawn('ssh', sshArgs(h, { master: true }), {
       stdio: 'ignore',
       env: { ...process.env },
@@ -121,11 +147,12 @@ export function ensure(h: SshHost): Promise<void> {
       resolve()
     }
     const timer = setTimeout(done, 20_000)
-    child.on('exit', done)
+    child.on('exit', () => {
+      if (existsSync(cp)) checked.set(cp, Date.now())
+      done()
+    })
     child.on('error', done)
-  }).finally(() => opening.delete(cp))
-  opening.set(cp, p)
-  return p
+  })
 }
 
 /** POSIX single quotes: the remote shell reads it back as exactly this string. */
@@ -148,6 +175,18 @@ export function posix(script: string): string {
   return 'exec sh -c ' + "'" + script.replace(/'/g, "'\\''") + "'"
 }
 
+/**
+ * `posix`, and stopped there too when this end gives up on it. Killing the
+ * local ssh does not reach a command on the other machine that is not
+ * writing (a fetch waiting on its network): it would run on, orphaned, on a
+ * server that may be production. `timeout` where that machine has one.
+ */
+export function bounded(script: string, timeoutMs: number): string {
+  const s = Math.max(1, Math.floor(timeoutMs / 1000))
+  const body = posix(script)
+  return 'command -v timeout >/dev/null 2>&1 && exec timeout -k 5 ' + s + ' ' + body.slice('exec '.length) + '; ' + body
+}
+
 /** One shell line on that machine. */
 export async function exec(
   h: SshHost,
@@ -155,7 +194,8 @@ export async function exec(
   opts: { input?: string; timeoutMs?: number; maxBuffer?: number } = {},
 ): Promise<RunResult> {
   await ensure(h)
-  return run('ssh', [...sshArgs(h), posix(script)], { timeoutMs: opts.timeoutMs ?? 30_000, input: opts.input, maxBuffer: opts.maxBuffer })
+  const ms = opts.timeoutMs ?? 30_000
+  return run('ssh', [...sshArgs(h), bounded(script, ms)], { timeoutMs: ms, input: opts.input, maxBuffer: opts.maxBuffer })
 }
 
 /**

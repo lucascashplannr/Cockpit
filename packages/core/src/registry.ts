@@ -1058,6 +1058,11 @@ async function fetchEach(workspaceIds: string[], force: boolean): Promise<void> 
   for (const id of workspaceIds) {
     const w = workspaces.get(id)
     if (!w?.repo || !existsSync(w.path)) continue
+    // On another machine a fetch is a write there (FETCH_HEAD, the remote
+    // refs) made from that machine's own network, on a server that may be
+    // production, and Refresh would wait on it (an origin there that never
+    // answers held it 30 seconds). Not on a pass: its Terminal fetches.
+    if (w.remote) continue
     const key = commonDirOf(w.path) ?? w.path
     const had = byRepo.get(key)
     if (!had || (had.kind !== 'main' && w.kind === 'main')) byRepo.set(key, w)
