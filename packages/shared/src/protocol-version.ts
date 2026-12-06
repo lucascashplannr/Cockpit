@@ -168,7 +168,11 @@
  * 2.50 — `accounts.repos`, the list a clone is picked from. An older core
  * answers `unknown_method`, and the URL is typed as before.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 50 } as const
+/*
+ * 2.51 — Repositories on another machine: `remote.*`, `Workspace.remote`,
+ * `ProjectSettings.remoteRepos`.
+ */
+export const PROTOCOL_VERSION = { major: 2, minor: 51 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

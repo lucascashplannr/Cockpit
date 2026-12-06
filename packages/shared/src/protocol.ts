@@ -1125,6 +1125,32 @@ export interface Rpc {
     }
     result: { ok: true; state: AccountsState } | { ok: false; reason: string }
   }
+  /**
+   * Reaches a folder on another machine over SSH, as `remote.add` would: says
+   * whether it answered, and what is there (a git repository, its branch).
+   * `key` is a private key pasted to be saved with the repository.
+   */
+  'remote.test': {
+    params: { target: string; port?: number | null; path: string; keyId?: string | null; key?: string | null }
+    result: { ok: true; branch: string | null; repo: boolean; home: string } | { ok: false; reason: string }
+  }
+  /** The folders in one folder of that machine, to pick the repository from. */
+  'remote.browse': {
+    params: { target: string; port?: number | null; path: string; keyId?: string | null; key?: string | null }
+    result: { ok: true; path: string; parent: string | null; dirs: { name: string; repo: boolean }[]; repo: boolean; home: string } | { ok: false; reason: string }
+  }
+  /** Adds it to a project. A pasted key is saved with it. */
+  'remote.add': {
+    params: { projectId: string; name: string; target: string; port?: number | null; path: string; keyId?: string | null; key?: string | null; live: boolean }
+    result: Project
+  }
+  /** Name, Live, or the connection. */
+  'remote.update': {
+    params: { projectId: string; id: string; name?: string; live?: boolean; target?: string; port?: number | null; path?: string }
+    result: Project
+  }
+  /** Leaves the project's list. Nothing on that machine is touched. */
+  'remote.remove': { params: { projectId: string; id: string }; result: Project }
   /** Every repository the GitHub and Bitbucket accounts can see, most recently pushed first. */
   'accounts.repos': { params: { refresh?: boolean } | void; result: { repos: HostedRepo[]; errors: string[] } }
   'accounts.rename': { params: { accountId: string; name: string }; result: AccountsState }

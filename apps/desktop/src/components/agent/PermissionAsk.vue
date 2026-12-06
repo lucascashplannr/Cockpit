@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ShieldQuestionMark } from '@lucide/vue'
 import type { PermissionRequest } from '@cockpit/shared'
 import { answerPermission } from '../../core/store.js'
+import { toolTitle } from './remoteTool.js'
 
 /**
  * A tool call the agent is waiting on, spelled out, with the yes and the no.
@@ -63,7 +64,7 @@ async function answer(allow: boolean): Promise<void> {
     <div class="head">
       <ShieldQuestionMark class="ic" :title="req.reason" />
       <span class="what">
-        <b>{{ req.tool }}</b>
+        <b>{{ toolTitle(req.tool, req.input) }}</b>
         <span v-if="shortFile" class="file" :title="file">{{ shortFile }}</span>
         <span v-if="about" class="about">{{ about }}</span>
       </span>

@@ -1,39 +1,39 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { Lock, RefreshCw } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { FolderGit2, Lock } from '@lucide/vue'
 import type { HostedRepo } from '@cockpit/shared'
+import { parseRemote } from '@cockpit/shared'
 import { client, remoteCore, state } from '../core/store.js'
 
 /**
- * Under a clone's Repository field: what the GitHub and Bitbucket accounts in
- * Settings › Accounts can see, so a repository is picked rather than its
- * address looked up. The field itself is the search: typing narrows the list,
- * picking fills in the address. A typed address hides the list.
+ * A clone's Repository field, with the repositories the GitHub and Bitbucket
+ * accounts in Settings › Accounts can see offered the way every list is in
+ * this app: a menu under the field (BaseSelect's), open while it has the
+ * caret. What is typed narrows it; arrows and Enter pick, as a click does.
+ * An address typed or pasted by hand closes it and is cloned as typed.
  *
- * SSH or HTTPS is asked once and remembered. A server usually clones over
- * SSH, with its own key; a Mac usually over HTTPS, with git's keychain.
+ * Under the field, one line names what it points at, and once a listed
+ * repository is picked, whether it is cloned over SSH or HTTPS. That choice
+ * is remembered: a server usually clones with its own SSH key, a Mac with
+ * git's keychain over HTTPS.
  */
 
-const props = defineProps<{ modelValue: string }>()
-const emit = defineEmits<{ 'update:modelValue': [string] }>()
+const props = defineProps<{ modelValue: string; id?: string; placeholder?: string }>()
+const emit = defineEmits<{ 'update:modelValue': [string]; enter: [] }>()
 
 const repos = ref<HostedRepo[] | null>(null)
 const errors = ref<string[]>([])
-const loading = ref(false)
 
-async function load(refresh = false) {
-  loading.value = true
+onMounted(async () => {
   try {
-    const r = await client.call('accounts.repos', { refresh })
+    const r = await client.call('accounts.repos', {})
     repos.value = r.repos
     errors.value = r.errors
   } catch {
     // An older service has no list: the address is typed as before.
     repos.value = null
   }
-  loading.value = false
-}
-onMounted(() => void load())
+})
 
 const PROTO_KEY = 'cockpit.cloneProtocol'
 const proto = ref<'ssh' | 'https'>((localStorage.getItem(PROTO_KEY) as 'ssh' | 'https' | null) ?? (remoteCore ? 'ssh' : 'https'))
@@ -42,25 +42,99 @@ watch(proto, (p) => {
   // The one already picked follows the switch.
   if (picked.value) emit('update:modelValue', addressOf(picked.value))
 })
-
 const addressOf = (r: HostedRepo) => (proto.value === 'ssh' && r.ssh ? r.ssh : r.https)
 
 const typed = computed(() => props.modelValue.trim())
 const picked = computed(() => repos.value?.find((r) => r.https === typed.value || r.ssh === typed.value) ?? null)
+const remote = computed(() => parseRemote(typed.value))
 /** An address typed by hand: nothing to search for. */
 const isAddress = computed(() => !picked.value && /:\/\/|@|\.git$/.test(typed.value))
+/** Only worth naming the host when the list holds more than one. */
+const hosts = computed(() => new Set((repos.value ?? []).map((r) => r.host)).size)
 
-const shown = computed(() => {
+const matches = computed(() => {
   if (!repos.value || isAddress.value) return []
-  if (picked.value) return [picked.value]
-  const q = typed.value.toLowerCase()
+  // Picked: the field holds an address, so the whole list is offered again.
+  const q = picked.value ? '' : typed.value.toLowerCase()
   const list = q ? repos.value.filter((r) => r.fullName.toLowerCase().includes(q)) : repos.value
-  return list.slice(0, 60)
+  return list.slice(0, 80)
 })
 
-function pick(r: HostedRepo) {
-  emit('update:modelValue', picked.value === r ? '' : addressOf(r))
+/* ── the menu ─────────────────────────────────────────────────────────── */
+
+const open = ref(false)
+const cur = ref(-1)
+const input = ref<HTMLInputElement | null>(null)
+const menu = ref<HTMLElement | null>(null)
+const place = ref<Record<string, string>>({})
+
+/** Over the page, under the field: a sheet clips what leaves it. */
+function measure() {
+  const r = input.value?.getBoundingClientRect()
+  if (!r) return
+  const top = r.bottom + 4
+  place.value = {
+    position: 'fixed',
+    top: top + 'px',
+    left: r.left + 'px',
+    width: r.width + 'px',
+    maxHeight: Math.max(120, Math.min(300, window.innerHeight - top - 12)) + 'px',
+  }
 }
+
+function show() {
+  if (!matches.value.length) return
+  measure()
+  open.value = true
+}
+
+function onInput(e: Event) {
+  emit('update:modelValue', (e.target as HTMLInputElement).value)
+  cur.value = -1
+  void nextTick(() => (matches.value.length ? show() : (open.value = false)))
+}
+
+function pick(r: HostedRepo) {
+  emit('update:modelValue', addressOf(r))
+  open.value = false
+  cur.value = -1
+}
+
+function move(by: 1 | -1) {
+  if (!open.value) return show()
+  const n = matches.value.length
+  if (!n) return
+  cur.value = (cur.value + by + n) % n
+  void nextTick(() => menu.value?.querySelectorAll('button')[cur.value]?.scrollIntoView({ block: 'nearest' }))
+}
+
+function onEnter() {
+  const r = open.value ? matches.value[cur.value] : undefined
+  if (r) pick(r)
+  else {
+    open.value = false
+    emit('enter')
+  }
+}
+
+/** Innermost layer first: the menu closes before the sheet it is in. */
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && open.value) {
+    e.stopImmediatePropagation()
+    open.value = false
+  }
+}
+function onResize() {
+  open.value = false
+}
+onMounted(() => {
+  window.addEventListener('keydown', onKey, true)
+  window.addEventListener('resize', onResize)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey, true)
+  window.removeEventListener('resize', onResize)
+})
 
 function ago(ts: number): string {
   if (!ts) return ''
@@ -78,65 +152,82 @@ function openAccounts() {
 </script>
 
 <template>
-  <div v-if="repos && (repos.length || errors.length)" class="rp" :class="{ hidden: isAddress }">
-    <div v-if="!isAddress" class="head">
-      <span class="lbl">{{ picked ? 'Picked' : typed ? shown.length + ' found' : 'Your repositories' }}</span>
-      <span class="grow" />
-      <div class="seg">
-        <button :class="{ on: proto === 'ssh' }" title="Clone with this machine's SSH key" @click="proto = 'ssh'">SSH</button>
-        <button :class="{ on: proto === 'https' }" title="Clone with git's stored credential" @click="proto = 'https'">HTTPS</button>
-      </div>
-      <button class="icon-btn" title="Fetch the list again" @click="load(true)"><RefreshCw class="sm" :class="{ spin: loading }" /></button>
-    </div>
-    <div v-if="!isAddress && shown.length" class="list">
-      <button v-for="r in shown" :key="r.host + r.fullName" class="repo" :class="{ on: picked === r }" :title="r.description ?? addressOf(r)" @click="pick(r)">
-        <span class="nm mono">{{ r.fullName }}</span>
-        <Lock v-if="r.private" class="ic" />
-        <span class="grow" />
-        <span class="host">{{ r.host === 'github' ? 'GitHub' : 'Bitbucket' }}</span>
-        <span class="when">{{ ago(r.updatedAt) }}</span>
-      </button>
-    </div>
-    <p v-for="e in errors" :key="e" class="err">{{ e }}</p>
+  <input
+    :id="id"
+    ref="input"
+    :value="modelValue"
+    class="input mono"
+    spellcheck="false"
+    autocomplete="off"
+    :placeholder="repos?.length ? 'Find a repository, or paste any git URL' : placeholder"
+    role="combobox"
+    :aria-expanded="open"
+    @input="onInput"
+    @focus="show"
+    @click="show"
+    @blur="open = false"
+    @keydown.down.prevent="move(1)"
+    @keydown.up.prevent="move(-1)"
+    @keydown.enter.prevent="onEnter"
+  />
+
+  <div v-if="open" ref="menu" class="menu rpmenu" :style="place" @mousedown.prevent>
+    <button
+      v-for="(r, i) in matches"
+      :key="r.host + r.fullName"
+      :class="{ cur: i === cur, sel: r === picked }"
+      :title="r.description ?? addressOf(r)"
+      @mouseenter="cur = i"
+      @click="pick(r)"
+    >
+      <FolderGit2 />
+      <span class="nm">{{ r.fullName }}</span>
+      <Lock v-if="r.private" class="lk" />
+      <span class="note">{{ hosts > 1 ? (r.host === 'github' ? 'GitHub · ' : 'Bitbucket · ') : '' }}{{ ago(r.updatedAt) }}</span>
+    </button>
   </div>
-  <p v-else-if="repos" class="none">
+
+  <!-- What the field points at, and, once picked from the list, how it is cloned. -->
+  <div v-if="remote" class="line">
+    <FolderGit2 class="ic" />
+    <code class="mono">{{ remote.owner ? remote.owner + '/' : '' }}{{ remote.repo }}</code>
+    <span>on {{ remote.host }}</span>
+    <span class="grow" />
+    <span v-if="picked" class="proto">
+      <button :class="{ on: proto === 'ssh' }" title="Clone with this machine's SSH key" @click="proto = 'ssh'">SSH</button>
+      <button :class="{ on: proto === 'https' }" title="Clone with git's stored credential" @click="proto = 'https'">HTTPS</button>
+    </span>
+  </div>
+  <p v-for="e in (typed ? [] : errors)" :key="e" class="err">{{ e }}</p>
+  <p v-if="repos && !repos.length && !errors.length && !typed" class="none">
     <button class="link" @click="openAccounts">Add GitHub or Bitbucket</button> to pick from your repositories.
   </p>
 </template>
 
 <style scoped>
-.rp { display: flex; flex-direction: column; gap: 6px; }
-.rp.hidden { display: none; }
-.head { display: flex; align-items: center; gap: 8px; }
-.lbl { font-size: var(--fs-xs); color: var(--text-dim); }
+/* BaseSelect's menu, under the field and as wide as it. */
+.rpmenu { z-index: 200; overflow-y: auto; padding: 5px; animation: pop var(--dur-1) var(--ease-soft); transform-origin: top left; }
+@keyframes pop {
+  from { opacity: 0; transform: translateY(-3px) scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+.rpmenu button { flex: none; width: 100%; min-width: 0; height: 28px; }
+.rpmenu button.cur { background: var(--hover); color: var(--text); }
+.rpmenu button.sel { color: var(--text); }
+.rpmenu button.sel .lucide:first-child { color: var(--accent); }
+.rpmenu .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.rpmenu .lk { width: 11px; height: 11px; }
+.rpmenu .note { margin-left: auto; padding-left: 12px; flex: none; font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+
+.line { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text-dim); }
+.line .ic { width: 13px; height: 13px; flex: none; }
+.line code { color: var(--accent); }
 .grow { flex: 1; }
-.seg button { font-size: var(--fs-xs); }
-.list {
-  display: flex;
-  flex-direction: column;
-  max-height: 196px;
-  overflow: auto;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--bg-sunken);
-}
-.repo {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  padding: 0 9px;
-  border-radius: var(--radius-sm);
-  text-align: left;
-  color: var(--text-muted);
-}
-.repo:hover { background: var(--hover); color: var(--text); }
-.repo.on { color: var(--text); background: var(--hover); }
-.nm { font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.ic { width: 12px; height: 12px; flex: none; color: var(--text-dim); }
-.host, .when { flex: none; font-size: var(--fs-xs); color: var(--text-dim); }
-.when { width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+/* Two words, the chosen one lit. */
+.proto { display: inline-flex; gap: 2px; }
+.proto button { padding: 1px 6px; border-radius: var(--radius-sm); font-size: var(--fs-xs); color: var(--text-dim); }
+.proto button:hover { color: var(--text-muted); }
+.proto button.on { color: var(--text); background: var(--hover); }
 .err { margin: 0; font-size: var(--fs-xs); color: var(--warn); }
 .none { margin: 0; font-size: var(--fs-xs); color: var(--text-dim); }
 .link { color: var(--accent); font-size: inherit; }

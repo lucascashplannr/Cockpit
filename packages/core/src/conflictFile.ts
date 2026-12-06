@@ -141,7 +141,7 @@ export async function file(workspaceId: string, path: string): Promise<ConflictF
   if (!existsSync(full)) {
     return { path, kind: 'deleted', segments: [], hunks: 0, ours, theirs, mtimeMs: null }
   }
-  const r = readFile(workspaceId, path)
+  const r = await readFile(workspaceId, path)
   if (r.binary) return { path, kind: 'binary', segments: [], hunks: 0, ours, theirs, mtimeMs: r.mtimeMs }
   const segments = parse(r.content)
   return {
@@ -160,8 +160,8 @@ export async function file(workspaceId: string, path: string): Promise<ConflictF
  * unmerged ones, and with it the panel's count of what is left. Continue
  * stages everything it finishes.
  */
-export function save(workspaceId: string, path: string, content: string, expectMtimeMs: number | null) {
-  const res = writeFile(workspaceId, path, content, expectMtimeMs)
+export async function save(workspaceId: string, path: string, content: string, expectMtimeMs: number | null) {
+  const res = await writeFile(workspaceId, path, content, expectMtimeMs)
   if (res.ok) append({ type: 'git.conflict.saved', workspaceId, payload: { path } })
   return res
 }

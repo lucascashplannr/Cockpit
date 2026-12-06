@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { FolderGit2, FolderOpen, FolderPlus, TriangleAlert, X } from '@lucide/vue'
+import { FolderOpen, FolderPlus, TriangleAlert, X } from '@lucide/vue'
 import type { FolderInfo, NewProjectSource } from '@cockpit/shared'
 import { folderSafe, parseRemote } from '@cockpit/shared'
 import NewProjectSources from './NewProjectSources.vue'
@@ -289,27 +289,19 @@ function onKey(e: KeyboardEvent) {
 
         <!-- ── source-specific: the one question each mode actually asks ── -->
 
-        <label v-if="mode === 'clone'" class="field">
-          <span class="lbl">Repository</span>
-          <input
+        <div v-if="mode === 'clone'" class="field">
+          <label class="lbl" for="np-url">Repository</label>
+          <RepoPicker
+            id="np-url"
             v-model="url"
-            class="input mono"
-            spellcheck="false"
-            autocomplete="off"
             placeholder="owner/repo · https://github.com/owner/repo · git@github.com:owner/repo.git"
-            @keydown.enter="submit"
+            @enter="submit"
           />
-          <span v-if="remote" class="hint">
-            <FolderGit2 class="sm" />
-            <code class="mono">{{ remote.owner ? remote.owner + '/' : '' }}{{ remote.repo }}</code>
-            <span>on {{ remote.host }}</span>
-          </span>
-          <span v-else class="help">
+          <span v-if="!remote" class="help">
             Cloned into the project folder, never over it. Private repositories use the
             credentials this machine already has.
           </span>
-        </label>
-        <RepoPicker v-if="mode === 'clone'" v-model="url" />
+        </div>
 
         <div v-else-if="mode === 'folder'" class="field">
           <span class="lbl">Folder</span>
@@ -536,14 +528,6 @@ function onKey(e: KeyboardEvent) {
 .row { display: flex; align-items: center; gap: 8px; }
 .row .input { flex: 1; min-width: 0; }
 .row .btn { flex: none; }
-.hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-xs);
-  color: var(--text-dim);
-}
-.hint code { color: var(--accent); }
 
 /* ── the wrap choice, and the scratch checkbox ───────────────────────── */
 .choice { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }

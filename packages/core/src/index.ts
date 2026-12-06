@@ -10,6 +10,7 @@ import * as leases from './leases.js'
 import * as checkpoints from './checkpoints.js'
 import * as terminals from './terminals.js'
 import * as watcher from './watcher.js'
+import * as remote from './remote.js'
 import { pushTopics, pushWorkspaces, startServer } from './server.js'
 import { coreToken } from './auth.js'
 import { keepOwnLog } from './logfile.js'
@@ -96,6 +97,13 @@ async function main(): Promise<void> {
   await registry.reconcile()
   pushWorkspaces()
   watcher.start(() => pushWorkspaces())
+  // The watcher's half for repositories on other machines: nothing changes on
+  // this disk when a file changes there, so they are asked (remote.ts).
+  remote.poll(async (standIns) => {
+    const ids = registry.allWorkspaces().filter((w) => w.remote && standIns.includes(w.path)).map((w) => w.id)
+    await Promise.all(ids.map((id) => registry.probeWorkspace(id).catch(() => null)))
+    if (ids.length) pushWorkspaces()
+  })
 
   // Periodic re-probe. Cheap, and it is what keeps §3.4 honest when things
   // change outside the cockpit entirely.
@@ -121,6 +129,7 @@ async function main(): Promise<void> {
     clearInterval(slow)
     clearInterval(daily)
     watcher.stop()
+    remote.stopPoll()
     terminals.closeAll()
     // Dev servers are deliberately NOT killed here: they belong to the user's
     // work, not to this process's lifetime (§13 rule 2). Only a explicit

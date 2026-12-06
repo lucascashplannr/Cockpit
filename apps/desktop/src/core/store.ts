@@ -5,7 +5,7 @@ import type {
   BranchRef, Conversation, ConversationMarkKind, CockpitEvent, CockpitSettings,
   CommitPreview, ConflictProposal, CoreStatus, ReviewStatus, Declaration, Declarations, DeclaredCommand, DeclaredServer, EngineOptions, GuessedServer, PermissionMode,
   DatabasePlan, DocsInfo, DocsOffer, DocsPage, DocsProposalSet, DocsSignals, ErasedMemory, MemorySummary, Topic,
-  ApplyResult, NewProjectSource, PlanPreview, ProcessLog, Project, RevertPreviewEntry, SeedProposal,
+  ApplyResult, FolderListing, NewProjectSource, PlanPreview, ProcessLog, Project, RevertPreviewEntry, SeedProposal,
   GitState, LoadoutChoice, ProjectSettings, QuoteSource, RpcResult, SkillInfo, SkillWhere, RuntimeUpResult, ServerBoardRow, StashEntry, TicketMove, TicketRef, Workspace,
 } from '@cockpit/shared'
 import { anchorsIn, handleFor, matchesBranch, newId, protectedPatterns, slugify, splitPrompt } from '@cockpit/shared'
@@ -473,7 +473,14 @@ export const state = reactive({
    * another machine: its folders, not this machine's. `done` settles the
    * promise `pickFolder` returned.
    */
-  folderPick: null as { opts: PickFolderOptions; done: (path: string | null) => void } | null,
+  folderPick: null as {
+    opts: PickFolderOptions
+    done: (path: string | null) => void
+    /** Another lister than the core's own folders: a machine reached over SSH. */
+    list?: (path: string | null) => Promise<FolderListing>
+    /** Whose folders, said beside the title. */
+    on?: string
+  } | null,
   /** §7 — the sheet that creates a project rather than finding one. */
   newProjectOpen: false,
   /** Which of the three sources the sheet opens on. */
@@ -4236,6 +4243,54 @@ export async function pickFolder(opts: PickFolderOptions = {}): Promise<string |
     })
   }
   return host.pickFolder(opts)
+}
+
+/** How a repository on another machine is reached, as the Add sheet holds it. */
+export interface RemoteConnInput {
+  target: string
+  port: number | null
+  keyId?: string | null
+  key?: string | null
+}
+
+/**
+ * A folder of a machine reached over SSH, picked in the same browser as a
+ * server core's folders: the core lists them over the connection.
+ */
+export function pickRemoteFolder(conn: RemoteConnInput, opts: PickFolderOptions = {}): Promise<string | null> {
+  return new Promise((done) => {
+    state.folderPick?.done(null)
+    state.folderPick = {
+      opts,
+      on: conn.target,
+      list: async (path) => {
+        const r = await client.call('remote.browse', { ...conn, path: path ?? opts.defaultPath ?? '~' })
+        if (!r.ok) return { path: path ?? '', asked: null, parent: null, dirs: [], places: [], error: r.reason }
+        return { path: r.path, asked: null, parent: r.parent, dirs: r.dirs, places: [{ label: 'Home', path: r.home }], error: null }
+      },
+      done: (p) => ((state.folderPick = null), done(p)),
+    }
+  })
+}
+
+/** Adds a repository on another machine to a project, reached over SSH. */
+export async function addRemoteRepo(input: RemoteConnInput & { projectId: string; name: string; path: string; live: boolean }): Promise<boolean> {
+  const p = await guard(() => client.call('remote.add', input))
+  if (!p) return false
+  state.addRepoProjectId = null
+  toast('ok', 'Added repository ' + input.name, { lines: [input.target + ':' + input.path, ...(input.live ? ['Live: every command is asked first'] : [])] })
+  await refreshProjects()
+  const added = state.workspaces.find((w) => w.projectId === input.projectId && w.remote && w.name === input.name)
+  if (added) selectWorkspace(added.id)
+  return true
+}
+
+/** Name or Live, from the repository's menu. */
+export async function updateRemoteRepo(projectId: string, id: string, patch: { name?: string; live?: boolean }): Promise<boolean> {
+  const p = await guard(() => client.call('remote.update', { projectId, id, ...patch }))
+  if (!p) return false
+  await refreshProjects()
+  return true
 }
 
 /**

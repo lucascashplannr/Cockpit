@@ -30,6 +30,8 @@ import * as agentGit from './agentGit.js'
 import * as gitHook from './gitHook.js'
 import * as peersTools from './peersTools.js'
 import * as ticketTools from './ticketTools.js'
+import * as remoteTools from './remoteTools.js'
+import * as remote from './remote.js'
 import * as docs from './docs.js'
 import * as skills from './skills.js'
 import { getTopic, getWorkspace } from './registry.js'
@@ -58,6 +60,8 @@ export interface LaunchContext {
    * see exactly one of its repositories.
    */
   extraDirs: string[]
+  /** §7 — some repositories are on another machine: the remote tools are offered. */
+  remote?: boolean
   /**
    * §16 — "périmètre confiné", in the only form the engine actually enforces.
    *
@@ -477,7 +481,16 @@ function cockpitTools(ctx: LaunchContext): string[] {
     ...peersTools.TOOL_NAMES,
     ...wrapTools.TOOL_NAMES,
     ...(ctx.tickets ? ticketTools.TOOL_NAMES : []),
+    ...(ctx.remote ? remoteTools.TOOL_NAMES : []),
   ]
+}
+
+/**
+ * The tools that never ask: all of Cockpit's own but the remote command,
+ * which asks on a Live repository and is let through by `autoAllow` elsewhere.
+ */
+function allowedCockpitTools(ctx: LaunchContext): string[] {
+  return cockpitTools(ctx).filter((n) => n !== remoteTools.RUN_TOOL)
 }
 
 /** A choice as the window sent it, kept only for what it holds. */
@@ -589,7 +602,7 @@ function claudeCommon(ctx: LaunchContext): string[] {
     // §6 — the memory, hosted by this process over the control channel. Not
     // behind a question: a gate on the memory is the separate effort that
     // stops it being written (memoryTools.ts).
-    ...(cockpitTools(ctx).length ? ['--mcp-config', memoryTools.MCP_CONFIG, '--allowedTools', cockpitTools(ctx).join(',')] : []),
+    ...(cockpitTools(ctx).length ? ['--mcp-config', memoryTools.MCP_CONFIG, '--allowedTools', allowedCockpitTools(ctx).join(',')] : []),
     // What the two flags above actually forbid, in words the engine reads
     // before it writes its first command rather than after — and when to
     // write the memory, which nothing else would tell it.
@@ -2593,7 +2606,12 @@ async function launch(
   // at this point, so nothing else can be writing into the tree being read.
   await checkpointTurn(session, turnId, session.prompt)
 
-  const cwd = session.paths[0]!
+  // A repository on another machine is a folder here with nothing in it: the
+  // engine starts in one on this disk when there is one, and is handed only
+  // those. The others are reached with the remote tools (remoteTools.ts).
+  const here = session.paths.filter((p) => !remote.isRemote(p))
+  const cwd = here[0] ?? session.paths[0]!
+  const remoteRules = await remoteTools.rules(session).catch(() => '')
   // §9 — the project's docs, when it has them: named in the opening, and
   // readable even when they are a repository of their own outside the scope.
   const projectId = session.workspaceIds.map((id) => getWorkspace(id)?.projectId).find(Boolean)
@@ -2603,7 +2621,8 @@ async function launch(
   // explicitly, or a two-repo scope reaches exactly one repository.
   const contextLimit = loadConfig().contextLimit
   const ctx: LaunchContext = {
-    extraDirs: [...session.paths.slice(1), ...(docsOutside ? [docsInfo!.path] : [])],
+    extraDirs: [...here.filter((p) => p !== cwd), ...(docsOutside ? [docsInfo!.path] : [])],
+    remote: !!remoteRules,
     tools: allow?.length ? allow : DEFAULT_TOOLS,
     deny: DEFAULT_DENY,
     model: opts?.model,
@@ -2613,7 +2632,7 @@ async function launch(
     docs: !!docsInfo,
     tickets: ticketTools.available(session),
     settings: launchSettings(session.choice, spec.id === 'claude' ? contextLimit : null),
-    instructions: addedInstructions(session.paths.slice(1), session.choice),
+    instructions: [addedInstructions(here.filter((p) => p !== cwd), session.choice), remoteRules].filter(Boolean).join('\n\n'),
   }
   // The turn in the order it was written: the words, each attachment at the
   // point its `#handle` put it, and whatever nobody pointed at at the end.
@@ -2940,6 +2959,12 @@ async function launch(
         case 'permission': {
           const id = ev.requestId ?? ''
           if (!id || !spec.control) break
+          // §7 — a command on another machine is only the person's to approve
+          // when that machine is Live; elsewhere it goes as Bash would.
+          if (remoteTools.autoAllow(l.session, ev.tool ?? '', ev.input ?? {})) {
+            child.stdin?.write(spec.control.answer(id, true, ev.input ?? {}) + '\n')
+            break
+          }
           if (ev.toolUseId) l.asked.add(ev.toolUseId)
           l.pending.set(id, {
             id,

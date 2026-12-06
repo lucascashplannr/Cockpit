@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { asLocal, toolTitle } from '../agent/remoteTool.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import type {
   // Aliased: the component that draws one is `Attachment` too, and the file
@@ -1506,7 +1507,8 @@ const VERBS: Record<string, string> = {
   [WRAP_TOOL]: 'Summing up',
 }
 
-function verbFor(tool: string, input: Record<string, unknown>): string {
+function verbFor(far: string, input: Record<string, unknown>): string {
+  const tool = asLocal(far)
   const s = (key: string): string => (typeof input[key] === 'string' ? (input[key] as string) : '')
   const verb = VERBS[tool] ?? tool
   // A command is read whole; everything else is known by its last path segment,
@@ -2285,7 +2287,7 @@ function ago(ts: number): string {
                  make all three easier to miss. -->
             <p v-if="x.turn.status === 'running' && pending.length" class="pulse asking">
               <Hand class="star" />
-              <span class="verb">{{ asking ? 'Waiting for your answer' : 'Waiting for you to allow ' + pending[0]!.tool }}</span>
+              <span class="verb">{{ asking ? 'Waiting for your answer' : 'Waiting for you to allow ' + toolTitle(pending[0]!.tool, pending[0]!.input) }}</span>
               <span class="sep">•</span>
               <span class="num">{{ since(pending[0]!.askedAt) }}</span>
             </p>

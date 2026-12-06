@@ -7,7 +7,7 @@ import {
 } from '@cockpit/shared'
 import type {
   AgentAnswers, AgentScope, AttachmentInput, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, RpcRequest, RpcResponse,
-  Conversation, ConversationMarkKind, LoadoutChoice, PermissionMode, Project, ProjectSettings, ServerBoardRow, ServerPush, SkillWhere, TicketEvent, TicketMove, Workspace,
+  Conversation, ConversationMarkKind, LoadoutChoice, PermissionMode, Project, ProjectSettings, RemoteRepo, ServerBoardRow, ServerPush, SkillWhere, TicketEvent, TicketMove, Workspace,
 } from '@cockpit/shared'
 import { BIND_ADDRESS, COCKPIT_HOME, DEFAULT_PORT, PROJECTS_ROOT, PREVIEWS, absolutePath, loadConfig, safeResolve, updateConfig } from './config.js'
 import { append, bus, countEvents, forSession, tail, touchedBy } from './journal.js'
@@ -29,6 +29,8 @@ import * as docs from './docs.js'
 import * as docsSignals from './docsSignals.js'
 import * as leases from './leases.js'
 import * as accounts from './accounts.js'
+import * as remote from './remote.js'
+import * as sshKeys from './ssh.js'
 import * as agents from './agents.js'
 import * as attachments from './attachments.js'
 import * as summary from './summary.js'
@@ -163,6 +165,29 @@ export function pushProjects(): void {
   broadcast({ t: 'projects', projects: registry.allProjects() })
 }
 
+/** How a remote repository is reached, as the window sends it. */
+interface RemoteConn {
+  target: string
+  port?: number | null
+  path: string
+  keyId?: string | null
+  key?: string | null
+}
+
+/**
+ * The host to try. A key pasted but not yet saved is written for the length
+ * of one call and removed after: testing a connection keeps nothing.
+ */
+function remoteHost(p: RemoteConn): { host: { target: string; port: number | null; keyId: string | null }; drop: () => void } {
+  const target = (p.target ?? '').trim()
+  if (!target || target.startsWith('-') || /\s/.test(target)) throw new Error('Name the machine as user@host, or a Host from ~/.ssh/config.')
+  const temp = p.key ? sshKeys.saveKey(p.key) : null
+  return {
+    host: { target, port: p.port ?? null, keyId: temp ?? p.keyId ?? null },
+    drop: () => sshKeys.removeKey(temp),
+  }
+}
+
 export function pushTopics(): void {
   broadcast({ t: 'topics', topics: registry.allTopics() })
 }
@@ -288,6 +313,8 @@ async function openWithOs(target: string) {
  */
 async function openIn(workspaceId: string, target: string, path?: string, locate?: boolean) {
   const ws = registry.requireWorkspace(workspaceId)
+  // Its folder here holds none of its files.
+  if (ws.remote && target !== 'browser') return { ok: false, detail: ws.name + ' is on ' + ws.remote.target + ': open it from its Terminal', path: '' }
   const cfg = loadConfig()
   const full = path ? ws.path + '/' + path : ws.path
 
@@ -872,7 +899,7 @@ const handlers: Record<string, Handler> = {
     return res
   },
   'conflict.save': async (p: { workspaceId: string; path: string; content: string; expectMtimeMs: number | null }) => {
-    const res = conflictFile.save(p.workspaceId, p.path, p.content, p.expectMtimeMs)
+    const res = await conflictFile.save(p.workspaceId, p.path, p.content, p.expectMtimeMs)
     await registry.probeWorkspace(p.workspaceId)
     pushWorkspaces()
     return res
@@ -899,6 +926,7 @@ const handlers: Record<string, Handler> = {
 
   'runtime.up': async (p: { workspaceId: string; names?: string[] }) => {
     const ws = registry.requireWorkspace(p.workspaceId)
+    if (ws.remote) throw new Error(ws.name + ' is on another machine: start it from its Terminal')
     const res = await runtime.up(ws, p.names)
     await registry.probeWorkspace(p.workspaceId)
     pushWorkspaces()
@@ -1238,6 +1266,67 @@ const handlers: Record<string, Handler> = {
   },
   'accounts.list': (p: { refresh?: boolean } | undefined) => accounts.state(!!p?.refresh),
   'accounts.repos': (p: { refresh?: boolean } | undefined) => accounts.repos(!!p?.refresh),
+
+  // Repositories on other machines (remote.ts). A pasted key is saved once,
+  // as a file only ssh reads, and never sent back.
+  'remote.test': async (p: RemoteConn) => {
+    const h = remoteHost(p)
+    try {
+      const r = await remote.inspect(h.host, p.path)
+      if (!r.ok) return r
+      return { ok: true as const, repo: r.repo, branch: r.branch, home: r.home }
+    } finally {
+      h.drop()
+    }
+  },
+  'remote.browse': async (p: RemoteConn) => {
+    const h = remoteHost(p)
+    try {
+      const r = await remote.inspect(h.host, p.path)
+      if (!r.ok) return r
+      return { ok: true as const, path: r.path, parent: r.parent, dirs: r.dirs, repo: r.repo, home: r.home }
+    } finally {
+      h.drop()
+    }
+  },
+  'remote.add': async (p: RemoteConn & { projectId: string; name: string; live: boolean }) => {
+    const keyId = p.key ? sshKeys.saveKey(p.key) : (p.keyId ?? null)
+    const host = { target: p.target.trim(), port: p.port ?? null, keyId }
+    // Checked before it is listed: a repository that cannot be reached would
+    // only be a row saying so.
+    const r = await remote.inspect(host, p.path)
+    if (!r.ok || !r.repo) {
+      if (p.key) sshKeys.removeKey(keyId)
+      throw new Error(!r.ok ? r.reason : 'There is no git repository at ' + r.path + '.')
+    }
+    const project = registry.addRemote(p.projectId, { name: p.name, target: host.target, port: host.port, path: r.path, keyId, live: !!p.live })
+    await registry.reconcile(project.id, { fetch: 'never' })
+    watcher.start(() => pushWorkspaces())
+    pushAll()
+    return registry.allProjects().find((x) => x.id === project.id) ?? project
+  },
+  'remote.update': async (p: { projectId: string; id: string; name?: string; live?: boolean; target?: string; port?: number | null; path?: string }) => {
+    const patch: Partial<RemoteRepo> = {}
+    if (p.name !== undefined) patch.name = p.name
+    if (p.live !== undefined) patch.live = !!p.live
+    if (p.target !== undefined) patch.target = p.target.trim()
+    if (p.port !== undefined) patch.port = p.port
+    if (p.path !== undefined) patch.path = p.path.trim()
+    const project = registry.updateRemote(p.projectId, p.id, patch)
+    await registry.reconcile(project.id, { fetch: 'never' })
+    pushAll()
+    return registry.allProjects().find((x) => x.id === project.id) ?? project
+  },
+  'remote.remove': async (p: { projectId: string; id: string }) => {
+    const before = registry.getProject(p.projectId)?.settings.remoteRepos.find((x) => x.id === p.id)
+    const project = registry.removeRemote(p.projectId, p.id)
+    // A key saved for it alone goes with it.
+    const stillUsed = registry.allProjects().some((x) => x.settings.remoteRepos.some((r) => r.keyId && r.keyId === before?.keyId))
+    if (before?.keyId && !stillUsed) sshKeys.removeKey(before.keyId)
+    await registry.reconcile(project.id, { fetch: 'never' })
+    pushAll()
+    return registry.allProjects().find((x) => x.id === project.id) ?? project
+  },
   'accounts.signIn': (p: { kind: 'claude' | 'codex'; name?: string; accountId?: string; openHere?: boolean }) => accounts.signIn(p),
   'accounts.signInState': (p: { id: string }) => accounts.signInState(p.id),
   'accounts.signInCode': (p: { id: string; code: string }) => accounts.signInCode(p.id, p.code),

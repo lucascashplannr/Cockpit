@@ -2,7 +2,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { hasMemoryEntries, protectedPatterns, stableId } from '@cockpit/shared'
 import type {
-  Capability, ManifestV1, ProjectSettings, Setup, Topic, Project, Workspace, WorkspaceDetails,
+  Capability, ManifestV1, ProjectSettings, RemoteRepo, Setup, Topic, Project, Workspace, WorkspaceDetails,
 } from '@cockpit/shared'
 import * as topicStore from './topics/store.js'
 import type { TopicRecord } from './topics/store.js'
@@ -12,6 +12,8 @@ import { absolutePath, loadConfig, migrateLegacyLocks, updateConfig, projectSett
 import { childRepos, detectCapabilities, findManifest, groupedRepos, projectNameFor, readManifest } from './detect.js'
 import { commonDirOf, fetchRemote, git, isRepo, isWorktree, listWorktrees, probeGit } from './git.js'
 import { run } from './exec.js'
+import * as remote from './remote.js'
+import { remoteAt } from './remoteMap.js'
 import { append } from './journal.js'
 import { leaseCovering, leasesCovering } from './leases.js'
 import { runtimeStateFor } from './runtime/index.js'
@@ -291,6 +293,54 @@ export function setSettings(projectId: string, patch: Partial<ProjectSettings>):
   return buildProject(p.root)
 }
 
+/* ── repositories on other machines (remote.ts) ───────────────────────── */
+
+export function addRemote(projectId: string, r: Omit<RemoteRepo, 'id'>): Project {
+  const p = requireProject(projectId)
+  const list = p.settings.remoteRepos
+  const name = r.name.trim()
+  if (!name) throw new Error('Give it a name.')
+  const taken = new Set([...list.map((x) => x.name), ...allWorkspaces(projectId).filter((w) => w.kind === 'main').map((w) => w.name)])
+  if (taken.has(name)) throw new Error(p.name + ' already has a repository called ' + name + '.')
+  const repo: RemoteRepo = { ...r, name, id: stableId('rmt', projectId + '\0' + r.target + '\0' + r.path + '\0' + Date.now()) }
+  setProjectSettings(p.root, { remoteRepos: [...list, repo] })
+  append({ type: 'project.remote_added', projectId, payload: { name, target: r.target, path: r.path, live: r.live } })
+  return buildProject(p.root)
+}
+
+export function updateRemote(projectId: string, id: string, patch: Partial<Omit<RemoteRepo, 'id'>>): Project {
+  const p = requireProject(projectId)
+  const list = p.settings.remoteRepos
+  const was = list.find((x) => x.id === id)
+  if (!was) throw new Error('That repository is no longer in ' + p.name + '.')
+  const next = { ...was, ...patch, id }
+  if (patch.name !== undefined) {
+    next.name = patch.name.trim()
+    if (!next.name) throw new Error('Give it a name.')
+    if (next.name !== was.name && allWorkspaces(projectId).some((w) => w.kind === 'main' && w.name === next.name)) {
+      throw new Error(p.name + ' already has a repository called ' + next.name + '.')
+    }
+  }
+  setProjectSettings(p.root, { remoteRepos: list.map((x) => (x.id === id ? next : x)) })
+  append({ type: 'project.remote_changed', projectId, payload: { id, name: next.name, live: next.live } })
+  return buildProject(p.root)
+}
+
+export function removeRemote(projectId: string, id: string): Project {
+  const p = requireProject(projectId)
+  const list = p.settings.remoteRepos
+  const was = list.find((x) => x.id === id)
+  if (!was) return p
+  const ws = [...workspaces.values()].find((w) => w.remote?.id === id)
+  if (ws) {
+    const live = [...liveIn(ws), ...(leaseCovering(ws.path) ? [ws.name + ': an agent holds it'] : [])]
+    if (live.length) throw new Error('stop these first — ' + live.join('; '))
+  }
+  setProjectSettings(p.root, { remoteRepos: list.filter((x) => x.id !== id) })
+  append({ type: 'project.remote_removed', projectId, payload: { name: was.name, target: was.target, path: was.path } })
+  return buildProject(p.root)
+}
+
 export function renameProject(projectId: string, name: string | null): Project {
   const p = requireProject(projectId)
   const next = name?.trim() ?? ''
@@ -415,6 +465,8 @@ export async function untrackRepo(projectId: string, workspaceId: string): Promi
   if (!main || main.projectId !== p.id || main.kind !== 'main') {
     throw new Error('not a repository of ' + p.name)
   }
+  // On another machine: it leaves the list, and nothing there is touched.
+  if (main.remote) return removeRemote(projectId, main.remote.id)
   if (resolve(main.path) === resolve(p.root)) {
     throw new Error(main.name + ' is the project itself — untrack the project instead.')
   }
@@ -561,7 +613,49 @@ function buildProject(root: string): Project {
     addWorkspace(rp, 'main', undefined, groupId)
   }
 
-  if (repoPaths.length === 0 && !isRepo(root)) {
+  // Repositories on other machines (remote.ts): listed in this machine's
+  // settings, since no folder here holds them. Each gets the folder the core
+  // keeps for it as its path, and is a repository's main checkout like any
+  // other, minus what only a local disk has (worktrees, a runtime).
+  const far = project.settings.remoteRepos
+  remote.keepOnly(projectId, new Set(far.map((r) => r.id)))
+  for (const r of far) {
+    const path = remote.mount(projectId, r)
+    const id = stableId('ws', path)
+    if (seen.has(id)) continue
+    seen.add(id)
+    const prev = workspaces.get(id)
+    const ws: Workspace = {
+      id,
+      projectId,
+      kind: 'main',
+      name: r.name,
+      path,
+      repoName: r.name,
+      repo: path,
+      git: prev?.git ?? null,
+      runtime: null,
+      topicId: null,
+      groupId: null,
+      capabilities: [{ id: 'vcs', impl: 'git', source: 'detected' }],
+      agentSessions: [],
+      lease: null,
+      hasMemory: existsSync(join(path, '.cockpit', 'memory.md')),
+      lastProbedAt: prev?.lastProbedAt ?? 0,
+      diskBytes: null,
+      remote: { id: r.id, target: r.target, port: r.port, path: r.path, live: r.live, error: prev?.remote?.error ?? null },
+    }
+    workspaces.set(id, ws)
+    project.workspaceIds.push(id)
+    if (!prev) append({ type: 'workspace.discovered', projectId, workspaceId: id, payload: { path, kind: 'main', remote: r.target + ':' + r.path } })
+  }
+  // One that left the list leaves the registry: its folder here stays, so
+  // the reconcile's "is it still on disk" would never drop it.
+  for (const w of [...workspaces.values()]) {
+    if (w.projectId === projectId && w.remote && !seen.has(w.id)) workspaces.delete(w.id)
+  }
+
+  if (repoPaths.length === 0 && !isRepo(root) && !far.length) {
     // A folder with no repo at all is still a workspace (§7, dernier cas).
     addWorkspace(root, 'external', name)
   }
@@ -586,9 +680,11 @@ const listedBranch = new Map<string, string | null>()
 
 /** Second pass: worktrees have to be listed from a live repo. */
 async function discoverWorktrees(project: Project): Promise<void> {
+  // A remote repository's worktrees are folders of that machine: none of
+  // them is a checkout this core can open.
   const mains = project.workspaceIds
     .map((id) => workspaces.get(id)!)
-    .filter((w) => w && w.kind === 'main' && w.repo)
+    .filter((w) => w && w.kind === 'main' && w.repo && !w.remote)
 
   for (const main of mains) {
     const entries = await listWorktrees(main.path)
@@ -854,6 +950,7 @@ function addTopicRoots(project: Project): void {
 
 export async function probeWorkspace(id: string): Promise<Workspace> {
   const ws = requireWorkspace(id)
+  if (ws.remote) return probeRemote(ws)
   ws.git = ws.repo ? await probeGit(ws.path, baseOverride(ws.path)) : null
   if (ws.kind === 'main' && (await isWorktree(ws.path))) ws.kind = 'worktree'
   ws.runtime = await runtimeStateFor(ws)
@@ -867,6 +964,30 @@ export async function probeWorkspace(id: string): Promise<Workspace> {
   ws.lastProbedAt = Date.now()
   workspaces.set(id, ws)
   return ws
+}
+
+/**
+ * A repository on another machine: reached first, so a machine that does not
+ * answer keeps the state it last had and says why, rather than turning into a
+ * repository with no git at all. No runtime, no worktree check: neither is
+ * something this core can run or open there.
+ */
+async function probeRemote(ws: Workspace): Promise<Workspace> {
+  const r = ws.remote!
+  const m = remote.hostOf({ target: r.target, port: r.port, keyId: remoteKeyOf(ws) })
+  r.error = await remote.reach(m)
+  if (!r.error) ws.git = await probeGit(ws.path, baseOverride(ws.path))
+  ws.leases = leasesCovering(ws.path)
+  ws.lease = ws.leases[0] ?? null
+  ws.agentSessions = sessionsTouching(ws.path).map((s) => s.id)
+  ws.hasMemory = memoryWritten(memoryFileOf(ws))
+  ws.lastProbedAt = Date.now()
+  return ws
+}
+
+function remoteKeyOf(ws: Workspace): string | null {
+  const p = projects.get(ws.projectId)
+  return p?.settings.remoteRepos.find((x) => x.id === ws.remote?.id)?.keyId ?? null
 }
 
 /**
@@ -1077,6 +1198,9 @@ export async function refreshGit(id: string): Promise<Workspace | null> {
  * it — a plan, a topic being opened — hold a path and not a project.
  */
 export function baseOverride(path: string): string | null {
+  // A remote repository's folder is not under its project's root.
+  const far = remoteAt(path)
+  if (far) return projects.get(far.mount.projectId)?.settings.defaultBranch ?? null
   for (const p of projects.values()) {
     if (path === p.root || path.startsWith(p.root + '/')) return p.settings.defaultBranch
   }

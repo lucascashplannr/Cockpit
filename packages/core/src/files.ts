@@ -6,6 +6,7 @@ import { safeResolve } from './config.js'
 import { allProjects, allWorkspaces, requireWorkspace, workspaceForPath } from './registry.js'
 import { statusMap, trackedFiles } from './git.js'
 import { recordTouch } from './journal.js'
+import * as remote from './remote.js'
 
 /**
  * §13 rule 1 — the interface has no filesystem. Everything it can see about
@@ -55,6 +56,10 @@ export function repoOf(ws: Workspace, full: string): Workspace | null {
 
 export async function list(workspaceId: string, rel: string): Promise<FileEntry[]> {
   const ws = requireWorkspace(workspaceId)
+  if (ws.remote) {
+    // Marks keyed by path in the repository, which is what a listing there names.
+    return remote.list(ws.path, rel, await statusMap(ws.path))
+  }
   const dir = safeResolve(ws.path, rel || '.')
   // From a folder, the marks of whichever repository this directory is in.
   const repo = repoOf(ws, dir)
@@ -100,6 +105,7 @@ function looksBinary(buf: Buffer): boolean {
 
 export function read(workspaceId: string, rel: string) {
   const ws = requireWorkspace(workspaceId)
+  if (ws.remote) return remote.read(ws.path, rel)
   const full = safeResolve(ws.path, rel)
   const st = statSync(full)
   const buf = readFileSync(full)
@@ -137,6 +143,7 @@ export function readImage(workspaceId: string, rel: string) {
   const full = safeResolve(ws.path, rel)
   const mediaType = IMAGE_TYPES[rel.split('.').pop()?.toLowerCase() ?? '']
   if (!mediaType) throw new Error('not an image: ' + rel)
+  if (ws.remote) return remote.readImage(ws.path, rel, mediaType)
   const st = statSync(full)
   const data = st.size > MAX_IMAGE ? null : readFileSync(full).toString('base64')
   return { data, mediaType, bytes: st.size, mtimeMs: st.mtimeMs }
@@ -153,6 +160,12 @@ export function write(
   expectMtimeMs: number | null,
 ) {
   const ws = requireWorkspace(workspaceId)
+  if (ws.remote) {
+    return remote.write(ws.path, rel, content, expectMtimeMs).then((r) => {
+      if (r.ok) recordTouch(ws.id, rel, { kind: 'human' })
+      return r
+    })
+  }
   const full = safeResolve(ws.path, rel)
 
   if (expectMtimeMs !== null) {
@@ -181,6 +194,7 @@ export function write(
 export async function tracked(workspaceId: string): Promise<string[]> {
   const ws = requireWorkspace(workspaceId)
   if (!ws.repo) return []
+  if (ws.remote) return (await remote.files(ws.path)).filter((f) => !f.split('/').includes('.cockpit'))
   const owned = cockpitOwned(ws.path)
   return (await trackedFiles(ws.path)).filter((f) => !owned(f))
 }

@@ -2,7 +2,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { COMMIT_RULES_DEFAULTS, CONTEXT_LIMIT_DEFAULT, normalizeCommitRules, normalizeContextLimit } from '@cockpit/shared'
-import type { CommitRules, ProjectSettings } from '@cockpit/shared'
+import type { CommitRules, ProjectSettings, RemoteRepo } from '@cockpit/shared'
 
 /**
  * §15 — what lives on the machine, as opposed to in the repo: which workspaces
@@ -69,6 +69,7 @@ export const PROJECT_DEFAULTS: ProjectSettings = {
   repoMarks: {},
   skillsOff: [],
   landsOn: {},
+  remoteRepos: [],
 }
 
 /**
@@ -216,7 +217,33 @@ export function projectSettings(root: string): ProjectSettings {
     repoMarks: row?.settings?.repoMarks ?? PROJECT_DEFAULTS.repoMarks,
     skillsOff: row?.settings?.skillsOff ?? PROJECT_DEFAULTS.skillsOff,
     landsOn: row?.settings?.landsOn ?? PROJECT_DEFAULTS.landsOn,
+    remoteRepos: row?.settings?.remoteRepos ?? PROJECT_DEFAULTS.remoteRepos,
   }
+}
+
+/** Only what a remote repository needs, each field checked: the list is fed to `ssh`. */
+function cleanRemoteRepos(list: RemoteRepo[] | undefined): RemoteRepo[] {
+  const out: RemoteRepo[] = []
+  const names = new Set<string>()
+  for (const r of list ?? []) {
+    if (!r || typeof r !== 'object') continue
+    const name = String(r.name ?? '').trim()
+    const target = String(r.target ?? '').trim()
+    const path = String(r.path ?? '').trim()
+    if (!r.id || !name || names.has(name) || !target || target.startsWith('-') || /\s/.test(target) || !path) continue
+    names.add(name)
+    const port = Number(r.port)
+    out.push({
+      id: String(r.id),
+      name,
+      target,
+      port: Number.isInteger(port) && port > 0 && port < 65536 ? port : null,
+      path,
+      keyId: typeof r.keyId === 'string' && /^[\w-]+$/.test(r.keyId) ? r.keyId : null,
+      live: r.live === true,
+    })
+  }
+  return out
 }
 
 /** Up to three letters or digits, as typed — case is kept, so "v2" can stay "v2". */
@@ -252,6 +279,7 @@ export function setProjectSettings(root: string, patch: Partial<ProjectSettings>
     const lands: Record<string, string> = {}
     for (const [repo, b] of Object.entries(next.landsOn)) if (b?.trim()) lands[repo] = b.trim()
     next.landsOn = lands
+    next.remoteRepos = cleanRemoteRepos(next.remoteRepos)
     row.settings = {
       ...(next.defaultBranch ? { defaultBranch: next.defaultBranch } : {}),
       ...(Object.keys(guarded).length ? { protectedBranches: guarded } : {}),
@@ -262,6 +290,7 @@ export function setProjectSettings(root: string, patch: Partial<ProjectSettings>
       ...(Object.keys(marks).length ? { repoMarks: marks } : {}),
       ...(next.skillsOff.length ? { skillsOff: next.skillsOff } : {}),
       ...(Object.keys(lands).length ? { landsOn: lands } : {}),
+      ...(next.remoteRepos.length ? { remoteRepos: next.remoteRepos } : {}),
     }
     if (!Object.keys(row.settings!).length) delete row.settings
     out = next

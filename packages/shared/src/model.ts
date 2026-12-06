@@ -690,6 +690,43 @@ export interface Workspace {
   lastProbedAt: number
   /** Disk footprint, surfaced because it accumulates silently (§16). */
   diskBytes: number | null
+  /**
+   * A repository on another machine, reached over SSH by the core. `path` is
+   * then a folder the core keeps for it (its memory lives there), never the
+   * code: every git call, file read and shell goes to `remote.path` on
+   * `remote.target`. Absent for every checkout on the core's own disk.
+   */
+  remote?: WorkspaceRemote
+}
+
+/** Where a remote repository lives, and whether it could be reached last time. */
+export interface WorkspaceRemote {
+  id: string
+  /** `user@host` or a Host name from the core machine's ~/.ssh/config. */
+  target: string
+  port: number | null
+  /** The folder on that machine. */
+  path: string
+  /** Production: every command the agent runs there is asked first. */
+  live: boolean
+  /** Null when the last probe answered; the error otherwise. */
+  error: string | null
+}
+
+/**
+ * A repository on another machine, as a project's settings keep it. The SSH
+ * key is either the core machine's own (agent, ~/.ssh/config) or one saved in
+ * Cockpit (`keyId`, a 0600 file under COCKPIT_HOME/ssh/keys).
+ */
+export interface RemoteRepo {
+  id: string
+  /** Its name in the project, unique there. */
+  name: string
+  target: string
+  port: number | null
+  path: string
+  keyId: string | null
+  live: boolean
 }
 
 /**
@@ -922,6 +959,8 @@ export interface ProjectSettings {
    * complete the merge.
    */
   landsOn: Record<string, string>
+  /** Repositories on other machines, reached over SSH (`Workspace.remote`). */
+  remoteRepos: RemoteRepo[]
 }
 
 export interface Project {

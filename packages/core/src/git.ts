@@ -4,6 +4,7 @@ import type { BranchRef, GitOperation, GitState } from '@cockpit/shared'
 import { run, serialize } from './exec.js'
 import type { RunResult } from './exec.js'
 import { lockIn, lockState, removeLock } from './gitlock.js'
+import { remoteAt } from './remoteMap.js'
 import { append } from './journal.js'
 
 /** §3.4 — we probe, we do not remember. Nothing here is cached to disk. */
@@ -172,6 +173,10 @@ async function readSlot<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export function isRepo(path: string): boolean {
+  // A repository on another machine: its folder here is only where Cockpit
+  // keeps it (remoteMap.ts), and every git call in it goes over SSH.
+  const far = remoteAt(path)
+  if (far) return far.rel === ''
   const dotGit = join(path, '.git')
   if (!existsSync(dotGit)) return false
   // §10 — a worktree's .git is a FILE, not a directory. Both are valid repos.
@@ -180,6 +185,8 @@ export function isRepo(path: string): boolean {
 }
 
 export async function repoRoot(path: string): Promise<string | null> {
+  const far = remoteAt(path)
+  if (far) return far.mount.standIn
   const r = await git(path, ['rev-parse', '--show-toplevel'])
   return r.ok ? r.stdout.trim() : null
 }

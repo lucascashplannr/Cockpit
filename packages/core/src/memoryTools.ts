@@ -3,6 +3,7 @@ import type { Actor, Conversation } from '@cockpit/shared'
 import * as docsTools from './docsTools.js'
 import * as peersTools from './peersTools.js'
 import * as ticketTools from './ticketTools.js'
+import * as remoteTools from './remoteTools.js'
 import * as wrapTools from './wrapTools.js'
 import * as memory from './memory.js'
 import { getWorkspace } from './registry.js'
@@ -231,6 +232,8 @@ export function handle(
           ...peersTools.TOOLS,
           ...wrapTools.tools(),
           ...(ticketTools.available(c) ? ticketTools.TOOLS : []),
+          // §7 — a repository on another machine, which the engine's own tools cannot reach.
+          ...(remoteTools.available(c) ? remoteTools.TOOLS : []),
         ],
       })
     case 'tools/call': {
@@ -239,6 +242,7 @@ export function handle(
       if (peersTools.NAMES.includes(name)) return reply(peersTools.call(c, name, msg.params?.arguments ?? {}))
       if (wrapTools.NAMES.includes(name)) return reply(wrapTools.call(c, name, msg.params?.arguments ?? {}))
       if (ticketTools.NAMES.includes(name)) return ticketTools.call(c, name, msg.params?.arguments ?? {}).then(reply)
+      if (remoteTools.NAMES.includes(name)) return remoteTools.call(c, name, msg.params?.arguments ?? {}).then(reply)
       return reply(call(c, own, name, msg.params?.arguments ?? {}))
     }
     default:

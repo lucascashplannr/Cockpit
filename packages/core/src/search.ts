@@ -44,7 +44,8 @@ export async function text(opts: SearchOptions): Promise<{
     if (!ws) continue
 
     const remaining = max - hits.length
-    const found = eng === 'rg'
+    // On another machine only git is sure to be there, and it is what runs.
+    const found = eng === 'rg' && !ws.remote
       ? await ripgrep(ws.path, opts, remaining)
       : await gitGrep(ws.path, opts, remaining)
 

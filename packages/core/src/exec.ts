@@ -89,14 +89,38 @@ export function spawnable(
 }
 
 /**
+ * A command started in a folder that stands for a repository on another
+ * machine becomes an `ssh` line that runs it there (remote.ts). Null for
+ * every other folder, which is every folder until a remote repository exists.
+ */
+export type RemoteRoute = (
+  cmd: string,
+  args: string[],
+  cwd: string,
+  env: Record<string, string> | undefined,
+) => { command: string; args: string[] } | { refused: string } | null
+
+let remoteRoute: RemoteRoute | null = null
+
+/** Set once by remote.ts; exec.ts imports nothing of it, so there is no cycle. */
+export function setRemoteRoute(fn: RemoteRoute): void {
+  remoteRoute = fn
+}
+
+/**
  * §16 — "Aucun environnement de process journalisé": we pass the parent env
  * through but never write it to the journal.
  */
 export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolveRun) => {
-    const target = spawnable(cmd, args)
+    const routed = remoteRoute && opts.cwd ? remoteRoute(cmd, args, opts.cwd, opts.env) : null
+    if (routed && 'refused' in routed) {
+      resolveRun({ code: 1, stdout: '', stderr: '[cockpit] refused: ' + routed.refused, ok: false })
+      return
+    }
+    const target = routed ? spawnable(routed.command, routed.args) : spawnable(cmd, args)
     const spawnOpts: SpawnOptions = {
-      cwd: opts.cwd,
+      cwd: routed ? undefined : opts.cwd,
       env: { ...process.env, ...opts.env, GIT_TERMINAL_PROMPT: '0' },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: opts.windowsHide ?? true,

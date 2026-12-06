@@ -24,9 +24,12 @@ const selected = ref<string[]>([])
 const busy = ref(false)
 const nameInput = ref<HTMLInputElement | null>(null)
 
-/** Only main checkouts: a topic forks from them, it does not nest in one. */
+/**
+ * Only main checkouts: a topic forks from them, it does not nest in one. One
+ * on another machine is never in a topic: its branches would be made there.
+ */
 const repos = computed(() =>
-  state.workspaces.filter((w) => w.projectId === state.activeProjectId && w.kind === 'main' && w.repo),
+  state.workspaces.filter((w) => w.projectId === state.activeProjectId && w.kind === 'main' && w.repo && !w.remote),
 )
 
 /* ── §4 — the branch: a new one, or one that is already there ─────────────

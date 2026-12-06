@@ -5,6 +5,10 @@ import { loadConfig } from './config.js'
 import { getProject, requireWorkspace } from './registry.js'
 import { append } from './journal.js'
 import { integrationEnv, recorder, scan } from './terminalHistory.js'
+import * as remote from './remote.js'
+import { mountOf } from './remoteMap.js'
+import type { Mount } from './remoteMap.js'
+import { q, sshArgs } from './ssh.js'
 
 /**
  * §2 — "Il en embarque un, indispensable comme porte de sortie. Il ne remplace
@@ -100,9 +104,13 @@ export function open(
   let ws: { name: string; path: string }
   let workspaceId: string | null = null
   let projectId: string
+  let far: Mount | null = null
   if (target.workspaceId) {
     const w = requireWorkspace(target.workspaceId)
     ws = w
+    // A repository on another machine: the shell is that machine's, over SSH,
+    // opened in the repository the way a person would land there.
+    far = w.remote ? mountOf(w.path) : null
     workspaceId = w.id
     projectId = w.projectId
   } else {
@@ -114,8 +122,9 @@ export function open(
   const id = newId('term_')
   const file = shell ?? defaultShell()
 
-  const integration = integrationEnv(file, process.env)
-  const p = mod.spawn(file, shellArgs(file), {
+  const integration = far ? {} : integrationEnv(file, process.env)
+  const farHost = far ? remote.hostOf(far.repo) : null
+  const p = mod.spawn(far ? 'ssh' : file, farHost ? [...sshArgs(farHost, { tty: true }), 'cd ' + q(far!.repo.path) + ' && exec "${SHELL:-sh}" -l'] : shellArgs(file), {
     name: 'xterm-256color',
     cols,
     rows,

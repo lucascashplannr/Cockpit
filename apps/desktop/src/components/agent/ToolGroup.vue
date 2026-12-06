@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { asLocal } from './remoteTool.js'
 import { computed, ref } from 'vue'
 import { ChevronRight, CircleAlert, Hand, Zap } from '@lucide/vue'
 import type { PermissionMode } from '@cockpit/shared'
@@ -94,7 +95,7 @@ function plural(n: number, one: string, many = one + 's'): string {
 const summary = computed(() => {
   const parts: string[] = []
   const count = (has: (t: string) => boolean): number =>
-    props.calls.filter((c) => has(c.tool)).length
+    props.calls.filter((c) => has(asLocal(c.tool))).length
 
   const created = count((t) => WRITES.has(t))
   if (created) parts.push('created ' + plural(created, 'file'))
@@ -102,7 +103,7 @@ const summary = computed(() => {
   const edited = count((t) => EDITS.has(t))
   if (edited) parts.push('edited ' + plural(edited, 'file'))
 
-  const ran = props.calls.filter((c) => c.tool === 'Bash')
+  const ran = props.calls.filter((c) => asLocal(c.tool) === 'Bash')
   if (ran.length) {
     // The failure count rides on the phrase it belongs to rather than only on
     // the badge at the end: "ran 26 commands (1 failed)" says which of the
@@ -145,8 +146,8 @@ const stat = computed(() => {
   let del = 0
   for (const c of props.calls) {
     const s = (k: string): string => (typeof c.input[k] === 'string' ? (c.input[k] as string) : '')
-    if (c.tool === 'Write') add += s('content').split('\n').length
-    else if (EDITS.has(c.tool)) {
+    if (asLocal(c.tool) === 'Write') add += s('content').split('\n').length
+    else if (EDITS.has(asLocal(c.tool))) {
       const from = s('old_string')
       const to = s('new_string')
       if (from) del += from.split('\n').length

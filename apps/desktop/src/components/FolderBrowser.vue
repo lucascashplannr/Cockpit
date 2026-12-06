@@ -27,7 +27,7 @@ async function go(to?: string | null) {
   loading.value = true
   failed.value = ''
   try {
-    const l = await client.call('host.browse', { path: to ?? null })
+    const l = pick.value?.list ? await pick.value.list(to ?? null) : await client.call('host.browse', { path: to ?? null })
     listing.value = l
     path.value = l.asked ?? l.path
   } catch (e) {
@@ -61,7 +61,7 @@ function cancel() {
 <template>
   <DialogShell v-if="pick" :title="pick.opts.title ?? 'Choose a folder'" :width="600" :height="560" @close="cancel">
     <template #head>
-      <span class="on" title="These are the server's folders, not this machine's">on {{ hostName() }}</span>
+      <span class="on" title="These are that machine's folders, not this one's">on {{ pick.on ?? hostName() }}</span>
     </template>
 
     <div class="browse">

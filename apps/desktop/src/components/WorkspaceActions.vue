@@ -472,7 +472,7 @@ async function undo() {
       <button v-if="preview && preview.kind === 'url'" @click="openPreview">
         <AppWindow /> Open the preview
       </button>
-      <button @click="openIde">
+      <button v-if="!w?.remote" @click="openIde">
         <FileCode /> Open in the editor <span class="kb">O</span>
       </button>
       <!-- Only while neither chevron above offers its own way in: a repository

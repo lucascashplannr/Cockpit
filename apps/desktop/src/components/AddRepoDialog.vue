@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { CloudDownload, FolderGit2, FolderOpen, FolderPlus, TriangleAlert } from '@lucide/vue'
+import { CloudDownload, FolderOpen, FolderPlus, Server, TriangleAlert } from '@lucide/vue'
 import type { AddRepoSource, FolderInfo, NewProjectSource } from '@cockpit/shared'
 import { folderSafe, parseRemote } from '@cockpit/shared'
 import DialogShell from './DialogShell.vue'
 import RepoPicker from './RepoPicker.vue'
+import RemoteRepoForm from './RemoteRepoForm.vue'
 import { addRepo, addingRepoTo, client, pickFolder, remoteCore, state } from '../core/store.js'
 
 /**
@@ -24,7 +25,8 @@ import { addRepo, addingRepoTo, client, pickFolder, remoteCore, state } from '..
  * folder it moves into is a field rather than a default.
  */
 
-type Mode = NewProjectSource['kind']
+/** The three ways a repository comes onto this disk, and one that stays on another machine. */
+type Mode = NewProjectSource['kind'] | 'ssh'
 
 const project = computed(() => addingRepoTo.value)
 
@@ -44,6 +46,9 @@ const branch = ref('')
 const wrapAs = ref('')
 
 const remote = computed(() => (mode.value === 'clone' ? parseRemote(url.value) : null))
+const sshForm = ref<InstanceType<typeof RemoteRepoForm> | null>(null)
+const sshReady = computed(() => !!sshForm.value?.canAdd)
+const sshBusy = computed(() => !!sshForm.value?.busy)
 
 /* ── what the core says is on disk ───────────────────────────────────────
  * §13 rule 1 — the window has no filesystem. It asks about the project root
@@ -205,7 +210,7 @@ async function browseFolder() {
 }
 
 function close() {
-  if (!busy.value) state.addRepoProjectId = null
+  if (!busy.value && !sshBusy.value) state.addRepoProjectId = null
 }
 
 function sourceOf(): AddRepoSource {
@@ -217,6 +222,10 @@ function sourceOf(): AddRepoSource {
 }
 
 async function submit() {
+  if (mode.value === 'ssh') {
+    await sshForm.value?.submit()
+    return
+  }
   if (!canAdd.value || !project.value) return
   busy.value = true
   await addRepo({
@@ -236,11 +245,12 @@ const MODES: { kind: Mode; label: string; icon: typeof FolderPlus; tip: string }
   { kind: 'scratch', label: 'New', icon: FolderPlus, tip: 'A new folder, git init, one commit' },
   { kind: 'folder', label: remoteCore ? 'From the server' : 'From this machine', icon: FolderOpen, tip: remoteCore ? 'Move a folder already on the server in' : 'Move a folder already on this machine in' },
   { kind: 'clone', label: 'Clone', icon: CloudDownload, tip: 'Clone it in beside the others' },
+  { kind: 'ssh', label: 'Over SSH', icon: Server, tip: 'It stays on another machine, a VPS for one, and is worked on there' },
 ]
 </script>
 
 <template>
-  <DialogShell v-if="project" title="Add a repository" :dismissible="!busy" @close="close">
+  <DialogShell v-if="project" title="Add a repository" :dismissible="!busy && !sshBusy" @close="close">
     <template #title>
       Add a repository <span class="to">to {{ project.name }}</span>
     </template>
@@ -252,24 +262,13 @@ const MODES: { kind: Mode; label: string; icon: typeof FolderPlus; tip: string }
         </button>
       </div>
 
+      <!-- On another machine: its own questions, nothing about this disk. -->
+      <RemoteRepoForm v-if="mode === 'ssh'" ref="sshForm" :project-id="project.id" />
+
       <!-- The one question each way in asks first. -->
-      <div v-if="mode === 'clone'" class="field">
+      <div v-else-if="mode === 'clone'" class="field">
         <label class="lbl" for="add-url" title="Private ones use the credentials this machine already has">Repository</label>
-        <input
-          id="add-url"
-          v-model="url"
-          class="input mono"
-          spellcheck="false"
-          autocomplete="off"
-          placeholder="owner/repo, or any git URL"
-          @keydown.enter="submit"
-        />
-        <span v-if="remote" class="hint">
-          <FolderGit2 />
-          <code class="mono">{{ remote.owner ? remote.owner + '/' : '' }}{{ remote.repo }}</code>
-          <span>on {{ remote.host }}</span>
-        </span>
-        <RepoPicker v-model="url" />
+        <RepoPicker id="add-url" v-model="url" placeholder="owner/repo, or any git URL" @enter="submit" />
       </div>
 
       <div v-else-if="mode === 'folder'" class="field">
@@ -284,6 +283,7 @@ const MODES: { kind: Mode; label: string; icon: typeof FolderPlus; tip: string }
       </div>
 
       <!-- The layout's one hard case. -->
+      <template v-if="mode !== 'ssh'">
       <div v-if="needsWrap" class="wrap-block">
         <p class="note warn">
           <TriangleAlert />
@@ -330,12 +330,23 @@ const MODES: { kind: Mode; label: string; icon: typeof FolderPlus; tip: string }
       </div>
 
       <p v-if="problem" class="note bad"><TriangleAlert />{{ problem }}</p>
+      </template>
     </div>
 
     <template #foot>
       <span class="grow" />
-      <button class="btn ghost" :disabled="busy" @click="close">Cancel</button>
+      <button class="btn ghost" :disabled="busy || sshBusy" @click="close">Cancel</button>
       <button
+        v-if="mode === 'ssh'"
+        class="btn primary"
+        :disabled="!sshReady"
+        title="Checked again over SSH before it is added"
+        @click="submit"
+      >
+        {{ sshBusy ? 'Adding…' : 'Add' }}
+      </button>
+      <button
+        v-else
         class="btn primary"
         :disabled="!canAdd"
         :title="mode === 'clone' ? 'Nothing is kept if the clone fails' : needsWrap ? 'If any step fails, the move is taken back' : ''"
@@ -360,7 +371,7 @@ const MODES: { kind: Mode; label: string; icon: typeof FolderPlus; tip: string }
 .grow { flex: 1; }
 
 .seg.wide { display: flex; }
-.seg.wide > button { flex: 1; justify-content: center; gap: 7px; height: 28px; font-size: var(--fs-sm); }
+.seg.wide > button { flex: 1; justify-content: center; gap: 7px; height: 28px; font-size: var(--fs-sm); white-space: nowrap; min-width: 0; }
 .seg.wide > button .lucide { width: 14px; height: 14px; }
 
 .pair { display: flex; gap: 12px; }

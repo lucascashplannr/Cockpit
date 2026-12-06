@@ -57,6 +57,7 @@ export async function place(projectId: string, workspaceIds: string[], name: str
   for (const id of workspaceIds) {
     const w = registry.getWorkspace(id)
     if (!w || w.projectId !== p.id || w.kind !== 'main') throw new Error('not a repository of ' + p.name)
+    if (w.remote) throw new Error(w.name + ' is on another machine: it has no folder here to move')
     if (resolve(w.path) === resolve(p.root)) throw new Error(w.name + ' is the project itself')
     const to = join(into, basename(w.path))
     if (resolve(to) === resolve(w.path)) continue

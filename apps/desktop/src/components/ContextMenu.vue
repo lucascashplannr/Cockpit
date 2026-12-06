@@ -2,14 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Archive, CirclePlay, CircleStop, Copy, FileCode, FolderGit2, FolderInput, FolderOutput, FolderOpen, FolderPen, FolderPlus,
-  GitBranch, Info, Layers, MessageSquarePlus, PenLine, Settings, ShieldCheck, ShieldOff, SlidersHorizontal, Stamp, Trash2, Unlink,
+  GitBranch, Info, Layers, MessageSquarePlus, PenLine, Settings, ShieldAlert, ShieldCheck, ShieldOff, SlidersHorizontal, Stamp, Trash2, Unlink,
 } from '@lucide/vue'
 import { attentionIcon } from './agent/attention.js'
 import { markIcon } from './agent/mark.js'
 import {
   addRepoTo, adoptTopic, attentionOf, askDeleteTopic, askTrashProject, askUngroup, askUntrackProject, askUntrackRepo, closeTopic, groupRepos, isBranchProtected, isBusy, isRepoGroup,
   markThreadRead, markThreadUnread, newConversationOn, openDeclarations, openProjectDeclarations, openMarkDialog, readThreadOn, revealLabel, selectProject, setBranchProtected, startTopic, state,
-  stopTopic, toast, toggleWorkspaceRuntime, openIn, remoteCore,
+  stopTopic, toast, toggleWorkspaceRuntime, openIn, remoteCore, updateRemoteRepo,
 } from '../core/store.js'
 
 /**
@@ -275,6 +275,19 @@ function newTopicOn(projectId: string) {
         </button>
       </template>
       <span class="rule" />
+      <!-- On another machine: nothing of it is on this disk to open. -->
+      <template v-if="ws.remote">
+        <button
+          title="Production: every command an agent runs there is asked first"
+          @click="act(() => updateRemoteRepo(ws!.projectId, ws!.remote!.id, { live: !ws!.remote!.live }))"
+        >
+          <ShieldAlert /> {{ ws.remote.live ? 'No longer Live' : 'Mark as Live' }}
+        </button>
+        <button @click="act(() => copyPath(ws!.remote!.target + ':' + ws!.remote!.path))">
+          <Copy /> Copy the address
+        </button>
+      </template>
+      <template v-else>
       <button
         @click="act(() => openIn(ws!.id, 'ide'))"
       >
@@ -289,6 +302,7 @@ function newTopicOn(projectId: string) {
       <button @click="act(() => copyPath(ws!.path))">
         <Copy /> Copy the path
       </button>
+      </template>
       <span class="rule" />
       <button @click="act(() => (state.detailsFor = { kind: 'workspace', id: ws!.id }))">
         <Info /> Details…
@@ -297,7 +311,7 @@ function newTopicOn(projectId: string) {
         <!-- §8 — on the repositories of the project, not on a branch's
              worktree: a declaration belongs to the repository, and every
              worktree of it already runs what the repository declares. -->
-        <button @click="act(() => openDeclarations(repo!.repoName))">
+        <button v-if="!repo.remote" @click="act(() => openDeclarations(repo!.repoName))">
           <SlidersHorizontal /> Commands &amp; servers…
         </button>
         <!-- §16 — the one rule set per repository. Its patterns (`release/*`)
@@ -309,6 +323,7 @@ function newTopicOn(projectId: string) {
         <template v-if="!isProjectRoot">
           <!-- §4 — a group is a folder, so each of these moves this one. -->
           <span class="rule" />
+          <template v-if="!repo.remote">
           <button
             v-for="g in groupsElsewhere"
             :key="g.id"
@@ -323,6 +338,7 @@ function newTopicOn(projectId: string) {
             <FolderPlus /> New group…
           </button>
           <span class="rule" />
+          </template>
           <!-- Cockpit forgets it; every file stays. Not red: nothing is lost. -->
           <button @click="act(() => askUntrackRepo(repo!.projectId, repo!.id))">
             <Unlink /> Remove from Cockpit…

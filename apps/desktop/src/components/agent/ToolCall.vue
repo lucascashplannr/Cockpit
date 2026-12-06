@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { asLocal, isRemoteTool } from './remoteTool.js'
 import { computed, ref } from 'vue'
 import {
   ChevronRight, CircleAlert, FileCode, FilePen, FilePlus, Hand, ListChecks, Search,
@@ -62,8 +63,12 @@ const orphan = computed(() => !props.result && props.live === false)
 const failed = computed(() => props.denied || !!props.result?.isError)
 
 /** The line under the title: the one fact that names *this* call. */
+/** A remote tool is drawn as the verb it stands for (remoteTool.ts). */
+const kind = computed(() => asLocal(props.tool))
+const farRepo = computed(() => (isRemoteTool(props.tool) ? str('repo') : ''))
+
 const subject = computed(() => {
-  switch (props.tool) {
+  switch (kind.value) {
     case 'Bash':
       return str('command')
     case 'Read':
@@ -96,7 +101,7 @@ const ICONS: Record<string, unknown> = {
   Grep: Search,
   TodoWrite: ListChecks,
 }
-const icon = computed(() => ICONS[props.tool] ?? Terminal)
+const icon = computed(() => ICONS[kind.value] ?? Terminal)
 
 /* ── an edit, as the change it is ─────────────────────────────────────────
  *
@@ -106,14 +111,14 @@ const icon = computed(() => ICONS[props.tool] ?? Terminal)
  * boundaries would show something subtly other than what happened.
  */
 const edit = computed(() => {
-  if (props.tool === 'Edit') {
+  if (kind.value === 'Edit') {
     const from = str('old_string')
     const to = str('new_string')
     if (!from && !to) return null
     return { from: from.split('\n'), to: to.split('\n') }
   }
   // A Write is all addition, and reads as one.
-  if (props.tool === 'Write') {
+  if (kind.value === 'Write') {
     const c = str('content')
     return c ? { from: [], to: c.split('\n') } : null
   }
@@ -167,7 +172,7 @@ const expandable = computed(
   <div class="tc" :class="{ failed, pending }">
     <button class="head" :class="{ flat: !expandable }" :disabled="!expandable" @click="open = !open">
       <span class="ic"><component :is="icon" class="sm" /></span>
-      <span class="name">{{ tool }}</span>
+      <span class="name">{{ kind }}<template v-if="farRepo"> on {{ farRepo }}</template></span>
       <span class="subj mono">{{ subject }}</span>
       <span class="grow" />
       <span v-if="denied" class="tag warn"><Hand class="xs" /> refused</span>

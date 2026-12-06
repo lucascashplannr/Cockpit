@@ -5,6 +5,7 @@ import { COCKPIT_HOME } from './config.js'
 import { getDb } from './db.js'
 import { git } from './git.js'
 import { append } from './journal.js'
+import * as remote from './remote.js'
 
 /**
  * §16 — "Bouton d'annulation", backed by something that can actually undo the
@@ -52,10 +53,24 @@ function storeFor(workspaceId: string): string {
  * without one, and reading it from the user's git config would put their name
  * on snapshots they did not ask for.
  */
+/**
+ * Whether the shadow store is there. For a repository on another machine it
+ * is kept on that machine (remote.ts maps the path) and cannot be looked at
+ * from here: it is taken to exist, and a git call that finds it missing says so.
+ */
+function hasStore(dir: string, cwd: string): boolean {
+  return remote.isRemote(cwd) || existsSync(join(dir, 'HEAD'))
+}
+
+/** Stores made on other machines during this run, so each is made once. */
+const farStores = new Set<string>()
+
 async function ensureStore(workspaceId: string, cwd: string): Promise<string> {
   const dir = storeFor(workspaceId)
-  if (existsSync(join(dir, 'HEAD'))) return dir
-  mkdirSync(storeRoot(), { recursive: true })
+  const far = remote.isRemote(cwd)
+  if (far ? farStores.has(dir) : existsSync(join(dir, 'HEAD'))) return dir
+  if (far) farStores.add(dir)
+  else mkdirSync(storeRoot(), { recursive: true })
   await git(cwd, ['init', '--bare', '--quiet', dir], 60_000)
   for (const [k, v] of [
     ['core.bare', 'false'],
@@ -262,7 +277,7 @@ export async function preview(
   for (const cp of forTurn(sessionId, turnId)) {
     if (!existsSync(cp.path)) continue
     const dir = storeFor(cp.workspaceId)
-    if (!existsSync(join(dir, 'HEAD'))) continue
+    if (!hasStore(dir, cp.path)) continue
     await shadow(dir, cp.path, ['add', '-A'])
     const d = await shadow(dir, cp.path, ['-c', 'core.quotePath=false', 'diff', '--numstat', '--no-renames', '--cached', cp.commit])
     if (!d.ok) continue
@@ -374,7 +389,7 @@ export async function revert(
       continue
     }
     const dir = storeFor(cp.workspaceId)
-    if (!existsSync(join(dir, 'HEAD'))) {
+    if (!hasStore(dir, cp.path)) {
       failures.push(cp.workspaceId + ': its snapshot store is gone')
       continue
     }
@@ -418,7 +433,10 @@ export async function revert(
         failures.push(cp.workspaceId + ': ' + failed)
         continue
       }
-      for (const c of mine) if (c.status === 'A') rmSync(join(cp.path, c.path), { force: true })
+      const created = mine.filter((c) => c.status === 'A').map((c) => c.path)
+      if (remote.isRemote(cp.path)) {
+        if (created.length) await remote.remove(cp.path, created)
+      } else for (const c of created) rmSync(join(cp.path, c), { force: true })
     }
     restored++
 
@@ -470,7 +488,7 @@ export async function prune(retentionDays: number): Promise<number> {
     .all(cutoff) as Row[]
   for (const r of rows) {
     const dir = storeFor(r.workspace_id)
-    if (existsSync(join(dir, 'HEAD')) && existsSync(r.path))
+    if (existsSync(r.path) && hasStore(dir, r.path))
       await shadow(dir, r.path, ['update-ref', '-d', 'refs/cockpit/' + r.id])
   }
   if (rows.length) getDb().prepare('DELETE FROM checkpoints WHERE created_at < ?').run(cutoff)
