@@ -2,7 +2,7 @@ import { join, relative, resolve, sep } from 'node:path'
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
-  CLOSE_TOKEN_REFUSED, MEMORIZE_PROMPT, MEMORY_NEW, MEMORY_OFF, PROJECT_MEMORY, PROTOCOL_VERSION, contractText, documentPrompt, handoffPrompt, isHandoff,
+  CLOSE_TOKEN_REFUSED, featureOn, MEMORIZE_PROMPT, MEMORY_NEW, MEMORY_OFF, PROJECT_MEMORY, PROTOCOL_VERSION, contractText, documentPrompt, handoffPrompt, isHandoff,
   groupMemoryId, isMemorize, normalizeCommitRules, normalizeContextLimit, normalizePortRange, topicMemoryId,
 } from '@cockpit/shared'
 import type {
@@ -505,7 +505,14 @@ const handlers: Record<string, Handler> = {
     return registry.allProjects().find((x) => x.id === p.projectId)
   },
   'project.settings': async (p: { projectId: string; patch: Partial<ProjectSettings> }) => {
+    // Servers running where they are being switched off stop with it: left up,
+    // they would run on with nothing in the window to show or stop them.
+    const wasUp = registry.allWorkspaces(p.projectId).filter((w) => w.runtime && w.runtime.status !== 'down' && w.runtime.status !== 'unknown')
     const project = registry.setSettings(p.projectId, p.patch)
+    for (const w of wasUp) {
+      if (featureOn(project.settings, w.repoName, 'servers')) continue
+      await runtime.down(w).catch(() => null)
+    }
     // The base a workspace reports is probed, and a new override only reaches
     // it on the next probe — so a base changed here would have been true in the
     // config and stale on every badge until something else moved.

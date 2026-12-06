@@ -234,14 +234,16 @@ function onKey(e: KeyboardEvent) {
   // these, so the keystroke must not fire a plan guaranteed to fail. The
   // conflict panel has the three that do apply.
   const midOperation = !!w.git?.operation
+  // No git to act on (none, or switched off for it): neither verb exists.
+  const noGit = !w.git
 
   // Single-key verbs, no modifier: the budget in §12 is one click, and a
   // keystroke is cheaper than a click.
   if (!meta && !e.altKey) {
-    if (e.key === 'r' && !midOperation) {
+    if (e.key === 'r' && !midOperation && !noGit) {
       e.preventDefault()
       void requestPlan(w.id, 'rebase')
-    } else if (e.key === 'p' && !midOperation) {
+    } else if (e.key === 'p' && !midOperation && !noGit) {
       e.preventDefault()
       void requestPlan(w.id, 'push')
     } else if (e.key === 'o') {

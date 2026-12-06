@@ -1,6 +1,6 @@
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
-import { hasMemoryEntries, protectedPatterns, stableId } from '@cockpit/shared'
+import { featuresOff, hasMemoryEntries, protectedPatterns, stableId } from '@cockpit/shared'
 import type {
   Capability, ManifestV1, ProjectSettings, RemoteRepo, Setup, Topic, Project, Workspace, WorkspaceDetails,
 } from '@cockpit/shared'
@@ -591,7 +591,9 @@ function buildProject(root: string): Project {
       hasMemory: existsSync(join(path, '.cockpit', 'memory.md')),
       lastProbedAt: prev?.lastProbedAt ?? 0,
       diskBytes: prev?.diskBytes ?? null,
+      off: featuresOff(project.settings, repoName),
     }
+    if (ws.off!.includes('servers')) ws.runtime = null
     workspaces.set(id, ws)
     project.workspaceIds.push(id)
     if (!prev) append({ type: 'workspace.discovered', projectId, workspaceId: id, payload: { path, kind } })
@@ -644,6 +646,7 @@ function buildProject(root: string): Project {
       lastProbedAt: prev?.lastProbedAt ?? 0,
       diskBytes: null,
       remote: { id: r.id, target: r.target, port: r.port, path: r.path, live: r.live, error: prev?.remote?.error ?? null },
+      off: featuresOff(project.settings, r.name),
     }
     workspaces.set(id, ws)
     project.workspaceIds.push(id)
@@ -698,6 +701,7 @@ async function discoverWorktrees(project: Project): Promise<void> {
         project.workspaceIds.includes(id) || project.workspaceIds.push(id)
         // Its repository may have joined or left a group since.
         known.groupId = main.groupId ?? null
+        known.off = featuresOff(project.settings, known.repoName)
         continue
       }
       const ws: Workspace = {
@@ -721,6 +725,7 @@ async function discoverWorktrees(project: Project): Promise<void> {
         hasMemory: existsSync(join(entry.path, '.cockpit', 'memory.md')),
         lastProbedAt: 0,
         diskBytes: null,
+        off: featuresOff(project.settings, basename(main.path)),
       }
       workspaces.set(id, ws)
       project.workspaceIds.push(id)
@@ -953,7 +958,8 @@ export async function probeWorkspace(id: string): Promise<Workspace> {
   if (ws.remote) return probeRemote(ws)
   ws.git = ws.repo ? await probeGit(ws.path, baseOverride(ws.path)) : null
   if (ws.kind === 'main' && (await isWorktree(ws.path))) ws.kind = 'worktree'
-  ws.runtime = await runtimeStateFor(ws)
+  ws.off = featuresOff(projects.get(ws.projectId)?.settings, ws.repoName)
+  ws.runtime = ws.off.includes('servers') ? null : await runtimeStateFor(ws)
   ws.leases = leasesCovering(ws.path)
   ws.lease = ws.leases[0] ?? null
   ws.agentSessions = sessionsTouching(ws.path).map((s) => s.id)

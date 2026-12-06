@@ -32,7 +32,7 @@ import {
   saveThreadScroll, sendTurn, sessionsForScope, startAgentIn, startFresh, state, stopConversation, documentConversation,
   chooseMemory, deleteConversation, forgetMemoryChoice, memoryLabel, renameConversation, restoreConversation,
   threadScrollOf, toast, transcriptOf, pickThread, type ThreadScroll, answerPeers, openConversation, peerTitle,
-  MARK_WORDS, openMarkMenu, runAgentGit,
+  MARK_WORDS, openMarkMenu, runAgentGit, gitOff
 } from '../../core/store.js'
 import {
   AGENT_GIT_EVENT, COMMAND_ENGINES, QUESTION_TOOL, anchorOf, anchorsIn, canonicalSection, commandIn, commandOff, conversationRef, isDocument, isHandoff, isMemorize,
@@ -1412,7 +1412,7 @@ const gitTarget = computed(() => {
   const g = shownWrap.value?.git
   const s = selected.value
   if (!g || !s) return null
-  const ws = state.workspaces.filter((w) => s.workspaceIds.includes(w.id) && w.repo && w.kind !== 'group')
+  const ws = state.workspaces.filter((w) => s.workspaceIds.includes(w.id) && w.repo && !gitOff(w) && w.kind !== 'group')
   // Named however the agent wrote it: the folder name, the checkout's name, or
   // its whole path (which is what it sees). The core matches the same ways.
   const base = (p: string) => p.replace(/\/+$/, '').split('/').pop() ?? p

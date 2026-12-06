@@ -6,7 +6,7 @@ import ServerSwitch from './ServerSwitch.vue'
 import type { ListGroup } from '../core/store.js'
 import {
   busyAmong, busyVerb, busyWord, pushCount, pushTopic, rebaseTopic, rerunTopicSetup, showSetupLog, state,
-  askMergePr, landingTarget, openPrPage, prBusy, prStatus, refreshReview, sendTopic, topicStops,
+  askMergePr, landingTarget, openPrPage, prBusy, prStatus, refreshReview, sendTopic, topicStops, gitOff
 } from '../core/store.js'
 
 /**
@@ -53,7 +53,7 @@ const stopped = computed(() => (f.value ? topicStops(f.value.id).length > 0 : fa
  * checks, changes asked for, approved). Resolve brings the base in by merge
  * when it conflicts; Merge completes it, asked every time.
  */
-const repoIds = computed(() => ws.value.filter((w) => !!w.repo).map((w) => w.id))
+const repoIds = computed(() => ws.value.filter((w) => !!w.repo && !gitOff(w)).map((w) => w.id))
 /** A repository on neither host has nothing to open a request on: Send to stays. */
 const hostless = computed(() => {
   const rs = repoIds.value.map((id) => prStatus[id]).filter((r) => !!r)

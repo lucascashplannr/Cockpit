@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Archive, CirclePlay, CircleStop, Copy, FileCode, FolderGit2, FolderInput, FolderOutput, FolderOpen, FolderPen, FolderPlus,
-  GitBranch, Info, Layers, MessageSquarePlus, PenLine, Settings, ShieldAlert, ShieldCheck, ShieldOff, SlidersHorizontal, Stamp, Trash2, Unlink,
+  GitBranch, Info, Layers, MessageSquarePlus, PenLine, Settings, ShieldAlert, ShieldCheck, ShieldOff, SlidersHorizontal, Stamp, ToggleRight, Trash2, Unlink,
 } from '@lucide/vue'
 import { attentionIcon } from './agent/attention.js'
 import { markIcon } from './agent/mark.js'
@@ -311,8 +311,15 @@ function newTopicOn(projectId: string) {
         <!-- §8 — on the repositories of the project, not on a branch's
              worktree: a declaration belongs to the repository, and every
              worktree of it already runs what the repository declares. -->
-        <button v-if="!repo.remote" @click="act(() => openDeclarations(repo!.repoName))">
+        <button
+          v-if="!repo.remote && !(repo.off?.includes('commands') && repo.off?.includes('servers'))"
+          @click="act(() => openDeclarations(repo!.repoName))"
+        >
           <SlidersHorizontal /> Commands &amp; servers…
+        </button>
+        <!-- Its switches live in the project's sheet, a row per repository. -->
+        <button @click="act(() => (state.editingProjectId = repo!.projectId))">
+          <ToggleRight /> Features…
         </button>
         <!-- §16 — the one rule set per repository. Its patterns (`release/*`)
              are written out in project settings, a click further. -->

@@ -6,7 +6,7 @@ import type {
   CommitPreview, ConflictProposal, CoreStatus, ReviewStatus, Declaration, Declarations, DeclaredCommand, DeclaredServer, EngineOptions, GuessedServer, PermissionMode,
   DatabasePlan, DocsInfo, DocsOffer, DocsPage, DocsProposalSet, DocsSignals, ErasedMemory, MemorySummary, Topic,
   ApplyResult, FolderListing, NewProjectSource, PlanPreview, ProcessLog, Project, RevertPreviewEntry, SeedProposal,
-  GitState, LoadoutChoice, ProjectSettings, QuoteSource, RpcResult, SkillInfo, SkillWhere, RuntimeUpResult, ServerBoardRow, StashEntry, TicketMove, TicketRef, Workspace,
+  GitState, LoadoutChoice, ProjectSettings, RepoFeature, QuoteSource, RpcResult, SkillInfo, SkillWhere, RuntimeUpResult, ServerBoardRow, StashEntry, TicketMove, TicketRef, Workspace,
 } from '@cockpit/shared'
 import { anchorsIn, handleFor, matchesBranch, newId, protectedPatterns, slugify, splitPrompt } from '@cockpit/shared'
 import { CoreClient, CoreError } from './client.js'
@@ -754,6 +754,10 @@ export const client = new CoreClient(CORE_URL, {
  */
 function calm(list: Workspace[]): Workspace[] {
   return list.map((w) => {
+    // Git switched off for it (features.ts): drawn as a folder with no git,
+    // which every control already knows how to be. The core still has it, and
+    // still checks it before anything that could lose work.
+    if (w.git && w.off?.includes('git')) return { ...w, git: null }
     const g = w.git
     if (!g?.operation) return w
     return {
@@ -1543,14 +1547,14 @@ export const spanCode = computed<Workspace | null>(() => {
  * Null for a file in the folder itself, outside every one of them.
  */
 export function repoOfFile(w: Workspace, path: string): { ws: Workspace; path: string } | null {
-  if (w.repo) return { ws: w, path }
+  if (w.repo) return gitOff(w) ? null : { ws: w, path }
   const full = w.path + '/' + path
   let best: Workspace | null = null
   for (const x of state.workspaces) {
     if (!x.repo || x.kind === 'group' || !full.startsWith(x.path + '/')) continue
     if (!best || x.path.length > best.path.length) best = x
   }
-  return best ? { ws: best, path: full.slice(best.path.length + 1) } : null
+  return best && !gitOff(best) ? { ws: best, path: full.slice(best.path.length + 1) } : null
 }
 
 /** Of those, the one the Code and the Terminal are on: the one picked, else the first with something to read. */
@@ -3974,6 +3978,16 @@ export const selectedTopicGroup = computed<ListGroup | null>(() => {
   const id = selectedTopicId.value
   return id ? (workspaceGroups.value.find((g) => g.topicId === id) ?? null) : null
 })
+
+/** Switched off for this repository, or by its project (features.ts). */
+export function isOff(w: Workspace | null | undefined, f: RepoFeature): boolean {
+  return !!w?.off?.includes(f)
+}
+
+/** A repository whose git is not shown: what `w.repo` alone used to answer. */
+export function gitOff(w: Workspace | null | undefined): boolean {
+  return isOff(w, 'git')
+}
 
 /** §5 — asking whether a capability exists is how the UI decides to render
  *  anything at all. Absent means the control is not drawn (§3.9). */

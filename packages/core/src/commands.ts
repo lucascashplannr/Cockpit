@@ -56,6 +56,7 @@ function inputsOf(decl: CommandDecl): DeclaredCommand['inputs'] {
  * detected (`detectCapabilities`); this is commands catching up.
  */
 export function listCommands(ws: Workspace): DeclaredCommand[] {
+  if (ws.off?.includes('commands')) return []
   const declared = manifestFor(ws)?.commands
   if (!declared) return []
 
@@ -93,6 +94,7 @@ export async function runCommand(
   answers: Record<string, string> = {},
 ): Promise<CommandRunResult> {
   const ws = requireWorkspace(workspaceId)
+  if (ws.off?.includes('commands')) throw new Error('Commands are switched off for ' + ws.name + '.')
   const decl = manifestFor(ws)?.commands?.[name]
   if (!decl) return { ok: false, detail: 'no command named ' + name, touched: [], procId: null, cmd: '', cwd: '' }
 

@@ -88,8 +88,11 @@ export interface OpenTopicInput {
 
 function mains(projectId: string, only?: string[]): Workspace[] {
   // A topic is a worktree per repository, made on this disk: a repository on
-  // another machine is never one of its members.
-  const all = registry.allWorkspaces(projectId).filter((w) => w.kind === 'main' && w.repo && !w.remote)
+  // another machine is never one of its members, nor one with topics (or git)
+  // switched off (features.ts).
+  const all = registry
+    .allWorkspaces(projectId)
+    .filter((w) => w.kind === 'main' && w.repo && !w.remote && !w.off?.includes('topics'))
   if (!only?.length) return all
   const set = new Set(only)
   return all.filter((w) => set.has(w.id))

@@ -793,6 +793,8 @@ async function settle(
 }
 
 export async function up(ws: Workspace, names?: string[]): Promise<RuntimeUpResult> {
+  // Switched off for this repository (features.ts): nothing starts, whoever asks.
+  if (ws.off?.includes('servers')) throw new Error('Servers are switched off for ' + ws.name + '.')
   const rt = runtimeFor(ws)
   if (!rt) return upResult({ status: 'unknown', detail: 'no runtime for this workspace' })
 

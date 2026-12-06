@@ -16,7 +16,7 @@ import { paintDiff } from '../../core/editor.js'
 import { useFindKey, useTextFind } from '../../core/find.js'
 import {
   LAYOUT_DEFAULTS, LAYOUT_LIMITS, busyAmong, busyVerb, busyWord, gitBusy, commit, commitPreview, openCommits, discard, lastCommitMessage, discardTick, draftCommitMessage, cancelCommitDraft, commitBox, guard, layout, resetPlaceWidth,
-  activeProject, changeCount, pickSpanRepo, reviewSpan, shortName, saveLayout, savePlaceWidth, setColumnWidth, spanBoxKey, stash, stashList, toast, client, state, openIn, remoteCore,
+  activeProject, changeCount, pickSpanRepo, reviewSpan, shortName, saveLayout, savePlaceWidth, setColumnWidth, spanBoxKey, stash, stashList, toast, client, state, openIn, remoteCore, gitOff
 } from '../../core/store.js'
 
 /**
@@ -699,7 +699,7 @@ const elsewhere = computed(() => {
   const t = props.workspace.topicId
   if (!t) return []
   return state.workspaces
-    .filter((w) => w.topicId === t && w.id !== props.workspace.id && w.repo && w.kind !== 'group')
+    .filter((w) => w.topicId === t && w.id !== props.workspace.id && w.repo && !gitOff(w) && w.kind !== 'group')
     .map((w) => ({
       id: w.id,
       // On the topic its worktrees share its name; the repository tells them apart.

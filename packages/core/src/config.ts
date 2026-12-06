@@ -1,8 +1,8 @@
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { COMMIT_RULES_DEFAULTS, CONTEXT_LIMIT_DEFAULT, normalizeCommitRules, normalizeContextLimit } from '@cockpit/shared'
-import type { CommitRules, ProjectSettings, RemoteRepo } from '@cockpit/shared'
+import { COMMIT_RULES_DEFAULTS, CONTEXT_LIMIT_DEFAULT, normalizeCommitRules, normalizeContextLimit, REPO_FEATURES } from '@cockpit/shared'
+import type { CommitRules, FeatureSwitches, ProjectSettings, RemoteRepo } from '@cockpit/shared'
 
 /**
  * §15 — what lives on the machine, as opposed to in the repo: which workspaces
@@ -70,6 +70,8 @@ export const PROJECT_DEFAULTS: ProjectSettings = {
   skillsOff: [],
   landsOn: {},
   remoteRepos: [],
+  features: {},
+  repoFeatures: {},
 }
 
 /**
@@ -218,7 +220,16 @@ export function projectSettings(root: string): ProjectSettings {
     skillsOff: row?.settings?.skillsOff ?? PROJECT_DEFAULTS.skillsOff,
     landsOn: row?.settings?.landsOn ?? PROJECT_DEFAULTS.landsOn,
     remoteRepos: row?.settings?.remoteRepos ?? PROJECT_DEFAULTS.remoteRepos,
+    features: row?.settings?.features ?? PROJECT_DEFAULTS.features,
+    repoFeatures: row?.settings?.repoFeatures ?? PROJECT_DEFAULTS.repoFeatures,
   }
+}
+
+/** Only known switches, only booleans: anything else is "follow the level above". */
+function cleanSwitches(s: FeatureSwitches | undefined): FeatureSwitches {
+  const out: FeatureSwitches = {}
+  for (const f of REPO_FEATURES) if (typeof s?.[f] === 'boolean') out[f] = s[f]
+  return out
 }
 
 /** Only what a remote repository needs, each field checked: the list is fed to `ssh`. */
@@ -280,6 +291,13 @@ export function setProjectSettings(root: string, patch: Partial<ProjectSettings>
     for (const [repo, b] of Object.entries(next.landsOn)) if (b?.trim()) lands[repo] = b.trim()
     next.landsOn = lands
     next.remoteRepos = cleanRemoteRepos(next.remoteRepos)
+    next.features = cleanSwitches(next.features)
+    const perRepo: Record<string, FeatureSwitches> = {}
+    for (const [repo, sw] of Object.entries(next.repoFeatures ?? {})) {
+      const clean = cleanSwitches(sw)
+      if (repo && Object.keys(clean).length) perRepo[repo] = clean
+    }
+    next.repoFeatures = perRepo
     row.settings = {
       ...(next.defaultBranch ? { defaultBranch: next.defaultBranch } : {}),
       ...(Object.keys(guarded).length ? { protectedBranches: guarded } : {}),
@@ -291,6 +309,8 @@ export function setProjectSettings(root: string, patch: Partial<ProjectSettings>
       ...(next.skillsOff.length ? { skillsOff: next.skillsOff } : {}),
       ...(Object.keys(lands).length ? { landsOn: lands } : {}),
       ...(next.remoteRepos.length ? { remoteRepos: next.remoteRepos } : {}),
+      ...(Object.keys(next.features).length ? { features: next.features } : {}),
+      ...(Object.keys(perRepo).length ? { repoFeatures: perRepo } : {}),
     }
     if (!Object.keys(row.settings!).length) delete row.settings
     out = next

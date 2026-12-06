@@ -6,7 +6,7 @@ import {
 } from '@lucide/vue'
 import { parseTicketRef, slugify, ticketSlug } from '@cockpit/shared'
 import type { BranchRef, DatabasePlan, SeedProposal, TicketSummary, TicketsStatus, Workspace } from '@cockpit/shared'
-import { client, openTopic, previewDatabase, previewSeed, state } from '../core/store.js'
+import { client, openTopic, previewDatabase, previewSeed, state, isOff } from '../core/store.js'
 import BaseSelect from './BaseSelect.vue'
 import DialogShell from './DialogShell.vue'
 import TicketConnect from './TicketConnect.vue'
@@ -27,9 +27,17 @@ const nameInput = ref<HTMLInputElement | null>(null)
 /**
  * Only main checkouts: a topic forks from them, it does not nest in one. One
  * on another machine is never in a topic: its branches would be made there.
+ * Nor one with topics switched off (features.ts).
  */
 const repos = computed(() =>
-  state.workspaces.filter((w) => w.projectId === state.activeProjectId && w.kind === 'main' && w.repo && !w.remote),
+  state.workspaces.filter(
+    (w) => w.projectId === state.activeProjectId && w.kind === 'main' && w.repo && !w.remote && !isOff(w, 'topics'),
+  ),
+)
+
+/** Whether the project has repositories at all, so an empty list can say why. */
+const anyRepo = computed(() =>
+  state.workspaces.some((w) => w.projectId === state.activeProjectId && w.kind === 'main' && w.repo),
 )
 
 /* ── §4 — the branch: a new one, or one that is already there ─────────────
@@ -804,7 +812,8 @@ async function submit() {
             />
           </div>
         </div>
-        <span v-else class="help">No repository in this project.</span>
+        <!-- Some may be here and left out: on another machine, or topics off. -->
+        <span v-else class="help">{{ anyRepo ? 'No repository here can be in a topic.' : 'No repository in this project.' }}</span>
       </div>
 
       <div class="field">

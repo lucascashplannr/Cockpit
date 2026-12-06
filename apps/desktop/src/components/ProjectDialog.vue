@@ -2,11 +2,14 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { FolderOpen, ImagePlus, Plus, ShieldCheck, ShieldPlus, SlidersHorizontal, Trash2, TriangleAlert, X } from '@lucide/vue'
 import DialogShell from './DialogShell.vue'
+import FeatureSwitch from './FeatureSwitch.vue'
 import ProtectMenu from './ProtectMenu.vue'
 import {
   addRepoTo, askTrashProject, askUntrackProject, askUntrackRepo, editingProject, loadDeclarations, moveProject, openProjectDeclarations, pickFolder,
   derivedRepoMark, monogram, refreshDocs, renameProject, setDocsHome, setProjectSettings, state, toast, trackRepo,
 } from '../core/store.js'
+import { REPO_FEATURES, featureOn, projectFeatureOn } from '@cockpit/shared'
+import type { FeatureSwitches, RepoFeature } from '@cockpit/shared'
 
 /**
  * Everything you can do to a project as a project, rather than to the code in
@@ -39,6 +42,9 @@ const logo = ref<string | null>(null)
 const repoMarks = ref<Record<string, string>>({})
 /** §9 — the Docs home, as a folder: the core writes it as `{ repo, folder }`. */
 const docsPath = ref('')
+/** What is switched off, for the project and per repository (features.ts). Drafts until Save. */
+const features = ref<FeatureSwitches>({})
+const repoFeatures = ref<Record<string, FeatureSwitches>>({})
 /** Stepped out to add a repository — see `addRepository`. Up here because the watch below runs at once. */
 let addingRepo = false
 
@@ -61,6 +67,10 @@ watch(
     docsPath.value = linkedDocs(proj?.id)
     guarded.value = Object.fromEntries(
       Object.entries(proj?.settings.protectedBranches ?? {}).map(([k, v]) => [k, [...v]]),
+    )
+    features.value = { ...(proj?.settings.features ?? {}) }
+    repoFeatures.value = Object.fromEntries(
+      Object.entries(proj?.settings.repoFeatures ?? {}).map(([k, v]) => [k, { ...v }]),
     )
     moveFiles.value = true
     if (proj) void nextTick(() => nameInput.value?.focus())
@@ -86,6 +96,8 @@ const probedBase = computed(
 
 /** The repositories themselves — a topic's branch of one answers to its list. */
 const repos = computed(() => workspaces.value.filter((w) => w.kind === 'main' && w.repo))
+/** Those whose git is shown: protecting a branch nobody sees has no meaning. */
+const gitRepos = computed(() => repos.value.filter((w) => !w.off?.includes('git')))
 
 function protect(repo: string, branch: string) {
   const v = branch.trim()
@@ -111,9 +123,49 @@ const settingsChanged = computed(() => {
     normal(guarded.value) !== normal(s.protectedBranches ?? {}) ||
     (mark.value.trim() || null) !== (s.mark ?? null) ||
     logo.value !== (s.logo ?? null) ||
-    marksKey(repoMarks.value) !== marksKey(s.repoMarks ?? {})
+    marksKey(repoMarks.value) !== marksKey(s.repoMarks ?? {}) ||
+    switchesKey(features.value, repoFeatures.value) !== switchesKey(s.features ?? {}, s.repoFeatures ?? {})
   )
 })
+
+/* ── Features: what the project, and each repository in it, does without ── */
+
+const FEATURE_NAMES: Record<RepoFeature, string> = { git: 'Git', topics: 'Topics', commands: 'Commands', servers: 'Servers' }
+/** The draft, read the way the core will read it once saved. */
+const draft = computed(() => ({ features: features.value, repoFeatures: repoFeatures.value }))
+
+const switchesKey = (proj: FeatureSwitches, per: Record<string, FeatureSwitches>) =>
+  JSON.stringify([
+    REPO_FEATURES.map((f) => proj[f] ?? null),
+    Object.entries(per)
+      .map(([k, v]) => [k, REPO_FEATURES.map((f) => v[f] ?? null)] as const)
+      .filter(([, v]) => v.some((x) => x !== null))
+      .sort(([a], [b]) => a.localeCompare(b)),
+  ])
+
+function setProjectFeature(f: RepoFeature, v: boolean | undefined) {
+  const next = { ...features.value }
+  // On is the default: stored only as an Off.
+  if (v === false) next[f] = false
+  else delete next[f]
+  features.value = next
+}
+
+function setRepoFeature(repo: string, f: RepoFeature, v: boolean | undefined) {
+  const own = { ...(repoFeatures.value[repo] ?? {}) }
+  if (v === undefined) delete own[f]
+  else own[f] = v
+  repoFeatures.value = { ...repoFeatures.value, [repo]: own }
+}
+
+/** Why a cell cannot be on, or '' when it can. */
+function projectBlocked(f: RepoFeature): string {
+  return f === 'topics' && !projectFeatureOn(draft.value, 'git') ? 'Topics need git' : ''
+}
+function repoBlocked(r: (typeof repos.value)[number], f: RepoFeature): string {
+  if (r.remote && f !== 'git') return 'Not for a repository on another machine'
+  return f === 'topics' && !featureOn(draft.value, r.repoName, 'git') ? 'Topics need git' : ''
+}
 
 const marksKey = (m: Record<string, string>) =>
   JSON.stringify(Object.entries(m).map(([k, v]) => [k, v.trim().toLowerCase()]).filter(([, v]) => v).sort(([a], [b]) => a!.localeCompare(b!)))
@@ -285,6 +337,8 @@ async function save() {
         !(await setProjectSettings(proj.id, {
           defaultBranch: baseBranch.value.trim() || null,
           protectedBranches: guarded.value,
+          features: features.value,
+          repoFeatures: repoFeatures.value,
           mark: mark.value.trim() || null,
           logo: logo.value,
           repoMarks: Object.fromEntries(
@@ -465,6 +519,43 @@ async function browse() {
         </div>
       </div>
 
+      <!-- What the project and each repository do without (features.ts):
+           off hides it and the core refuses it; nothing on disk changes. A
+           repository follows the project until given its own answer. -->
+      <div v-if="repos.length" class="field">
+        <span class="lbl" title="Off hides it for that repository. Nothing on disk changes.">Features</span>
+        <div class="list ftable">
+          <div class="frow fhead">
+            <span />
+            <span v-for="f in REPO_FEATURES" :key="f" class="fh">{{ FEATURE_NAMES[f] }}</span>
+          </div>
+          <div class="frow">
+            <span class="rn">This project</span>
+            <span v-for="f in REPO_FEATURES" :key="f" class="fc">
+              <FeatureSwitch
+                :model-value="projectBlocked(f) ? false : (features[f] ?? true)"
+                :blocked="projectBlocked(f)"
+                :label="FEATURE_NAMES[f]"
+                @update:model-value="setProjectFeature(f, $event)"
+              />
+            </span>
+          </div>
+          <div v-for="r in repos" :key="r.id" class="frow">
+            <span class="rn mono" :title="r.path">{{ r.repoName }}</span>
+            <span v-for="f in REPO_FEATURES" :key="f" class="fc">
+              <FeatureSwitch
+                :model-value="repoFeatures[r.repoName]?.[f]"
+                :inherited="projectFeatureOn(draft, f)"
+                follows
+                :blocked="repoBlocked(r, f)"
+                :label="FEATURE_NAMES[f] + ' in ' + r.repoName"
+                @update:model-value="setRepoFeature(r.repoName, f, $event)"
+              />
+            </span>
+          </div>
+        </div>
+      </div>
+
       <!-- §8 — what this project runs, written into cockpit.yaml. The only
            place a project with nothing declared yet gets its first server. -->
       <div class="field">
@@ -511,10 +602,10 @@ async function browse() {
            what is protected on it and + for another, picked from the
            repository's branches as the branch chip picks one. The base, when it is
            not protected yet, is offered as a dashed chip, one click. -->
-      <div v-if="repos.length" class="field">
+      <div v-if="gitRepos.length" class="field">
         <span class="lbl" title="Cockpit won't commit on these, and only pushes to them what arrives through Send to.">Protected branches</span>
         <div class="list">
-          <div v-for="r in repos" :key="r.id" class="lrow prow">
+          <div v-for="r in gitRepos" :key="r.id" class="lrow prow">
             <span class="rn mono">{{ r.repoName }}</span>
             <div class="pchips">
               <span v-for="b in guarded[r.repoName] ?? []" :key="b" class="pchip mono">
@@ -700,6 +791,19 @@ async function browse() {
 
 /* A protected branch: a shield, its name, and the way to take it off. */
 .prow { padding-top: 6px; padding-bottom: 6px; }
+.ftable .frow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(4, 76px);
+  align-items: center;
+  min-height: 38px;
+  padding: 0 6px 0 12px;
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+.ftable .frow + .frow { border-top: 1px solid var(--line-soft); }
+.ftable .fhead { min-height: 28px; color: var(--text-dim); font-size: var(--fs-xs); }
+.ftable .fh, .ftable .fc { display: flex; justify-content: center; }
+.ftable .rn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The name keeps its width; the chips take what is left and wrap in it. */
 .prow .rn { flex: none; max-width: 50%; }
 .pchips { flex: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; min-width: 0; }

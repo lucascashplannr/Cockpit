@@ -171,8 +171,11 @@
 /*
  * 2.51 — Repositories on another machine: `remote.*`, `Workspace.remote`,
  * `ProjectSettings.remoteRepos`.
+ *
+ * 2.52 — Feature switches per project and repository: `ProjectSettings.
+ * features` / `repoFeatures`, `Workspace.off`. Set through `project.settings`.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 51 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 52 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

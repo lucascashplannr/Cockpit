@@ -1,5 +1,6 @@
 import type { CommitRules } from './commitRules.js'
 import type { DocsContract } from './docs.js'
+import type { FeatureSwitches, RepoFeature } from './features.js'
 
 /**
  * §4 — Concepts. Workspace is the primitive; Topic is a decoration.
@@ -697,6 +698,11 @@ export interface Workspace {
    * `remote.target`. Absent for every checkout on the core's own disk.
    */
   remote?: WorkspaceRemote
+  /**
+   * What is switched off for it (features.ts), worked out by the core from the
+   * project's settings. Absent from an older core: nothing is.
+   */
+  off?: RepoFeature[]
 }
 
 /** Where a remote repository lives, and whether it could be reached last time. */
@@ -961,6 +967,13 @@ export interface ProjectSettings {
   landsOn: Record<string, string>
   /** Repositories on other machines, reached over SSH (`Workspace.remote`). */
   remoteRepos: RemoteRepo[]
+  /** The project's default for each switch (features.ts). Absent is on. */
+  features: FeatureSwitches
+  /**
+   * Per repository, keyed by `Workspace.repoName`: a switch set here wins over
+   * the project's; one absent follows it.
+   */
+  repoFeatures: Record<string, FeatureSwitches>
 }
 
 export interface Project {
