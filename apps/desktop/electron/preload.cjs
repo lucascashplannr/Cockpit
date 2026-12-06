@@ -16,12 +16,16 @@ contextBridge.exposeInMainWorld('cockpitHost', {
   /** What the core's socket asks for. Read again on every connection. */
   coreToken: () => ipcRenderer.sendSync('host:coreToken'),
   /**
-   * Where the core is: `{ url, remote, sshHost, fromEnv }`. This machine's own
-   * core unless a core elsewhere was set in Settings (or `COCKPIT_URL`).
+   * Where the core is, and the servers saved in Settings (never their tokens).
+   * This machine's own core unless one of them is in use (or `COCKPIT_URL`).
    */
   coreTarget: () => ipcRenderer.sendSync('host:coreTarget'),
-  /** Saves a core elsewhere, or `null` for this machine's, and reloads the window. */
-  setRemote: (opts) => ipcRenderer.invoke('host:setRemote', opts),
+  /** Adds or changes a saved server; `use` switches to it, which reloads the window. */
+  saveServer: (opts) => ipcRenderer.invoke('host:saveServer', opts),
+  /** Switches to a saved server, or `null` for this machine's core, and reloads the window. */
+  useServer: (id) => ipcRenderer.invoke('host:useServer', id),
+  /** Forgets a saved server; forgetting the one in use goes back to this machine. */
+  forgetServer: (id) => ipcRenderer.invoke('host:forgetServer', id),
   /**
    * Resolves to an absolute path, or null when the user cancels. The wording is
    * the caller's: the same dialog picks a Dev folder, a project to register and

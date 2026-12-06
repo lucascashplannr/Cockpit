@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ChevronRight, FolderOpen, RefreshCw, Server } from '@lucide/vue'
+import { Check, ChevronRight, FolderOpen, Laptop, Pencil, Plus, RefreshCw, Server, Trash2 } from '@lucide/vue'
 import { HISTORY_DAYS } from '@cockpit/shared'
 import {
-  coreTarget, hostName, readLogs, refreshStatus, remoteCore, restartCore, revealLabel, revealLogs, saveSettings,
-  serviceStale, setCoreHost, state,
+  coreTarget, forgetServer, hostName, readLogs, refreshStatus, remoteCore, restartCore, revealLabel, revealLogs, saveServer,
+  savedServers, saveSettings, serviceStale, state, useServer,
 } from '../core/store.js'
-import type { LogTail } from '../core/store.js'
+import type { LogTail, SavedServer } from '../core/store.js'
+import { unsavedEdits } from './tabs/CodeTab.vue'
 
 /**
  * §13 — the service runs apart from the window, which is what lets agents and
@@ -89,26 +90,105 @@ async function setHistory(d: number) {
 }
 
 /*
- * Where the service runs: this machine, or a server (stage 3 of "Cockpit on a
- * server"). Saved by the app, not the service; saving reloads the window onto
- * the new one. The token is never shown again, only replaced.
+ * Where the service runs: this machine, or one of the servers saved here
+ * (stage 3 of "Cockpit on a server"). Saved by the app, not the service; a
+ * click on a row switches, which reloads the window onto that core. A token is
+ * never shown again, only replaced.
  */
-const hostOpen = ref(false)
-const hostUrl = ref(remoteCore ? coreTarget.url : '')
-const hostToken = ref('')
-const hostSsh = ref(coreTarget.sshHost ?? '')
+const listOpen = ref(false)
+const servers = ref<SavedServer[]>(savedServers())
+/** The form: a new server (`id` null) or a saved one being changed. */
+const form = ref<{ id: string | null; name: string; url: string; token: string; ssh: string } | null>(null)
 const hostError = ref('')
 const hostBusy = ref(false)
 
-async function saveHost(remote: boolean) {
+/** The row in use: a saved server's id, 'here' for this machine, null when COCKPIT_URL chose it. */
+const inUse = coreTarget.fromEnv ? null : remoteCore ? (coreTarget.active ?? null) : 'here'
+
+const hostOf = (url: string) => url.replace(/^wss?:\/\//, '').replace(/\/.*$/, '')
+
+function addServer() {
+  hostError.value = ''
+  form.value = { id: null, name: '', url: '', token: '', ssh: '' }
+}
+
+function editServer(sv: SavedServer) {
+  hostError.value = ''
+  form.value = { id: sv.id, name: sv.name === hostOf(sv.url) ? '' : sv.name, url: sv.url, token: '', ssh: sv.sshHost ?? '' }
+}
+
+/**
+ * Switching reloads the window, and an edit typed in a Code tab lives nowhere
+ * else: it is asked about first, the way closing its tab asks.
+ */
+function guarded(act: () => Promise<void>, where: string) {
+  const lost = unsavedEdits()
+  if (!lost.length) return void act()
+  const names = lost.map((p) => p.split('/').pop()).slice(0, 3).join(', ') + (lost.length > 3 ? ' and ' + (lost.length - 3) + ' more' : '')
+  state.pendingConfirm = {
+    title: lost.length === 1 ? 'Drop your edit?' : 'Drop your edits?',
+    body: ['Switching to ' + where + ' reloads the window, and what you typed in ' + names + ' is not saved.'],
+    verb: 'Switch anyway',
+    cancel: 'Keep editing',
+    done: 'Switched to ' + where,
+    danger: true,
+    run: async () => {
+      await act()
+      return true
+    },
+  }
+}
+
+async function run(f: () => Promise<string | null>) {
   hostBusy.value = true
   hostError.value = ''
-  const err = await setCoreHost(
-    remote ? { url: hostUrl.value, token: hostToken.value, sshHost: hostSsh.value } : null,
-  )
+  const err = await f()
   hostBusy.value = false
-  // On success the window reloads; nothing more happens here.
+  // On a switch the window reloads; nothing more happens here.
   if (err) hostError.value = err
+  return !err
+}
+
+function switchTo(id: string | null) {
+  if (hostBusy.value || id === inUse) return
+  const where = id === null ? 'this machine' : (servers.value.find((x) => x.id === id)?.name ?? 'that server')
+  guarded(async () => void (await run(() => useServer(id))), where)
+}
+
+async function submit(use: boolean) {
+  const f = form.value
+  if (!f) return
+  const send = () => run(() => saveServer({ id: f.id ?? undefined, name: f.name, url: f.url, token: f.token, sshHost: f.ssh, use }))
+  // Saving the one in use at a new address or token reloads the window as well.
+  const reloads = use || f.id === inUse
+  if (reloads) guarded(async () => void (await send()), f.name.trim() || hostOf(f.url))
+  else if (await send()) {
+    servers.value = savedServers()
+    form.value = null
+  }
+}
+
+function removeServer(sv: SavedServer) {
+  const here = sv.id === inUse
+  state.pendingConfirm = {
+    title: 'Remove ' + sv.name + '?',
+    body: [
+      'Its address and token are forgotten on this machine. The server keeps running.' +
+        (here ? ' This window goes back to this machine.' : ''),
+    ],
+    verb: 'Remove',
+    done: sv.name + ' removed',
+    danger: true,
+    run: async () => {
+      const go = async () => void (await run(() => forgetServer(sv.id)))
+      if (here) guarded(go, 'this machine')
+      else {
+        await go()
+        servers.value = savedServers()
+      }
+      return true
+    },
+  }
 }
 
 async function restart() {
@@ -119,46 +199,85 @@ async function restart() {
 
 <template>
   <div class="svc">
-    <!-- Where it runs: this machine, or a server. -->
-    <div class="row" :class="{ stack: hostOpen }">
+    <!-- Where it runs: this machine, or a saved server. -->
+    <div class="row" :class="{ stack: listOpen }">
       <div class="head-row">
         <div class="txt">
           <span class="t">Runs on</span>
         </div>
         <span class="grow" />
         <span class="val" :title="coreTarget.url">
-          <Server v-if="remoteCore" class="ic" />{{ remoteCore ? hostName() : 'This machine' }}
+          <Server v-if="remoteCore" class="ic" />{{ remoteCore ? (coreTarget.name ?? hostName()) : 'This machine' }}
         </span>
-        <button v-if="!hostOpen" class="btn" @click="hostOpen = true">Change</button>
+        <button class="btn" @click="listOpen = !listOpen; form = null">{{ listOpen ? 'Done' : 'Change' }}</button>
       </div>
-      <div v-if="hostOpen" class="host">
-        <p v-if="coreTarget.fromEnv" class="d warn">COCKPIT_URL chooses it for this launch; a saved one applies without it.</p>
-        <label class="lbl" for="svc-url">Address</label>
-        <input id="svc-url" v-model="hostUrl" class="input mono" spellcheck="false" placeholder="wss://cockpit.example.org" />
-        <div class="pair">
-          <div class="field">
-            <label class="lbl" for="svc-token" title="COCKPIT_TOKEN on the server">Token</label>
-            <input
-              id="svc-token"
-              v-model="hostToken"
-              class="input mono"
-              type="password"
-              autocomplete="off"
-              :placeholder="remoteCore ? 'Saved' : ''"
-            />
+      <div v-if="listOpen" class="host">
+        <p v-if="coreTarget.fromEnv" class="d warn">COCKPIT_URL chooses it for this launch; the list applies without it.</p>
+        <template v-if="!form">
+          <div class="servers">
+            <div class="srv-row">
+              <button class="srv" :class="{ on: inUse === 'here' }" :disabled="hostBusy" @click="switchTo(null)">
+                <Laptop class="ic" />
+                <span class="nm">This machine</span>
+                <span class="grow" />
+                <Check v-if="inUse === 'here'" class="ic in" />
+              </button>
+            </div>
+            <div v-for="sv in servers" :key="sv.id" class="srv-row">
+              <button class="srv" :class="{ on: inUse === sv.id }" :disabled="hostBusy" :title="sv.url" @click="switchTo(sv.id)">
+                <Server class="ic" />
+                <span class="nm">{{ sv.name }}</span>
+                <span v-if="sv.name !== hostOf(sv.url)" class="sub mono">{{ hostOf(sv.url) }}</span>
+                <span class="grow" />
+                <Check v-if="inUse === sv.id" class="ic in" />
+              </button>
+              <button class="icon-btn" title="Edit" aria-label="Edit" :disabled="hostBusy" @click="editServer(sv)"><Pencil class="sm" /></button>
+              <button class="icon-btn" title="Remove" aria-label="Remove" :disabled="hostBusy" @click="removeServer(sv)"><Trash2 class="sm" /></button>
+            </div>
           </div>
-          <div class="field">
-            <label class="lbl" for="svc-ssh" title="For Open in IDE over Remote-SSH: a name from ~/.ssh/config, or user@host">SSH host</label>
-            <input id="svc-ssh" v-model="hostSsh" class="input mono" spellcheck="false" placeholder="homeserver" />
+          <p v-if="hostError" class="d bad">{{ hostError }}</p>
+          <div class="acts">
+            <button class="btn" :disabled="hostBusy" @click="addServer"><Plus class="sm" />Add a server</button>
           </div>
-        </div>
-        <p v-if="hostError" class="d bad">{{ hostError }}</p>
-        <div class="acts">
-          <button v-if="remoteCore" class="btn" :disabled="hostBusy" @click="saveHost(false)">Use this machine</button>
-          <span class="grow" />
-          <button class="btn" :disabled="hostBusy" @click="hostOpen = false">Cancel</button>
-          <button class="btn primary" :disabled="hostBusy || !hostUrl.trim()" @click="saveHost(true)">Connect</button>
-        </div>
+        </template>
+        <template v-else>
+          <div class="pair">
+            <div class="field">
+              <label class="lbl" for="svc-name">Name</label>
+              <input id="svc-name" v-model="form.name" class="input" spellcheck="false" :placeholder="hostOf(form.url) || 'Home server'" />
+            </div>
+            <div class="field wide">
+              <label class="lbl" for="svc-url">Address</label>
+              <input id="svc-url" v-model="form.url" class="input mono" spellcheck="false" placeholder="wss://cockpit.example.org" />
+            </div>
+          </div>
+          <div class="pair">
+            <div class="field">
+              <label class="lbl" for="svc-token" title="COCKPIT_TOKEN on the server">Token</label>
+              <input
+                id="svc-token"
+                v-model="form.token"
+                class="input mono"
+                type="password"
+                autocomplete="off"
+                :placeholder="form.id ? 'Saved' : ''"
+              />
+            </div>
+            <div class="field">
+              <label class="lbl" for="svc-ssh" title="For Open in IDE over Remote-SSH: a name from ~/.ssh/config, or user@host">SSH host</label>
+              <input id="svc-ssh" v-model="form.ssh" class="input mono" spellcheck="false" placeholder="homeserver" />
+            </div>
+          </div>
+          <p v-if="hostError" class="d bad">{{ hostError }}</p>
+          <div class="acts">
+            <span class="grow" />
+            <button class="btn" :disabled="hostBusy" @click="form = null; hostError = ''">Cancel</button>
+            <button v-if="form.id !== inUse" class="btn" :disabled="hostBusy || !form.url.trim()" @click="submit(false)">Save</button>
+            <button class="btn primary" :disabled="hostBusy || !form.url.trim()" @click="submit(form.id !== inUse)">
+              {{ form.id === inUse ? 'Save' : 'Save and use' }}
+            </button>
+          </div>
+        </template>
       </div>
     </div>
 
@@ -170,7 +289,7 @@ async function restart() {
           {{ !reachable ? 'Not answering' : serviceStale ? 'Running an older version' : 'Running' }}
         </span>
         <span v-if="!reachable && remoteCore" class="d">
-          Nothing answers at {{ hostName() }}. Check the network, then Restart to try again.
+          Nothing answers at {{ hostName() }}. Check the network and Tailscale, then Restart to try again.
         </span>
         <span v-else-if="!reachable" class="d">
           Nothing answers on port {{ h?.port ?? '?' }}. Restart starts it again.
@@ -187,6 +306,9 @@ async function restart() {
           {{ remoteCore ? 'on ' + hostName() : 'on port ' + (s.port ?? h?.port) }}.
         </span>
       </div>
+      <button v-if="!reachable && remoteCore && !coreTarget.fromEnv" class="btn" :disabled="hostBusy" @click="switchTo(null)">
+        Use this machine
+      </button>
       <button
         class="btn"
         :class="{ primary: trouble }"
@@ -301,6 +423,31 @@ async function restart() {
 .host p { margin: 0; }
 .pair { display: flex; gap: 12px; }
 .pair .field { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.pair .field.wide { flex: 1.6; }
+
+/* The list: one row per place the service can run, the one in use ticked. */
+.servers { display: flex; flex-direction: column; gap: 2px; }
+.srv-row { display: flex; align-items: center; gap: 2px; height: 36px; }
+.srv {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  text-align: left;
+}
+.srv:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.srv.on { color: var(--text); cursor: default; }
+.srv.on:hover { background: none; }
+.srv .ic { width: 14px; height: 14px; flex: none; color: var(--text-dim); }
+.srv .ic.in { color: var(--accent); }
+.srv .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.srv .sub { font-size: var(--fs-xs); color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .acts { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .row > .seg, .row > .btn { flex: none; }
 

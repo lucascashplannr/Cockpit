@@ -61,7 +61,33 @@ export interface CoreTarget {
   sshHost: string | null
   /** Set by `COCKPIT_URL` for this launch, not by Settings. */
   fromEnv: boolean
+  /** The server's name in the list, or its host; null on this machine. */
+  name?: string | null
+  /** Which saved server is in use, or null for this machine (or `COCKPIT_URL`). */
+  active?: string | null
+  /** Every saved server. Absent before the list. */
+  servers?: SavedServer[]
 }
+
+/** A core on another machine, as Settings › Service lists it. Its token stays in the app's main process. */
+export interface SavedServer {
+  id: string
+  name: string
+  url: string
+  sshHost: string | null
+}
+
+/** What adding or changing a saved server sends: an empty token keeps the saved one. */
+export interface ServerInput {
+  id?: string
+  name: string
+  url: string
+  token: string
+  sshHost: string
+  use?: boolean
+}
+
+type HostResult = Promise<{ ok: boolean; error?: string; id?: string }>
 
 /** §13 rule 1 — the whole of what the renderer may ask of its host. */
 interface CockpitHost {
@@ -70,8 +96,12 @@ interface CockpitHost {
   coreToken?: () => string | null
   /** Where the core is, read once per page load. Absent before stage 3. */
   coreTarget?: () => CoreTarget
-  /** Saves a core on another machine, or null for this one's; reloads the window. */
-  setRemote?: (opts: { url: string; token?: string; sshHost?: string } | null) => Promise<{ ok: boolean; error?: string }>
+  /** Adds or changes a saved server; `use` switches to it and reloads the window. */
+  saveServer?: (opts: ServerInput) => HostResult
+  /** Switches to a saved server, or null for this machine's core; reloads the window. */
+  useServer?: (id: string | null) => HostResult
+  /** Forgets a saved server; the one in use gives way to this machine. */
+  forgetServer?: (id: string) => HostResult
   /** `process.platform`, so the window can draw what only macOS needs. */
   platform?: string
   /** Absolute path, or null when the user cancels. Absent outside Electron. */
@@ -4253,14 +4283,32 @@ function remoteEditorUrl(path: string): string {
   return scheme + '://vscode-remote/ssh-remote+' + encodeURIComponent(coreTarget.sshHost!) + encodeURI(path)
 }
 
+/** Every server saved in Settings › Service, in the order they were added. Read again after a change. */
+export function savedServers(): SavedServer[] {
+  return host?.coreTarget?.().servers ?? coreTarget.servers ?? []
+}
+
 /**
- * Settings › Service, where the core's address lives. Saving reloads the
- * window onto the new core; an error comes back as the sentence to show.
+ * Settings › Service, where the servers live. Switching reloads the window onto
+ * the other core; an error comes back as the sentence to show.
  */
-export async function setCoreHost(opts: { url: string; token?: string; sshHost?: string } | null): Promise<string | null> {
-  if (!host?.setRemote) return 'This window cannot change its service'
-  const r = await host.setRemote(opts)
+export async function saveServer(opts: ServerInput): Promise<string | null> {
+  if (!host?.saveServer) return 'This window cannot change its service'
+  const r = await host.saveServer(opts)
   return r.ok ? null : (r.error ?? 'Not saved')
+}
+
+/** To a saved server, or with null to this machine's own core. */
+export async function useServer(id: string | null): Promise<string | null> {
+  if (!host?.useServer) return 'This window cannot change its service'
+  const r = await host.useServer(id)
+  return r.ok ? null : (r.error ?? 'Not switched')
+}
+
+export async function forgetServer(id: string): Promise<string | null> {
+  if (!host?.forgetServer) return 'This window cannot change its service'
+  const r = await host.forgetServer(id)
+  return r.ok ? null : (r.error ?? 'Not removed')
 }
 
 /**

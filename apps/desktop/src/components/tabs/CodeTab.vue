@@ -35,7 +35,19 @@ const live: {
   save?: () => void
   edited?: (path: string) => void
   blamed?: (c: BlameCommit) => void
+  /** The tabs of the workspace on screen, which `opened` only holds once it is left. */
+  files?: () => OpenFile[]
 } = {}
+
+/**
+ * The files with an edit typed and not saved, in every workspace. Nothing
+ * else keeps a copy, so whatever reloads the window (switching service) asks
+ * about these first.
+ */
+export function unsavedEdits(): string[] {
+  const all = [...(live.files?.() ?? []), ...[...opened.values()].flatMap((o) => o.files)]
+  return [...new Set(all.filter((f) => f.dirty).map((f) => f.path))]
+}
 const langCompartment = new Compartment()
 const blameCompartment = new Compartment()
 const blameExt = blameGutter((c) => live.blamed?.(c))
@@ -492,6 +504,7 @@ live.edited = (path) => {
   docTick.value++
 }
 live.blamed = (c) => openBlamed(c)
+live.files = () => files.value
 
 /* ── what changed ──────────────────────────────────────────────────────────
  *
@@ -897,6 +910,7 @@ onBeforeUnmount(() => {
     live.save = undefined
     live.edited = undefined
     live.blamed = undefined
+    live.files = undefined
   }
 })
 </script>

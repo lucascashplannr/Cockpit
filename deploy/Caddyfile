@@ -1,7 +1,7 @@
-# Cockpit's own Caddy. It shares the core's network namespace, where the
-# `cockpit-tailscale` node also lives, so it answers on that node's tailnet
-# address only: no port on the host, and Dokploy's Traefik keeps 80 and 443
-# there. The core and its dev servers are at localhost.
+# Cockpit's own Caddy. It shares one network namespace with the core and the
+# `cockpit-tailscale` node, so it answers on that node's tailnet address only:
+# no port on the host, and Dokploy's Traefik keeps 80 and 443 there. The core
+# and its dev servers are at localhost.
 {
 	acme_dns cloudflare {env.CLOUDFLARE_API_TOKEN}
 }

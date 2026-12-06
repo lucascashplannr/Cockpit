@@ -9,18 +9,34 @@
 name: cockpit
 
 services:
-  # Cockpit's own node on the tailnet. Its state travels with /srv/cockpit, so
-  # the address survives a move to another machine. It lives in the core's
-  # network namespace, as Caddy does: the tailnet address, Caddy's 443 and
-  # every dev server's localhost are then one place, so a preview reaches a
+  # Holds the one network namespace the three others join, and does nothing
+  # else, so it never restarts on its own. The tailnet address, Caddy's 443
+  # and every dev server's localhost are then one place: a preview reaches a
   # server that listens on localhost only (Vite's default) without telling
-  # each tool to listen wider.
+  # each tool to listen wider. A container that joins and restarts (the core on
+  # Restart, a crash, an update) simply joins again; had one of them owned the
+  # namespace, its restart would leave the others on a dead one.
+  net:
+    image: registry.k8s.io/pause:3.10
+    container_name: cockpit-net
+    hostname: cockpit
+    networks:
+      cockpit:
+        # What the cockpit network calls the core, which listens in here.
+        aliases:
+          - core
+    mem_limit: 16m
+    cpus: 0.1
+    restart: unless-stopped
+
+  # Cockpit's own node on the tailnet. Its state travels with /srv/cockpit, so
+  # the address survives a move to another machine.
   tailscale:
     image: tailscale/tailscale:stable
     container_name: cockpit-tailscale
-    network_mode: service:core
+    network_mode: service:net
     depends_on:
-      - core
+      - net
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in .env}
       TS_HOSTNAME: cockpit
@@ -40,15 +56,15 @@ services:
     cpus: 1
     restart: unless-stopped
 
-  # In the core's network namespace too: 80 and 443 on the tailnet address,
-  # and the core and its dev servers at localhost.
+  # In the shared namespace: 80 and 443 on the tailnet address, and the core
+  # and its dev servers at localhost.
   caddy:
     build: ./caddy
     image: cockpit-caddy:local
     container_name: cockpit-caddy
-    network_mode: service:core
+    network_mode: service:net
     depends_on:
-      - core
+      - net
       - tailscale
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
@@ -68,6 +84,11 @@ services:
       dockerfile: deploy/Dockerfile
     container_name: cockpit-core
     init: false # tini is the image's entrypoint
+    # The shared namespace (see `net`): reached as `core` on the cockpit
+    # network, at localhost by Caddy.
+    network_mode: service:net
+    depends_on:
+      - net
     # The host's docker group, so the core can start project containers. It
     # acts only on cockpit-* containers (a check in the core, not a habit).
     group_add:
@@ -91,8 +112,6 @@ services:
       # the host's engine, so paths must mean the same thing on both sides.
       - /srv/cockpit:/srv/cockpit
       - /var/run/docker.sock:/var/run/docker.sock
-    networks:
-      - cockpit
     ulimits:
       nofile:
         soft: 65536

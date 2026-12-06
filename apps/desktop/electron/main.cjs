@@ -5,6 +5,7 @@ const { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, mkdirSyn
 const { homedir } = require('node:os')
 const { format } = require('node:util')
 const { createConnection } = require('node:net')
+const { randomBytes } = require('node:crypto')
 const { startUpdater } = require('./updater.cjs')
 
 /**
@@ -34,10 +35,16 @@ const CORE_LOG = join(LOGS, 'core.log')
 const APP_LOG = join(LOGS, 'app.log')
 
 /**
- * A core on another machine (stage 3 of "Cockpit on a server"): its address
- * and token, kept beside this app's data rather than in the core's config,
- * since the core in question is not this machine's. Mode 0600: the token is a
- * password to a machine's shells.
+ * Cores on other machines (stage 3 of "Cockpit on a server"): each one's name,
+ * address and token, and which of them is in use, kept beside this app's data
+ * rather than in a core's config, since none of them is this machine's. Mode
+ * 0600: a token is a password to a machine's shells.
+ *
+ *   { "active": "a1b2c3" | null, "servers": [{ id, name, url, token, sshHost }] }
+ *
+ * `active: null` is this machine's own core, with the list kept. The first
+ * version held one server, `{ url, token, sshHost }`, in use: read as a list
+ * of that one.
  *
  * `COCKPIT_URL` (with `COCKPIT_TOKEN`) says the same for one launch, without
  * touching the file.
@@ -45,21 +52,57 @@ const APP_LOG = join(LOGS, 'app.log')
 const REMOTE_FILE = join(HOME, 'remote.json')
 const TOKEN_RE = /^[A-Za-z0-9._~-]{16,256}$/
 const SSH_HOST_RE = /^[A-Za-z0-9._@:-]{1,200}$/
+const URL_RE = /^wss?:\/\/[^\s/]+(\/[^\s]*)?$/
 
-function readRemoteFile() {
+/** `wss://cockpit.example.org/x` → `cockpit.example.org`: a server's name until it is given one. */
+const hostOf = (url) => url.replace(/^wss?:\/\//, '').replace(/\/.*$/, '')
+
+function readServers() {
+  let r
   try {
-    const r = JSON.parse(readFileSync(REMOTE_FILE, 'utf8'))
-    if (r && typeof r.url === 'string' && /^wss?:\/\//.test(r.url)) {
-      return {
-        url: r.url,
-        token: typeof r.token === 'string' ? r.token : null,
-        sshHost: typeof r.sshHost === 'string' && r.sshHost ? r.sshHost : null,
-      }
-    }
+    r = JSON.parse(readFileSync(REMOTE_FILE, 'utf8'))
   } catch {
-    /* none saved, or unreadable: this Mac's own core */
+    return { active: null, servers: [] }
   }
-  return null
+  const one = (x, id) =>
+    x && typeof x.url === 'string' && URL_RE.test(x.url)
+      ? {
+          id: typeof x.id === 'string' && x.id ? x.id : id,
+          name: typeof x.name === 'string' && x.name.trim() ? x.name.trim() : hostOf(x.url),
+          url: x.url,
+          token: typeof x.token === 'string' ? x.token : null,
+          sshHost: typeof x.sshHost === 'string' && x.sshHost ? x.sshHost : null,
+        }
+      : null
+  // The first version: one server, in use. Rewritten in the list's shape at
+  // once, so its id is the same on every read after this one.
+  if (r && typeof r.url === 'string') {
+    const s = one(r, randomBytes(4).toString('hex'))
+    const data = s ? { active: s.id, servers: [s] } : { active: null, servers: [] }
+    try {
+      writeServers(data)
+    } catch {
+      /* read-only: the next read migrates again */
+    }
+    return data
+  }
+  const servers = (Array.isArray(r?.servers) ? r.servers : []).map((x, i) => one(x, 's' + i)).filter(Boolean)
+  const active = servers.some((s) => s.id === r?.active) ? r.active : null
+  return { active, servers }
+}
+
+function writeServers(data) {
+  mkdirSync(HOME, { recursive: true })
+  const tmp = REMOTE_FILE + '.tmp'
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 })
+  chmodSync(tmp, 0o600)
+  renameSync(tmp, REMOTE_FILE)
+}
+
+/** The server in use, or null for this machine's own core. */
+function readRemoteFile() {
+  const { active, servers } = readServers()
+  return servers.find((s) => s.id === active) ?? null
 }
 
 /** The core this app talks to when it is not this machine's, or null. */
@@ -164,37 +207,73 @@ ipcMain.on('host:coreToken', (e) => {
  */
 ipcMain.on('host:coreTarget', (e) => {
   const r = remoteCore()
+  const { active, servers } = readServers()
+  // Never a token: the renderer only ever replaces one.
+  const list = servers.map((s) => ({ id: s.id, name: s.name, url: s.url, sshHost: s.sshHost }))
   e.returnValue = r
-    ? { url: r.url, remote: true, sshHost: r.sshHost, fromEnv: r.fromEnv }
-    : { url: 'ws://127.0.0.1:' + CORE_PORT, remote: false, sshHost: null, fromEnv: false }
+    ? { url: r.url, remote: true, sshHost: r.sshHost, fromEnv: r.fromEnv, name: r.fromEnv ? hostOf(r.url) : r.name, active: r.fromEnv ? null : active, servers: list }
+    : { url: 'ws://127.0.0.1:' + CORE_PORT, remote: false, sshHost: null, fromEnv: false, name: null, active: null, servers: list }
 })
 
-/**
- * Saves, or with `null` forgets, the core on another machine, then reloads
- * every window onto it. The token is never sent back to the renderer: an
- * empty one keeps the saved token. Going back to this Mac starts its core
- * first, the way launch does.
- */
-ipcMain.handle('host:setRemote', async (_e, opts) => {
-  const o = opts && typeof opts === 'object' ? opts : null
-  if (o) {
-    const url = typeof o.url === 'string' ? o.url.trim().replace(/\/+$/, '') : ''
-    if (!/^wss?:\/\/[^\s/]+(\/[^\s]*)?$/.test(url)) return { ok: false, error: 'An address starts with wss:// (or ws://)' }
-    const prev = readRemoteFile()
-    const token = typeof o.token === 'string' && o.token.trim() ? o.token.trim() : prev?.token
-    if (!token || !TOKEN_RE.test(token)) return { ok: false, error: 'The token is 16 to 256 characters of A-Z a-z 0-9 . _ ~ -' }
-    const sshHost = typeof o.sshHost === 'string' ? o.sshHost.trim() : ''
-    if (sshHost && !SSH_HOST_RE.test(sshHost)) return { ok: false, error: 'The SSH host is a name from ~/.ssh/config or user@host' }
-    mkdirSync(HOME, { recursive: true })
-    writeFileSync(REMOTE_FILE, JSON.stringify({ url, token, sshHost: sshHost || null }, null, 2) + '\n', { mode: 0o600 })
-    chmodSync(REMOTE_FILE, 0o600)
-    console.log('[cockpit] service set to ' + url)
-  } else {
-    rmSync(REMOTE_FILE, { force: true })
-    console.log('[cockpit] service set to this machine')
-    await ensureCore()
-  }
+/** Every window onto whichever core is in use now. Going back to this machine starts its core first, as launch does. */
+async function switchCore() {
+  if (!remoteCore()) await ensureCore()
   for (const w of BrowserWindow.getAllWindows()) w.webContents.reload()
+}
+
+/**
+ * Adds a server, or with `id` changes one; `use` also switches to it. An empty
+ * token keeps the saved one. Switching reloads every window, since all of a
+ * window's state belongs to one core.
+ */
+ipcMain.handle('host:saveServer', async (_e, opts) => {
+  const o = opts && typeof opts === 'object' ? opts : {}
+  const url = typeof o.url === 'string' ? o.url.trim().replace(/\/+$/, '') : ''
+  if (!URL_RE.test(url)) return { ok: false, error: 'An address starts with wss:// (or ws://)' }
+  const data = readServers()
+  const prev = typeof o.id === 'string' ? data.servers.find((s) => s.id === o.id) : null
+  if (typeof o.id === 'string' && !prev) return { ok: false, error: 'That server is no longer saved' }
+  const token = typeof o.token === 'string' && o.token.trim() ? o.token.trim() : prev?.token
+  if (!token || !TOKEN_RE.test(token)) return { ok: false, error: 'The token is 16 to 256 characters of A-Z a-z 0-9 . _ ~ -' }
+  const sshHost = typeof o.sshHost === 'string' ? o.sshHost.trim() : ''
+  if (sshHost && !SSH_HOST_RE.test(sshHost)) return { ok: false, error: 'The SSH host is a name from ~/.ssh/config or user@host' }
+  const name = (typeof o.name === 'string' ? o.name.trim().slice(0, 60) : '') || hostOf(url)
+  const server = { id: prev?.id ?? randomBytes(4).toString('hex'), name, url, token, sshHost: sshHost || null }
+  data.servers = prev ? data.servers.map((s) => (s.id === prev.id ? server : s)) : [...data.servers, server]
+  const was = readRemoteFile()
+  if (o.use) data.active = server.id
+  writeServers(data)
+  const now = data.servers.find((s) => s.id === data.active) ?? null
+  // Reload only when the core in use is another one, or the same one at another address or token.
+  const moved = !!o.use || (now && was && now.id === was.id && (now.url !== was.url || now.token !== was.token))
+  console.log('[cockpit] saved server ' + name + ' (' + url + ')' + (o.use ? ', in use' : ''))
+  if (moved) await switchCore()
+  return { ok: true, id: server.id }
+})
+
+/** Switches to a saved server, or with `null` to this machine's own core. */
+ipcMain.handle('host:useServer', async (_e, id) => {
+  const data = readServers()
+  if (id !== null && !data.servers.some((s) => s.id === id)) return { ok: false, error: 'That server is no longer saved' }
+  if (data.active === id) return { ok: true }
+  data.active = id
+  writeServers(data)
+  console.log('[cockpit] service set to ' + (id === null ? 'this machine' : readRemoteFile()?.url))
+  await switchCore()
+  return { ok: true }
+})
+
+/** Forgets a saved server, its token with it. Forgetting the one in use goes back to this machine. */
+ipcMain.handle('host:forgetServer', async (_e, id) => {
+  const data = readServers()
+  const gone = data.servers.find((s) => s.id === id)
+  if (!gone) return { ok: true }
+  data.servers = data.servers.filter((s) => s.id !== id)
+  const inUse = data.active === id
+  if (inUse) data.active = null
+  writeServers(data)
+  console.log('[cockpit] forgot server ' + gone.name)
+  if (inUse) await switchCore()
   return { ok: true }
 })
 
