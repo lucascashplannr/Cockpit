@@ -23,6 +23,7 @@ import SettingsDialog from './components/SettingsDialog.vue'
 import FolderBrowser from './components/FolderBrowser.vue'
 import UsageDialog from './components/UsageDialog.vue'
 import TopicDialog from './components/TopicDialog.vue'
+import MoveDialog from './components/MoveDialog.vue'
 import GroupDialog from './components/GroupDialog.vue'
 import MarkDialog from './components/MarkDialog.vue'
 import Toast from './components/Toast.vue'
@@ -426,6 +427,7 @@ onUnmounted(() => {
     <SettingsDialog />
     <UsageDialog />
     <TopicDialog />
+    <MoveDialog />
     <GroupDialog />
     <MarkDialog />
     <!-- After every sheet: it is opened from them, so it sits over them. -->

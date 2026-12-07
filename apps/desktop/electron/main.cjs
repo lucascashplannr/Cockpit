@@ -226,6 +226,15 @@ async function switchCore() {
  * token keeps the saved one. Switching reloads every window, since all of a
  * window's state belongs to one core.
  */
+/**
+ * A saved server's address and token, handed to this machine's core when it
+ * moves projects there: the core opens its own connection to the server.
+ */
+ipcMain.handle('host:serverAccess', (_e, id) => {
+  const s = readServers().servers.find((x) => x.id === id)
+  return s ? { url: s.url, token: s.token, name: s.name } : null
+})
+
 ipcMain.handle('host:saveServer', async (_e, opts) => {
   const o = opts && typeof opts === 'object' ? opts : {}
   const url = typeof o.url === 'string' ? o.url.trim().replace(/\/+$/, '') : ''

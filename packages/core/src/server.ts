@@ -30,6 +30,7 @@ import * as docsSignals from './docsSignals.js'
 import * as leases from './leases.js'
 import * as accounts from './accounts.js'
 import * as remote from './remote.js'
+import * as move from './move/index.js'
 import * as sshKeys from './ssh.js'
 import * as agents from './agents.js'
 import * as attachments from './attachments.js'
@@ -505,6 +506,20 @@ const handlers: Record<string, Handler> = {
     return { ok: true }
   },
 
+  'move.plan': (p: { projectIds: string[] }) => move.plan(p.projectIds),
+  'move.run': (p: { to: { url: string; token: string; name: string }; projectIds: string[] }) => move.start(p.to, p.projectIds, () => pushAll()),
+  'move.status': () => move.status(),
+  'move.moved': () => move.moved(),
+  'move.bringBack': async (p: { root: string }) => {
+    const project = move.bringBack(p.root)
+    await registry.reconcile(project.id)
+    pushAll()
+    return registry.allProjects().find((x) => x.id === project.id) ?? project
+  },
+  'move.receive.begin': (p: { name: string; machine: string; bytes: number }) => move.receiveBegin(p),
+  'move.receive.put': (p: { moveId: string; offset: number; data: string }) => move.receivePut(p),
+  'move.receive.finish': (p: { moveId: string }) => move.receiveFinish(p, () => pushAll()),
+  'move.receive.status': (p: { moveId: string }) => move.receiveStatus(p),
   'project.list': () => registry.allProjects(),
   'project.add': async (p: { root: string }) => {
     const project = registry.addProject(p.root)

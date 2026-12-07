@@ -2001,6 +2001,60 @@ export interface CoreStatus {
   deployed?: DeployNote | null
 }
 
+/**
+ * What moving a project to another core (a server) would carry, read before
+ * it starts: the sheet shows it, and `problems` are what stop it.
+ */
+export interface MovePlan {
+  projectId: string
+  name: string
+  root: string
+  repos: {
+    name: string
+    /** Where the server clones it from; null when it has no origin, and goes whole. */
+    url: string | null
+    /** Commits on no branch of origin's default one: they travel in a bundle. */
+    unpushed: number
+    /** Files changed and not committed: carried as they are. */
+    changed: number
+  }[]
+  /** Topic branches checked out beside the repositories. */
+  worktrees: number
+  conversations: number
+  /** The project's own files outside its repositories: memory, docs, cockpit.yaml. */
+  filesBytes: number
+  problems: string[]
+}
+
+/** A move under way or just finished, as the sheet follows it. */
+export interface MoveJob {
+  id: string
+  /** The server's name. */
+  to: string
+  startedAt: number
+  done: boolean
+  projects: MoveStep[]
+}
+
+export interface MoveStep {
+  projectId: string
+  name: string
+  /** What it is doing now, in a few words. */
+  step: string
+  done: boolean
+  error: string | null
+  /** What the server did that is worth knowing: a branch kept under another name, a file left aside. */
+  report: string[]
+}
+
+/** A project this machine moved away, kept so it can come back. */
+export interface MovedProject {
+  root: string
+  name: string
+  to: string
+  at: number
+}
+
 /** One auto-deploy: the commit of main it took, or the one it could not. */
 export interface DeployNote {
   sha: string

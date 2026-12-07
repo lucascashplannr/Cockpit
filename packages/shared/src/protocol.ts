@@ -10,7 +10,7 @@ import type {
   AddRepoSource, AgentAnswers, AgentLoadout, AgentScope, AttachmentInput, BranchRef, Conversation, ConversationMark, ConversationMarkKind, ConversationSummary, LoadoutChoice, PermissionMode, SkillInfo, SkillWhere,
   CockpitSettings, ConflictFile, ContextBreakdown, ConflictProposal, ReviewStatus,
   CommandRunResult, CommitDetail, CommitGraph, FileBlame, CommitPreview, CoreStatus, Declaration, Declarations, DeclaredCommand,
-  DeclaredServer,
+  DeclaredServer, MovedProject, MoveJob, MovePlan,
   DatabasePlan,
   DiffFile, Topic,
   DocsInfo, DocsPage, DocsProposalSet, DocsSignals, ErasedMemory, FileDiff, GitOperation, MemoryDoc, MemorySummary, NewProjectSource, ProcessLog, Project, RuntimeUpResult,
@@ -333,6 +333,24 @@ export interface Rpc {
   'core.logs': {
     params: { bytes?: number }
     result: { path: string; text: string; size: number; missing: boolean }
+  }
+
+  /** What moving these projects to a server would carry, and what stops it. */
+  'move.plan': { params: { projectIds: string[] }; result: MovePlan[] }
+  /** Moves them, one after another, to the core at `to`. Follow it with `move.status`. */
+  'move.run': { params: { to: { url: string; token: string; name: string }; projectIds: string[] }; result: MoveJob }
+  'move.status': { params: void; result: MoveJob | null }
+  /** The projects this machine moved away. */
+  'move.moved': { params: void; result: MovedProject[] }
+  /** One of them, back in the list here. Its folder never left. */
+  'move.bringBack': { params: { root: string }; result: Project }
+  /** The receiving core's half: a package arrives in pieces, then is put in place. */
+  'move.receive.begin': { params: { name: string; machine: string; bytes: number }; result: { moveId: string } }
+  'move.receive.put': { params: { moveId: string; offset: number; data: string }; result: { received: number } }
+  'move.receive.finish': { params: { moveId: string }; result: { ok: true } }
+  'move.receive.status': {
+    params: { moveId: string }
+    result: { step: string; done: boolean; error: string | null; report: string[]; projectId: string | null }
   }
 
   'project.list': { params: void; result: Project[] }

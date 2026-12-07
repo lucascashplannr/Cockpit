@@ -53,6 +53,8 @@ export type EventType =
   /** §15 — a rule this machine put up for one project: a locked branch, a base. */
   | 'project.settings'
   | 'project.moved'
+  | 'project.moved_out'
+  | 'project.moved_in'
   | 'project.trashed'
   /** §4 — repositories moved into a group's folder, or back out to the root. */
   | 'project.grouped'

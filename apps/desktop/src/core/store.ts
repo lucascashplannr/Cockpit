@@ -3,7 +3,7 @@ import type {
   Account, AccountsState,
   AddRepoSource, AgentAnswers, AgentLoadout, AgentScope, AgentScopePreview, AgentTurn, Attachment, AttachmentInput,
   BranchRef, Conversation, ConversationMarkKind, CockpitEvent, CockpitSettings,
-  CommitPreview, ConflictProposal, CoreStatus, ReviewStatus, Declaration, Declarations, DeclaredCommand, DeclaredServer, EngineOptions, GuessedServer, PermissionMode,
+  CommitPreview, ConflictProposal, CoreStatus, MovedProject, MoveJob, MovePlan, ReviewStatus, Declaration, Declarations, DeclaredCommand, DeclaredServer, EngineOptions, GuessedServer, PermissionMode,
   DatabasePlan, DocsInfo, DocsOffer, DocsPage, DocsProposalSet, DocsSignals, ErasedMemory, MemorySummary, Topic,
   ApplyResult, FolderListing, NewProjectSource, PlanPreview, ProcessLog, Project, RevertPreviewEntry, SeedProposal,
   GitState, LoadoutChoice, ProjectSettings, RepoFeature, QuoteSource, RpcResult, SkillInfo, SkillWhere, RuntimeUpResult, ServerBoardRow, StashEntry, TicketMove, TicketRef, Workspace,
@@ -99,6 +99,7 @@ interface CockpitHost {
   coreTarget?: () => CoreTarget
   /** Adds or changes a saved server; `use` switches to it and reloads the window. */
   saveServer?: (opts: ServerInput) => HostResult
+  serverAccess?: (id: string) => Promise<{ url: string; token: string; name: string } | null>
   /** Switches to a saved server, or null for this machine's core; reloads the window. */
   useServer?: (id: string | null) => HostResult
   /** Forgets a saved server; the one in use gives way to this machine. */
@@ -487,6 +488,8 @@ export const state = reactive({
   newProjectMode: 'scratch' as NewProjectSource['kind'],
   /** §7 — the sheet that adds a repository to a project that already exists. */
   addRepoProjectId: null as string | null,
+  /** The saved server the Move sheet sends projects to; null while it is closed. */
+  moveServerId: null as string | null,
   /** §15 — machine-local settings: the Dev folder, the editor, commit rules. */
   settingsOpen: false,
   /** The section the sheet shows; set before opening it to land somewhere. */
@@ -4378,6 +4381,45 @@ export async function saveServer(opts: ServerInput): Promise<string | null> {
   return r.ok ? null : (r.error ?? 'Not saved')
 }
 
+/* ── moving projects to a server ────────────────────────────────────────── */
+
+/** Settings › Service opens the Move sheet for one saved server. */
+export function openMove(serverId: string): void {
+  state.moveServerId = serverId
+}
+
+export function movePlan(projectIds: string[]): Promise<MovePlan[]> {
+  return client.call('move.plan', { projectIds })
+}
+
+/** Starts the move; the sheet follows it with `moveStatus`. A sentence instead when it cannot start. */
+export async function moveRun(serverId: string, projectIds: string[]): Promise<MoveJob | string> {
+  const to = host?.serverAccess ? await host.serverAccess(serverId) : null
+  if (!to) return 'This window cannot reach that server’s token'
+  try {
+    return await client.call('move.run', { to, projectIds })
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e)
+  }
+}
+
+export function moveStatus(): Promise<MoveJob | null> {
+  return client.call('move.status', undefined)
+}
+
+export function movedProjects(): Promise<MovedProject[]> {
+  return client.call('move.moved', undefined).catch(() => [])
+}
+
+/** A project moved away, back in the list here. */
+export async function bringBack(m: MovedProject): Promise<boolean> {
+  const p = await guard(() => client.call('move.bringBack', { root: m.root }))
+  if (!p) return false
+  await refreshProjects()
+  toast('ok', 'Brought back ' + m.name, { lines: [m.root] })
+  return true
+}
+
 /** To a saved server, or with null to this machine's own core. */
 export async function useServer(id: string | null): Promise<string | null> {
   if (!host?.useServer) return 'This window cannot change its service'
@@ -4904,7 +4946,7 @@ function dropSelection(projectId: string): void {
   }
 }
 
-async function refreshProjects(): Promise<void> {
+export async function refreshProjects(): Promise<void> {
   const [projects, workspaces] = await Promise.all([
     client.call('project.list', undefined),
     client.call('workspace.list', {}),

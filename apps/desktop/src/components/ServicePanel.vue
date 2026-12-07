@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { Check, ChevronRight, FolderOpen, Laptop, Pencil, Plus, RefreshCw, Server, Trash2 } from '@lucide/vue'
+import { Check, ChevronRight, FolderOpen, FolderUp, Laptop, Pencil, Plus, RefreshCw, Server, Trash2 } from '@lucide/vue'
 import { HISTORY_DAYS } from '@cockpit/shared'
 import {
-  coreTarget, forgetServer, hostName, readLogs, refreshStatus, remoteCore, restartCore, revealLabel, revealLogs, saveServer,
+  coreTarget, forgetServer, hostName, openMove, readLogs, refreshStatus, remoteCore, restartCore, revealLabel, revealLogs, saveServer,
   savedServers, saveSettings, serviceStale, state, useServer,
 } from '../core/store.js'
 import type { LogTail, SavedServer } from '../core/store.js'
@@ -230,6 +230,16 @@ async function restart() {
                 <span v-if="sv.name !== hostOf(sv.url)" class="sub mono">{{ hostOf(sv.url) }}</span>
                 <span class="grow" />
                 <Check v-if="inUse === sv.id" class="ic in" />
+              </button>
+              <button
+                v-if="inUse === 'here'"
+                class="icon-btn"
+                title="Move projects there"
+                aria-label="Move projects there"
+                :disabled="hostBusy"
+                @click="openMove(sv.id)"
+              >
+                <FolderUp class="sm" />
               </button>
               <button class="icon-btn" title="Edit" aria-label="Edit" :disabled="hostBusy" @click="editServer(sv)"><Pencil class="sm" /></button>
               <button class="icon-btn" title="Remove" aria-label="Remove" :disabled="hostBusy" @click="removeServer(sv)"><Trash2 class="sm" /></button>

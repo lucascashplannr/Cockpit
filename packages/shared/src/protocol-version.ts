@@ -177,8 +177,11 @@
  *
  * 2.53 — `remote.publicKey`: Cockpit's own SSH key, `keyId: 'cockpit'`. An
  * older core answers `unknown_method` and the form offers the other two keys.
+ *
+ * 2.54 — `move.*`: a project and its conversations, moved to another core.
+ * The sending core asks the server for 2.54 before it packs anything.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 53 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 54 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

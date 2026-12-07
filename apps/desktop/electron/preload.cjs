@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('cockpitHost', {
   saveServer: (opts) => ipcRenderer.invoke('host:saveServer', opts),
   /** Switches to a saved server, or `null` for this machine's core, and reloads the window. */
   useServer: (id) => ipcRenderer.invoke('host:useServer', id),
+  /** A saved server's address and token, for a move of projects there. */
+  serverAccess: (id) => ipcRenderer.invoke('host:serverAccess', id),
   /** Forgets a saved server; forgetting the one in use goes back to this machine. */
   forgetServer: (id) => ipcRenderer.invoke('host:forgetServer', id),
   /**
