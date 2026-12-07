@@ -14,7 +14,30 @@ permissions:
   contents: write
 
 jobs:
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The list, not `gh release view`: a draft has no tag yet, so looking
+          # it up by tag misses it and a re-run would make a second one.
+          found=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.tag_name == env.TAG)] | length')
+          if [ "$found" != "0" ]; then
+            echo "A release for $TAG is already there."
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
+              --title "${TAG#v}" --notes "Cockpit ${TAG#v}"
+          fi
+
   build:
+    needs: draft
+    # A dry run skips the draft job; it must not skip the builds with it.
+    if: ${{ !cancelled() && !failure() }}
     strategy:
       # One platform failing must not bin the other's artifacts: a broken
       # Windows build should still leave a working macOS one to download.
