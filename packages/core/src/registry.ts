@@ -304,7 +304,7 @@ export function addRemote(projectId: string, r: Omit<RemoteRepo, 'id'>): Project
   if (taken.has(name)) throw new Error(p.name + ' already has a repository called ' + name + '.')
   const repo: RemoteRepo = { ...r, name, id: stableId('rmt', projectId + '\0' + r.target + '\0' + r.path + '\0' + Date.now()) }
   setProjectSettings(p.root, { remoteRepos: [...list, repo] })
-  append({ type: 'project.remote_added', projectId, payload: { name, target: r.target, path: r.path, live: r.live } })
+  append({ type: 'project.remote_added', projectId, payload: { name, target: r.target, path: r.path } })
   return buildProject(p.root)
 }
 
@@ -322,7 +322,7 @@ export function updateRemote(projectId: string, id: string, patch: Partial<Omit<
     }
   }
   setProjectSettings(p.root, { remoteRepos: list.map((x) => (x.id === id ? next : x)) })
-  append({ type: 'project.remote_changed', projectId, payload: { id, name: next.name, live: next.live } })
+  append({ type: 'project.remote_changed', projectId, payload: { id, name: next.name } })
   return buildProject(p.root)
 }
 
@@ -645,7 +645,7 @@ function buildProject(root: string): Project {
       hasMemory: existsSync(join(path, '.cockpit', 'memory.md')),
       lastProbedAt: prev?.lastProbedAt ?? 0,
       diskBytes: null,
-      remote: { id: r.id, target: r.target, port: r.port, path: r.path, live: r.live, error: prev?.remote?.error ?? null },
+      remote: { id: r.id, target: r.target, port: r.port, path: r.path, error: prev?.remote?.error ?? null },
       off: featuresOff(project.settings, r.name),
     }
     workspaces.set(id, ws)

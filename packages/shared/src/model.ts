@@ -713,8 +713,6 @@ export interface WorkspaceRemote {
   port: number | null
   /** The folder on that machine. */
   path: string
-  /** Production: every command the agent runs there is asked first. */
-  live: boolean
   /** Null when the last probe answered; the error otherwise. */
   error: string | null
 }
@@ -732,7 +730,6 @@ export interface RemoteRepo {
   port: number | null
   path: string
   keyId: string | null
-  live: boolean
 }
 
 /**
@@ -1997,6 +1994,21 @@ export interface CoreStatus {
   workspaces: number
   activeLeases: number
   activeProcesses: number
+  /**
+   * The last update a server's auto-deploy made (deploy/autodeploy.sh writes
+   * `COCKPIT_HOME/deployed.json`). Null where nothing deploys this service.
+   */
+  deployed?: DeployNote | null
+}
+
+/** One auto-deploy: the commit of main it took, or the one it could not. */
+export interface DeployNote {
+  sha: string
+  subject: string
+  at: number
+  ok: boolean
+  /** Why it was not deployed, when `ok` is false. */
+  error?: string
 }
 
 /**

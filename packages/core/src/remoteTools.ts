@@ -16,9 +16,7 @@ import { getWorkspace } from './registry.js'
  * repositories are.
  *
  * Reading, searching and editing are allowed outright, as Edit is: Undo takes
- * an edit back, there as here. A command is asked (`autoAllow`) only on a
- * repository marked Live, since what a command does on production cannot be
- * undone.
+ * an edit back, there as here. A command is asked as Bash is (`autoAllow`).
  */
 
 const READ = 'remote_read'
@@ -113,7 +111,7 @@ export const TOOLS = [
     name: RUN,
     description:
       'Run a shell command in a repository on another machine, in its root folder, like Bash. A login shell, so the PATH is the one a person there has. ' +
-      'Never git add, commit or push: the person does those. On a Live repository every command is shown to the person first.',
+      'Never git add, commit or push: the person does those.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -149,13 +147,11 @@ function pick(c: Conversation, name: unknown): Workspace | string {
  * Whether a command there may run without the person. As Bash here would in
  * the same mode: only when they chose not to be asked (bypassPermissions).
  * Every other mode asks, as Bash does for anything but a plain read, and the
- * reads have tools of their own that never ask. A Live repository asks in
- * every mode, that one included.
+ * reads have tools of their own that never ask.
  */
 export function autoAllow(c: Conversation, tool: string, input: Record<string, unknown>, mode: string | undefined): boolean {
   if (tool !== RUN_TOOL || mode !== 'bypassPermissions') return false
-  const w = pick(c, input.repo)
-  return typeof w !== 'string' && !w.remote!.live
+  return typeof pick(c, input.repo) !== 'string'
 }
 
 /**
@@ -179,7 +175,7 @@ export async function rules(c: Pick<Conversation, 'workspaceIds'>): Promise<stri
       const r = w.remote!
       const notes = await remote.instructions(w.path).catch(() => '')
       return (
-        '- "' + w.name + '": ' + r.target + ':' + r.path + (r.live ? ' — LIVE (production): every command is asked first; change as little as you can and say what you changed.' : '') +
+        '- "' + w.name + '": ' + r.target + ':' + r.path +
         (notes ? '\n  Its instruction files:\n' + notes.split('\n').map((l) => '  ' + l).join('\n') : '')
       )
     }),
@@ -189,6 +185,7 @@ export async function rules(c: Pick<Conversation, 'workspaceIds'>): Promise<stri
     ...lines,
     'Your Read, Edit, Write, Glob, Grep and Bash tools cannot see them: the local folder each one has is empty and stands in for it. ' +
       'Work in them only with the remote_read, remote_edit, remote_write, remote_files, remote_grep and remote_run tools, naming the repository. ' +
+      'Never write into a stand-in folder, with Write, Edit or Bash: nothing written there reaches the server. ' +
       'Their git state appears in the branch map like any other repository.',
   ].join('\n')
 }

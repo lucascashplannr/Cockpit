@@ -2,14 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Archive, CirclePlay, CircleStop, Copy, FileCode, FolderGit2, FolderInput, FolderOutput, FolderOpen, FolderPen, FolderPlus,
-  GitBranch, Info, Layers, MessageSquarePlus, PenLine, Settings, ShieldAlert, ShieldCheck, ShieldOff, SlidersHorizontal, Stamp, ToggleRight, Trash2, Unlink,
+  GitBranch, Info, Layers, MessageSquarePlus, PenLine, Settings, ShieldCheck, ShieldOff, SlidersHorizontal, Stamp, ToggleRight, Trash2, Unlink,
 } from '@lucide/vue'
 import { attentionIcon } from './agent/attention.js'
 import { markIcon } from './agent/mark.js'
 import {
   addRepoTo, adoptTopic, attentionOf, askDeleteTopic, askTrashProject, askUngroup, askUntrackProject, askUntrackRepo, closeTopic, groupRepos, isBranchProtected, isBusy, isRepoGroup,
   markThreadRead, markThreadUnread, newConversationOn, openDeclarations, openProjectDeclarations, openMarkDialog, readThreadOn, revealLabel, selectProject, setBranchProtected, startTopic, state,
-  stopTopic, toast, toggleWorkspaceRuntime, openIn, remoteCore, updateRemoteRepo,
+  stopTopic, toast, toggleWorkspaceRuntime, openIn, remoteCore,
 } from '../core/store.js'
 
 /**
@@ -277,12 +277,6 @@ function newTopicOn(projectId: string) {
       <span class="rule" />
       <!-- On another machine: nothing of it is on this disk to open. -->
       <template v-if="ws.remote">
-        <button
-          title="Production: every command an agent runs there is asked first"
-          @click="act(() => updateRemoteRepo(ws!.projectId, ws!.remote!.id, { live: !ws!.remote!.live }))"
-        >
-          <ShieldAlert /> {{ ws.remote.live ? 'No longer Live' : 'Mark as Live' }}
-        </button>
         <button @click="act(() => copyPath(ws!.remote!.target + ':' + ws!.remote!.path))">
           <Copy /> Copy the address
         </button>

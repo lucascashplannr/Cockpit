@@ -1,12 +1,12 @@
 import { join, relative, resolve, sep } from 'node:path'
-import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
   CLOSE_TOKEN_REFUSED, featureOn, MEMORIZE_PROMPT, MEMORY_NEW, MEMORY_OFF, PROJECT_MEMORY, PROTOCOL_VERSION, contractText, documentPrompt, handoffPrompt, isHandoff,
   groupMemoryId, isMemorize, normalizeCommitRules, normalizeContextLimit, normalizePortRange, topicMemoryId,
 } from '@cockpit/shared'
 import type {
-  AgentAnswers, AgentScope, AttachmentInput, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, RpcRequest, RpcResponse,
+  AgentAnswers, AgentScope, AttachmentInput, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, DeployNote, RpcRequest, RpcResponse,
   Conversation, ConversationMarkKind, LoadoutChoice, PermissionMode, Project, ProjectSettings, RemoteRepo, ServerBoardRow, ServerPush, SkillWhere, TicketEvent, TicketMove, Workspace,
 } from '@cockpit/shared'
 import { BIND_ADDRESS, COCKPIT_HOME, DEFAULT_PORT, PROJECTS_ROOT, PREVIEWS, absolutePath, loadConfig, safeResolve, updateConfig } from './config.js'
@@ -112,6 +112,24 @@ function status(): CoreStatus {
       (n, w) => n + (w.runtime?.processes.length ?? 0),
       0,
     ),
+    deployed: deployNote(),
+  }
+}
+
+/** What deploy/autodeploy.sh left: the commit it last took, or could not. */
+function deployNote(): DeployNote | null {
+  try {
+    const d = JSON.parse(readFileSync(join(COCKPIT_HOME, 'deployed.json'), 'utf8')) as Record<string, unknown>
+    if (typeof d.sha !== 'string' || !/^[0-9a-f]{7,40}$/.test(d.sha)) return null
+    return {
+      sha: d.sha,
+      subject: typeof d.subject === 'string' ? d.subject.slice(0, 200) : '',
+      at: typeof d.at === 'number' ? d.at * (d.at < 1e12 ? 1000 : 1) : 0,
+      ok: d.ok !== false,
+      ...(typeof d.error === 'string' && d.error ? { error: d.error.slice(0, 500) } : {}),
+    }
+  } catch {
+    return null
   }
 }
 
@@ -1297,7 +1315,7 @@ const handlers: Record<string, Handler> = {
       h.drop()
     }
   },
-  'remote.add': async (p: RemoteConn & { projectId: string; name: string; live: boolean }) => {
+  'remote.add': async (p: RemoteConn & { projectId: string; name: string }) => {
     const keyId = p.key ? sshKeys.saveKey(p.key) : (p.keyId ?? null)
     const host = { target: p.target.trim(), port: p.port ?? null, keyId }
     // Checked before it is listed: a repository that cannot be reached would
@@ -1307,16 +1325,15 @@ const handlers: Record<string, Handler> = {
       if (p.key) sshKeys.removeKey(keyId)
       throw new Error(!r.ok ? r.reason : 'There is no git repository at ' + r.path + '.')
     }
-    const project = registry.addRemote(p.projectId, { name: p.name, target: host.target, port: host.port, path: r.path, keyId, live: !!p.live })
+    const project = registry.addRemote(p.projectId, { name: p.name, target: host.target, port: host.port, path: r.path, keyId })
     await registry.reconcile(project.id, { fetch: 'never' })
     watcher.start(() => pushWorkspaces())
     pushAll()
     return registry.allProjects().find((x) => x.id === project.id) ?? project
   },
-  'remote.update': async (p: { projectId: string; id: string; name?: string; live?: boolean; target?: string; port?: number | null; path?: string }) => {
+  'remote.update': async (p: { projectId: string; id: string; name?: string; target?: string; port?: number | null; path?: string }) => {
     const patch: Partial<RemoteRepo> = {}
     if (p.name !== undefined) patch.name = p.name
-    if (p.live !== undefined) patch.live = !!p.live
     if (p.target !== undefined) patch.target = p.target.trim()
     if (p.port !== undefined) patch.port = p.port
     if (p.path !== undefined) patch.path = p.path.trim()

@@ -212,7 +212,7 @@ const lead = computed(() => {
   // On another machine: which one, and whether it answered last time.
   const far = w.value.remote
   if (far) {
-    const where = 'On ' + far.target + ', over SSH' + (far.live ? ' · Live' : '')
+    const where = 'On ' + far.target + ', over SSH'
     return far.error
       ? { icon: ServerOff, cls: 'unreached', title: where + '\n' + far.error }
       : { icon: Server, cls: '', title: where }
@@ -243,7 +243,6 @@ const lead = computed(() => {
 
     <!-- §12 — the branch is the identity; the repository name is context. -->
     <span class="name">{{ narrow ? short : w.name }}</span>
-    <span v-if="!narrow && w.remote?.live" class="live" title="Production: every command an agent runs there is asked first">Live</span>
 
     <!-- The strip's counters: the project tile's three places, one column
          to the left — a server up, commits to push, something uncommitted.
@@ -395,18 +394,6 @@ const lead = computed(() => {
   letter-spacing: -0.005em;
 }
 .row.selected .name { font-weight: 550; }
-/* A repository on production: said once, quietly, beside its name. */
-.live {
-  flex: none;
-  padding: 0 5px;
-  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
-  border-radius: 4px;
-  font-size: 10px;
-  line-height: 15px;
-  font-weight: 560;
-  letter-spacing: 0.02em;
-  color: var(--warn);
-}
 .kind.unreached { color: var(--danger); }
 
 .meta {

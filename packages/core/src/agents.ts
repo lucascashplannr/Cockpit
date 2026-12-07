@@ -31,6 +31,7 @@ import * as gitHook from './gitHook.js'
 import * as peersTools from './peersTools.js'
 import * as ticketTools from './ticketTools.js'
 import * as remoteTools from './remoteTools.js'
+import { remoteAt } from './remoteMap.js'
 import * as remote from './remote.js'
 import * as docs from './docs.js'
 import * as skills from './skills.js'
@@ -487,7 +488,7 @@ function cockpitTools(ctx: LaunchContext): string[] {
 
 /**
  * The tools that never ask: all of Cockpit's own but the remote command,
- * which asks on a Live repository and is let through by `autoAllow` elsewhere.
+ * which asks as Bash does (`remoteTools.autoAllow`).
  */
 function allowedCockpitTools(ctx: LaunchContext): string[] {
   return cockpitTools(ctx).filter((n) => n !== remoteTools.RUN_TOOL)
@@ -2960,8 +2961,8 @@ async function launch(
           const id = ev.requestId ?? ''
           if (!id || !spec.control) break
           // §7 — a command on another machine is asked as Bash here would be:
-          // let through only when the person chose not to be asked, and never
-          // on a Live one (remoteTools.autoAllow).
+          // let through only when the person chose not to be asked
+          // (remoteTools.autoAllow).
           if (remoteTools.autoAllow(l.session, ev.tool ?? '', ev.input ?? {}, l.engineMode ?? l.mode)) {
             child.stdin?.write(spec.control.answer(id, true, ev.input ?? {}) + '\n')
             break
@@ -3445,6 +3446,8 @@ function heldEdit(l: Live, tool: string, input: Record<string, unknown>, toolUse
   const raw = String(input.file_path ?? input.notebook_path ?? '')
   if (!raw) return ''
   const abs = isAbsolute(raw) ? resolve(raw) : resolve(l.session.paths[0] ?? '', raw)
+  const far = farEdit(abs)
+  if (far) return far
   const others = [...live.values()].filter((o) => o !== l && covers(o.session, abs))
   if (!others.length) return ''
   // The call being asked about was recorded as a touch when it arrived, a
@@ -3466,6 +3469,20 @@ function heldEdit(l: Live, tool: string, input: Record<string, unknown>, toolUse
     (by.busy ? ' and is working right now' : '') + '. ' +
     'If you have not read the file since, read it so you edit what is there now; do not undo its change. ' +
     'If your edit changes something it relies on, say so with mcp__cockpit__tell. Then make the edit again — it will go through.'
+  )
+}
+
+/**
+ * An edit into the folder that stands for a repository on another machine.
+ * That folder is empty and only Cockpit's: a file written there looks made
+ * and never reaches the server. Cockpit's own `.cockpit` there is left alone.
+ */
+function farEdit(abs: string): string {
+  const at = remoteAt(abs)
+  if (!at || at.rel === '.cockpit' || at.rel.startsWith('.cockpit/')) return ''
+  return (
+    'Refused by Cockpit: ' + abs + ' is not on ' + at.mount.repo.target + '. "' + at.mount.repo.name + '" is on that machine, and this folder only stands for it. ' +
+    'Make the change there with mcp__cockpit__remote_edit or mcp__cockpit__remote_write, repo "' + at.mount.repo.name + '", path "' + (at.rel || '.') + '".'
   )
 }
 

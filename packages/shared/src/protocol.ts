@@ -1143,12 +1143,12 @@ export interface Rpc {
   }
   /** Adds it to a project. A pasted key is saved with it. */
   'remote.add': {
-    params: { projectId: string; name: string; target: string; port?: number | null; path: string; keyId?: string | null; key?: string | null; live: boolean }
+    params: { projectId: string; name: string; target: string; port?: number | null; path: string; keyId?: string | null; key?: string | null }
     result: Project
   }
-  /** Name, Live, or the connection. */
+  /** Name, or the connection. */
   'remote.update': {
-    params: { projectId: string; id: string; name?: string; live?: boolean; target?: string; port?: number | null; path?: string }
+    params: { projectId: string; id: string; name?: string; target?: string; port?: number | null; path?: string }
     result: Project
   }
   /** Leaves the project's list. Nothing on that machine is touched. */

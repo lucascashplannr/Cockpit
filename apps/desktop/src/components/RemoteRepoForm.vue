@@ -32,7 +32,6 @@ const key = ref('')
 const folder = ref('')
 const name = ref('')
 const nameTouched = ref(false)
-const live = ref(false)
 const busy = ref(false)
 const hostInput = ref<HTMLInputElement | null>(null)
 
@@ -122,7 +121,6 @@ async function submit(): Promise<boolean> {
     projectId: props.projectId,
     name: finalName.value,
     path: folder.value.trim(),
-    live: live.value,
   })
   busy.value = false
   return ok
@@ -213,11 +211,6 @@ onMounted(() => void nextTick(() => hostInput.value?.focus()))
       />
     </div>
   </div>
-
-  <label class="opt" title="Production: the agent asks before every command it runs there, whatever the mode">
-    <input v-model="live" type="checkbox" />
-    <span>Live</span>
-  </label>
 </template>
 
 <style scoped>
@@ -256,18 +249,4 @@ onMounted(() => void nextTick(() => hostInput.value?.focus()))
 }
 .cmd code { flex: 1; min-width: 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text); word-break: break-all; user-select: all; }
 .cmd .icon-btn { flex: none; }
-.opt {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background var(--dur-1) var(--ease-soft);
-}
-.opt:hover { background: var(--hover); }
-.opt input { flex: none; }
 </style>

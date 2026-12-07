@@ -898,6 +898,7 @@ async function load(): Promise<void> {
   state.agents = agents
   state.events = events
   state.status = status
+  noticeDeploy(status)
   if (config) {
     state.settings = config.settings
     state.suggestedDevRoot = config.suggestedDevRoot
@@ -4288,19 +4289,19 @@ export function pickRemoteFolder(conn: RemoteConnInput, opts: PickFolderOptions 
 }
 
 /** Adds a repository on another machine to a project, reached over SSH. */
-export async function addRemoteRepo(input: RemoteConnInput & { projectId: string; name: string; path: string; live: boolean }): Promise<boolean> {
+export async function addRemoteRepo(input: RemoteConnInput & { projectId: string; name: string; path: string }): Promise<boolean> {
   const p = await guard(() => client.call('remote.add', input))
   if (!p) return false
   state.addRepoProjectId = null
-  toast('ok', 'Added repository ' + input.name, { lines: [input.target + ':' + input.path, ...(input.live ? ['Live: every command is asked first'] : [])] })
+  toast('ok', 'Added repository ' + input.name, { lines: [input.target + ':' + input.path] })
   await refreshProjects()
   const added = state.workspaces.find((w) => w.projectId === input.projectId && w.remote && w.name === input.name)
   if (added) selectWorkspace(added.id)
   return true
 }
 
-/** Name or Live, from the repository's menu. */
-export async function updateRemoteRepo(projectId: string, id: string, patch: { name?: string; live?: boolean }): Promise<boolean> {
+/** Its name, from the repository's menu. */
+export async function updateRemoteRepo(projectId: string, id: string, patch: { name?: string }): Promise<boolean> {
   const p = await guard(() => client.call('remote.update', { projectId, id, ...patch }))
   if (!p) return false
   await refreshProjects()
@@ -8266,6 +8267,29 @@ export async function readLogs(bytes = 64_000): Promise<{ service: LogTail | nul
     host?.appLog ? host.appLog(bytes).catch(() => null) : Promise.resolve(null),
   ])
   return { service, app }
+}
+
+/**
+ * A server that deploys itself from main (deploy/autodeploy.sh) says what it
+ * last took; this window says so once per commit, when it connects again.
+ */
+const DEPLOY_SEEN_KEY = 'cockpit.deploySeen'
+function noticeDeploy(status: CoreStatus): void {
+  const d = status.deployed
+  if (!d) return
+  const where = hostName()
+  let seen: Record<string, string> = {}
+  try {
+    seen = JSON.parse(localStorage.getItem(DEPLOY_SEEN_KEY) ?? '{}') ?? {}
+  } catch {
+    /* unreadable: start again */
+  }
+  const mark = d.sha + (d.ok ? '' : ':failed')
+  if (seen[where] === mark) return
+  localStorage.setItem(DEPLOY_SEEN_KEY, JSON.stringify({ ...seen, [where]: mark }))
+  const line = d.sha.slice(0, 7) + ' ' + d.subject
+  if (d.ok) toast('ok', 'Updated ' + where + ' from main', { icon: 'restart', lines: [line] })
+  else toast('error', 'Could not update ' + where + ' from main', { lines: [line, ...(d.error ? [d.error] : [])] })
 }
 
 export async function refreshStatus(): Promise<void> {

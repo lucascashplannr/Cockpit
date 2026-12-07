@@ -251,7 +251,6 @@ function cleanRemoteRepos(list: RemoteRepo[] | undefined): RemoteRepo[] {
       port: Number.isInteger(port) && port > 0 && port < 65536 ? port : null,
       path,
       keyId: typeof r.keyId === 'string' && /^[\w-]+$/.test(r.keyId) ? r.keyId : null,
-      live: r.live === true,
     })
   }
   return out
