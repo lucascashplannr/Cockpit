@@ -34,6 +34,8 @@ exec 9>"$STATE/lock"
 flock -n 9 || exit 0
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG"; }
+# Whatever stops it says where, instead of the same line every minute.
+trap 'log "stopped at line $LINENO (exit $?)"' ERR
 if [ -f "$LOG" ] && [ "$(wc -l <"$LOG")" -gt 4000 ]; then
   tail -n 2000 "$LOG" >"$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 fi
@@ -88,11 +90,30 @@ if [ "$sha" = "$(cat "$STATE/deployed" 2>/dev/null || true)" ]; then exit 0; fi
 if [ "$sha" = "$(cat "$STATE/failed" 2>/dev/null || true)" ]; then exit 0; fi
 subject=$(git log -1 --format=%s "$sha")
 
+# The commit's own copy of this script runs it, so a fix to the script takes
+# effect before the deploy it fixes. A rename: the copy running now is not
+# changed under it.
+if ! git show "$sha:deploy/autodeploy.sh" | cmp -s - "$ROOT/autodeploy.sh"; then
+  git show "$sha:deploy/autodeploy.sh" >"$ROOT/autodeploy.sh.new"
+  chmod 0755 "$ROOT/autodeploy.sh.new"
+  mv -f "$ROOT/autodeploy.sh.new" "$ROOT/autodeploy.sh"
+  log "took autodeploy.sh from ${sha:0:7}"
+  exec 9>&-
+  exec "$ROOT/autodeploy.sh"
+fi
+
 cd "$ROOT"
 
 # ── build, while the running core keeps serving ────────────────────────────
 if [ "$sha" != "$(cat "$STATE/built" 2>/dev/null || true)" ]; then
   log "building ${sha:0:7} $subject"
+  # What runs now keeps a name of its own before the build takes `local`:
+  # with Docker's containerd store an image with no name is gone, even under
+  # a running container, and there would be nothing to go back to.
+  running=$(docker inspect -f '{{.Image}}' cockpit-core 2>/dev/null || true)
+  if [ -n "$running" ] && [ "$running" = "$(docker image inspect -f '{{.Id}}' cockpit-core:local 2>/dev/null || true)" ]; then
+    docker image tag cockpit-core:local cockpit-core:prev
+  fi
   rm -rf src.next
   mkdir src.next
   git -C repo archive "$sha" | tar -x -C src.next
@@ -120,7 +141,10 @@ rm -f "$STATE/waiting"
 # ── swap ───────────────────────────────────────────────────────────────────
 log "deploying ${sha:0:7}"
 running=$(docker inspect -f '{{.Image}}' cockpit-core 2>/dev/null || true)
-if [ -n "$running" ]; then docker image tag "$running" cockpit-core:prev; fi
+# The way back: the image tagged before the build, if it is what runs now;
+# otherwise the source it came from, built again.
+back=image
+if [ -z "$running" ] || [ "$running" != "$(docker image inspect -f '{{.Id}}' cockpit-core:prev 2>/dev/null || true)" ]; then back=source; fi
 
 rm -rf src.prev
 if [ -d src ]; then mv src src.prev; fi
@@ -151,14 +175,18 @@ for _ in $(seq 1 40); do
 done
 
 if [ -z "$up" ]; then
-  log "the new core did not answer: putting ${running:0:19} back"
+  log "the new core did not answer: putting the one before back (from its $back)"
   rm -rf src.next
   mv src src.next
   if [ -d src.prev ]; then mv src.prev src; fi
   for f in docker-compose.yml Caddyfile caddy/Dockerfile; do
     if [ -f "$f.prev" ]; then mv "$f.prev" "$f"; fi
   done
-  if [ -n "$running" ]; then docker image tag cockpit-core:prev cockpit-core:local; fi
+  if [ "$back" = image ]; then
+    docker image tag cockpit-core:prev cockpit-core:local
+  elif [ -d src ]; then
+    docker compose build -q core >>"$LOG" 2>&1 || log "the one before did not build either"
+  fi
   apply
   if [ "$caddy_changed" = 1 ]; then docker compose up -d --no-deps --force-recreate caddy >>"$LOG" 2>&1 || true; fi
   fail "the new core did not answer, so the one before is back"
@@ -172,7 +200,3 @@ log "deployed ${sha:0:7} (protocol $up)"
 
 # Images this stack left behind (only ours: the compose label says whose).
 docker image prune -f --filter label=com.docker.compose.project=cockpit >/dev/null 2>&1 || true
-
-# The next run uses this commit's own copy of the script. A rename, so the
-# copy running now is not changed under it.
-install -m 0755 src/deploy/autodeploy.sh "$ROOT/autodeploy.sh.new" && mv -f "$ROOT/autodeploy.sh.new" "$ROOT/autodeploy.sh"
