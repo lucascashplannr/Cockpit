@@ -54,7 +54,7 @@ onBeforeUnmount(() => {
       @click="open = !open"
     >
       <Ticket class="ti" />
-      <code class="mono tk">{{ t.key }}</code>
+      <code class="mono tck">{{ t.key }}</code>
       <i class="dot" />
     </button>
 
@@ -84,7 +84,8 @@ onBeforeUnmount(() => {
 }
 .tcb:hover, .tcb.on { background: var(--hover); color: var(--text); }
 .ti { width: 12px; height: 12px; flex: none; color: var(--text-dim); }
-.tk { font-size: 11px; font-weight: 600; }
+/* Not `.tk`: that is TicketCard's root, which wears this file's scope too. */
+.tck { font-size: 11px; font-weight: 600; }
 .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--line-strong); }
 .tcb.doing .dot { background: var(--accent); }
 .tcb.done .dot { background: var(--ok); }

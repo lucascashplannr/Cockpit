@@ -87,7 +87,7 @@ function day(at: number): string {
       <span class="status" :class="detail?.phase">{{ detail?.status ?? ticket.status }}</span>
       <span v-if="detail?.type" class="type">{{ detail.type }}</span>
       <span class="grow" />
-      <button class="icon-btn" :class="{ spin: loading }" title="Read it again" @click="load"><RotateCw class="sm" /></button>
+      <button class="icon-btn" :class="{ turning: loading }" title="Read it again" @click="load"><RotateCw class="sm" /></button>
       <a class="icon-btn" :href="detail?.url ?? ticket.url" target="_blank" rel="noreferrer noopener" title="Open in Jira">
         <ExternalLink class="sm" />
       </a>
@@ -163,10 +163,11 @@ function day(at: number): string {
 .status { font-size: var(--fs-xs); color: var(--text-dim); white-space: nowrap; }
 .status.doing { color: var(--accent); }
 .status.done { color: var(--ok); }
-.spin :deep(.lucide) { animation: turn 0.9s linear infinite; }
+/* The arrow turns, not the button: base.css's `.spin` turns what it is put on. */
+.turning :deep(.lucide) { animation: turn 0.9s linear infinite; }
 @keyframes turn { to { transform: rotate(360deg); } }
 
-.doc { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 18px 20px; }
+.doc { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 18px 12px; }
 h1 { margin: 0 0 12px; font-size: var(--fs-md); font-weight: 640; letter-spacing: -0.01em; line-height: 1.4; color: var(--text); }
 h2 { margin: 20px 0 6px; font-size: var(--fs-sm); font-weight: 620; color: var(--text); }
 
@@ -189,8 +190,7 @@ a { color: inherit; text-decoration: none; }
 
 /* A list under the ticket, not a part of the page: its name is a label, the
    size and ink of the facts' names, and its rows read a step below the title. */
-h3 { margin: 18px 0 4px; font-size: var(--fs-xs); font-weight: 500; color: var(--text-dim); }
-.desc + section h3, .facts + section h3 { margin-top: 14px; }
+h3 { margin: 14px 0 2px; font-size: var(--fs-xs); font-weight: 500; color: var(--text-dim); }
 
 .sub {
   display: flex;
@@ -198,11 +198,12 @@ h3 { margin: 18px 0 4px; font-size: var(--fs-xs); font-weight: 500; color: var(-
   text-align: left;
   align-items: center;
   gap: 8px;
-  min-height: 26px;
+  /* `.menu button` (base.css) would make every row 30px. */
+  height: 26px;
   padding: 0 8px;
   margin: 0 -8px;
   border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   color: var(--text-muted);
 }
 .sub:hover { background: var(--hover); color: var(--text); }
@@ -211,13 +212,13 @@ h3 { margin: 18px 0 4px; font-size: var(--fs-xs); font-weight: 500; color: var(-
 .pd { flex: none; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--text-dim); }
 .sub.doing .pd { background: var(--accent); box-shadow: none; }
 .sub.done .pd { background: var(--ok); box-shadow: none; }
-.sub code { flex: none; font-size: var(--fs-xs); color: var(--text-dim); }
+.sub code { flex: none; font-size: 11px; color: var(--text-dim); }
 .sub .nm { color: var(--text); }
 /* Finished work steps back, so what is still open is what you read. */
 .sub.done:not(:hover) .nm { color: var(--text-dim); }
 /* One of your topics: the key wears the accent, as a branch you can stand on. */
 .sub.topic code { color: var(--accent); }
-.held { margin-top: 2px; font-size: var(--fs-xs); color: var(--text-dim); }
+.held { height: 24px; padding: 0; margin-top: 2px; font-size: var(--fs-xs); color: var(--text-dim); }
 .held:hover { color: var(--text); }
 .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 
