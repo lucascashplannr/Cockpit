@@ -1,5 +1,5 @@
 import { parseTicketRef } from '@cockpit/shared'
-import type { TicketDetail, TicketPhase, TicketSummary } from '@cockpit/shared'
+import type { TicketDetail, TicketLink, TicketPhase, TicketSummary } from '@cockpit/shared'
 import { adfToMarkdown } from './adf.js'
 import type { TrackerCredential } from './credential.js'
 
@@ -22,7 +22,7 @@ export interface JiraSite {
 }
 
 const FIELDS = ['summary', 'status', 'issuetype', 'assignee']
-const DETAIL_FIELDS = [...FIELDS, 'priority', 'labels', 'description', 'parent', 'subtasks', 'comment']
+const DETAIL_FIELDS = [...FIELDS, 'priority', 'labels', 'description', 'parent', 'subtasks', 'issuelinks', 'comment']
 const COMMENTS = 5
 
 async function call(at: JiraSite, cred: TrackerCredential, method: string, path: string, body?: unknown): Promise<any> {
@@ -158,8 +158,22 @@ function detail(at: JiraSite, raw: any): TicketDetail {
     description: adfToMarkdown(f.description),
     parent: f.parent ? summary(at, f.parent) : null,
     subtasks: ((f.subtasks ?? []) as any[]).map((s) => summary(at, s)),
+    links: ((f.issuelinks ?? []) as any[]).flatMap((l) => linked(at, l)),
     comments,
   }
+}
+
+/**
+ * One of `issuelinks`. Jira gives the other ticket on the side it sits, so
+ * `outwardIssue` reads "this <type.outward> that" and `inwardIssue` reads
+ * "this <type.inward> that". A link to a ticket this account may not see
+ * comes without either, and is left out.
+ */
+function linked(at: JiraSite, l: any): TicketLink[] {
+  const other = l?.outwardIssue ?? l?.inwardIssue
+  if (!other?.key) return []
+  const words = l.outwardIssue ? l.type?.outward : l.type?.inward
+  return [{ ...summary(at, other), relation: String(words || l.type?.name || 'relates to') }]
 }
 
 // ── writing back (slice 2): a status, and a link ────────────────────────────

@@ -270,6 +270,7 @@ export function block(t: TicketDetail): string {
     '',
     description || '(No description.)',
     ...(t.subtasks.length ? ['', '## Sub-tickets', ...t.subtasks.map((s) => '- ' + line(s))] : []),
+    ...linksBlock(t),
     '',
     '`ticket_read` reads it again as it is now, with its latest comments, and reads any other ticket by key.',
   ].join('\n')
@@ -283,6 +284,13 @@ function stub(ref: TicketRef): string {
     '',
     'This topic was made from this ticket. Jira did not answer when this conversation started; `ticket_read` tries again.',
   ].join('\n')
+}
+
+/** Linked tickets, under the relation Jira words them with. */
+function linksBlock(t: TicketDetail): string[] {
+  const links = t.links ?? []
+  if (!links.length) return []
+  return ['', '## Linked', ...links.map((l) => '- ' + l.relation + ' ' + line(l))]
 }
 
 export function line(t: TicketSummary): string {
@@ -302,6 +310,7 @@ export function full(t: TicketDetail): string {
     '',
     t.description || '(No description.)',
     ...(t.subtasks.length ? ['', '## Sub-tickets', ...t.subtasks.map((s) => '- ' + line(s))] : []),
+    ...linksBlock(t),
     ...comments,
   ].join('\n')
 }

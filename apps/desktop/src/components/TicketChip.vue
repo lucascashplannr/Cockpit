@@ -59,7 +59,7 @@ onBeforeUnmount(() => {
     </button>
 
     <div v-if="open" class="menu tcp">
-      <TicketCard :project-id="topic.projectId" :topic-id="topic.id" :ticket="t" />
+      <TicketCard :project-id="topic.projectId" :topic-id="topic.id" :ticket="t" @done="open = false" />
     </div>
   </span>
 </template>

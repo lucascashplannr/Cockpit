@@ -859,6 +859,14 @@ export interface TicketMove {
   links?: { url: string; title: string }[]
 }
 
+/**
+ * A ticket linked to another, with the relation as the tracker words it from
+ * the other one's side: "is a parent of", "blocks", "is blocked by".
+ */
+export interface TicketLink extends TicketSummary {
+  relation: string
+}
+
 /** A ticket as the Ticket tool and the agent read it. */
 export interface TicketDetail extends TicketSummary {
   priority: string | null
@@ -867,6 +875,8 @@ export interface TicketDetail extends TicketSummary {
   description: string
   parent: TicketSummary | null
   subtasks: TicketSummary[]
+  /** Other tickets linked to this one, in Jira's order. */
+  links: TicketLink[]
   /** The latest first, at most a few. */
   comments: { author: string; at: number; body: string }[]
 }

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ExternalLink, RotateCw } from '@lucide/vue'
-import type { TicketDetail, TicketRef } from '@cockpit/shared'
-import { client } from '../core/store.js'
+import type { TicketDetail, TicketRef, TicketSummary, Topic } from '@cockpit/shared'
+import { client, openAgentOn, openLink, state } from '../core/store.js'
 import MarkdownPreview from './MarkdownPreview.vue'
 
 /**
@@ -15,6 +15,8 @@ import MarkdownPreview from './MarkdownPreview.vue'
  */
 
 const props = defineProps<{ projectId: string; topicId: string; ticket: TicketRef }>()
+/** A row took you somewhere else: the card has done its job. */
+const emit = defineEmits<{ done: [] }>()
 
 const detail = ref<TicketDetail | null>(null)
 const error = ref('')
@@ -30,6 +32,48 @@ async function load() {
   if (r.ticket) detail.value = r.ticket
 }
 onMounted(load)
+
+/**
+ * Sub-tickets, then each relation Jira has for this ticket, in the order Jira
+ * gives them. A long one shows a handful and says how many it holds back.
+ */
+const HANDFUL = 5
+const more = ref(new Set<string>())
+const groups = computed(() => {
+  const d = detail.value
+  if (!d) return []
+  const out: { name: string; items: TicketSummary[] }[] = []
+  if (d.subtasks.length) out.push({ name: 'Sub-tickets', items: d.subtasks })
+  for (const l of d.links ?? []) {
+    const name = l.relation.charAt(0).toUpperCase() + l.relation.slice(1)
+    const g = out.find((x) => x.name === name)
+    if (g) g.items.push(l)
+    else out.push({ name, items: [l] })
+  }
+  return out.map((g) => {
+    const cut = g.items.length > HANDFUL + 1 && !more.value.has(g.name)
+    return { ...g, shown: cut ? g.items.slice(0, HANDFUL) : g.items, held: cut ? g.items.length - HANDFUL : 0 }
+  })
+})
+
+/** The topic made from a linked ticket, which is where a click on it goes. */
+function topicFor(key: string): Topic | null {
+  const own = (t: Topic) => t.id !== props.topicId && t.state !== 'closed' && t.ticket?.key === key
+  return state.topics.find((t) => own(t) && t.projectId === props.projectId) ?? state.topics.find(own) ?? null
+}
+
+function go(t: TicketSummary) {
+  const topic = topicFor(t.key)
+  if (topic) {
+    openAgentOn({ kind: 'topic', topicId: topic.id }, { reveal: false })
+    emit('done')
+  } else openLink(t.url)
+}
+
+function tip(t: TicketSummary): string {
+  const topic = topicFor(t.key)
+  return [[t.type, t.status].filter(Boolean).join(' · '), t.title, topic ? 'Open the topic ' + topic.name : 'Open in Jira'].join('\n')
+}
 
 function day(at: number): string {
   return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
@@ -70,22 +114,22 @@ function day(at: number): string {
         </dl>
 
         <MarkdownPreview v-if="detail.description" class="desc" :source="detail.description" />
-        <p v-else class="none">No description.</p>
 
-        <section v-if="detail.subtasks.length">
-          <h2>Sub-tickets</h2>
-          <a
-            v-for="s in detail.subtasks"
+        <section v-for="g in groups" :key="g.name">
+          <h3>{{ g.name }}</h3>
+          <button
+            v-for="s in g.shown"
             :key="s.key"
             class="sub"
-            :href="s.url"
-            target="_blank"
-            rel="noreferrer noopener"
+            :class="[s.phase, { topic: topicFor(s.key) }]"
+            :title="tip(s)"
+            @click="go(s)"
           >
+            <i class="pd" />
             <code class="mono">{{ s.key }}</code>
             <span class="nm">{{ s.title }}</span>
-            <span class="status" :class="s.phase">{{ s.status }}</span>
-          </a>
+          </button>
+          <button v-if="g.held" class="held" @click="more = new Set([...more, g.name])">and {{ g.held }} more</button>
         </section>
 
         <section v-if="detail.comments.length">
@@ -143,18 +187,38 @@ a { color: inherit; text-decoration: none; }
    is a part of this card, on the title's edge, at the card's size. */
 .doc :deep(.mdp) { max-width: none; margin: 0; padding: 0; font-size: var(--fs-sm); }
 
+/* A list under the ticket, not a part of the page: its name is a label, the
+   size and ink of the facts' names, and its rows read a step below the title. */
+h3 { margin: 18px 0 4px; font-size: var(--fs-xs); font-weight: 500; color: var(--text-dim); }
+.desc + section h3, .facts + section h3 { margin-top: 14px; }
+
 .sub {
   display: flex;
+  width: calc(100% + 16px);
+  text-align: left;
   align-items: center;
-  gap: 10px;
-  min-height: 28px;
+  gap: 8px;
+  min-height: 26px;
   padding: 0 8px;
   margin: 0 -8px;
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
+  color: var(--text-muted);
 }
-.sub:hover { background: var(--hover); }
-.sub code { flex: none; font-size: var(--fs-xs); color: var(--text-muted); }
+.sub:hover { background: var(--hover); color: var(--text); }
+/* Where it stands is the dot, as on the badge; the word is in the tooltip,
+   so the summary gets the row. */
+.pd { flex: none; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--text-dim); }
+.sub.doing .pd { background: var(--accent); box-shadow: none; }
+.sub.done .pd { background: var(--ok); box-shadow: none; }
+.sub code { flex: none; font-size: var(--fs-xs); color: var(--text-dim); }
+.sub .nm { color: var(--text); }
+/* Finished work steps back, so what is still open is what you read. */
+.sub.done:not(:hover) .nm { color: var(--text-dim); }
+/* One of your topics: the key wears the accent, as a branch you can stand on. */
+.sub.topic code { color: var(--accent); }
+.held { margin-top: 2px; font-size: var(--fs-xs); color: var(--text-dim); }
+.held:hover { color: var(--text); }
 .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 
 .comment + .comment { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line-overlay); }
