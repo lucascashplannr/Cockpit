@@ -1349,6 +1349,14 @@ interface Live {
   /** §6 — the countdown to letting the process go. See `armIdleTimer`. */
   idle: NodeJS.Timeout | null
   /**
+   * Its stdin is closed and it is on its way out: set by `release`, settled
+   * when it has gone. It takes no more turns. A turn written in now was read
+   * by a process that had already been told to finish, so it ran as the
+   * account being left or not at all, and its row closed as done with nothing
+   * in it. The next turn waits for this and starts a new process instead.
+   */
+  leaving: Promise<void> | null
+  /**
    * §6 — the memory as this conversation last saw it, and the lines it wrote
    * itself. What another conversation adds in between is passed on at the
    * start of the next turn (`memoryNews`): a process reads its preamble once,
@@ -1452,7 +1460,7 @@ function armIdleTimer(l: Live): void {
   clearIdleTimer(l)
   l.idle = setTimeout(() => {
     if (l.busy || l.queue.length || l.tasks.size) return
-    l.child.stdin?.end()
+    void release(l, false)
   }, IDLE_MS)
   // Never a reason to hold the core open by itself.
   l.idle.unref?.()
@@ -2059,6 +2067,23 @@ export function isLive(sessionId: string): boolean {
   return live.has(sessionId)
 }
 
+/**
+ * Whether its next turn goes into the running process. Not while that
+ * process is being let go (an account change, the idle timer, an undo): the
+ * turn waits for it to close and resumes. `agent.send` asks this after
+ * `settled`, and the window's own idea of "live" can be a second behind.
+ */
+export function takesTurns(sessionId: string): boolean {
+  const l = live.get(sessionId)
+  return !!l && !l.leaving
+}
+
+/** Once a process being let go has gone; at once when none is. */
+export async function settled(sessionId: string): Promise<void> {
+  const l = live.get(sessionId)
+  if (l?.leaving) await l.leaving
+}
+
 /** A turn in flight or waiting in the queue. */
 export function isBusy(sessionId: string): boolean {
   const l = live.get(sessionId)
@@ -2306,6 +2331,9 @@ export async function resumeAgent(
   /** §7 — picked back up Alongside a conversation that started here meanwhile. */
   alongside = false,
 ): Promise<StartAgentResult> {
+  // A process being let go is waited for: the row it settles on (its account
+  // above all) is the one this launch reads.
+  await settled(sessionId)
   const prev = get(sessionId)
   if (!prev) return { denied: true, reason: 'unknown session: ' + sessionId }
   clearMark(sessionId)
@@ -2329,6 +2357,9 @@ export async function resumeAgent(
   // collide with its own lease.
   const running = live.get(sessionId)
   if (running) {
+    // Told to finish eight seconds ago and still there: a second process now
+    // would collide with its lease.
+    if (running.leaving) return { denied: true, reason: 'It is still closing. Try again in a moment.' }
     if (running.spec.streaming && running.spec.encodeTurn) {
       const r = await send(sessionId, prompt, incoming, opts)
       return r.ok ? { sessionId } : { denied: true, reason: r.reason }
@@ -2737,6 +2768,7 @@ async function launch(
     mode: ctx.permissionMode ?? 'acceptEdits',
     modeAsked: new Map(),
     idle: null,
+    leaving: null,
     memorySeen: command && told ? told.memory : memoryNow,
     memoryOwn: told?.own ?? new Set(),
     held: new Map(),
@@ -3887,13 +3919,19 @@ export async function setAccount(sessionId: string, accountId: string | null): P
   if (next === false) return { ok: false, reason: 'That account does not run ' + s.engine + '.' }
   if (next === s.account) return { ok: true }
   const l = live.get(sessionId)
-  if (l && (l.busy || l.queue.length || l.tasks.size || l.session.status === 'starting')) {
+  // A process already on its way out takes no more turns, so it is not
+  // working whatever it last said: only the account changes.
+  if (l && !l.leaving && (l.busy || l.queue.length || l.tasks.size || l.session.status === 'starting')) {
     return { ok: false, reason: 'It is still working. Change the account once it is done.' }
   }
   if (l) {
     l.session.account = next
     persist(l.session)
-    await release(l)
+    // Shown at once rather than once the old process has gone: a turn sent
+    // meanwhile waits for it (`settled`) and starts as this account.
+    const gone = release(l)
+    agentBus.emit('changed')
+    await gone
   } else {
     getDb().prepare('UPDATE agent_sessions SET account = ? WHERE id = ?').run(next, sessionId)
   }
@@ -3908,18 +3946,21 @@ export async function setAccount(sessionId: string, accountId: string | null): P
  * the row are settled by its own `close`. Signalled only if it has not gone
  * in a few seconds, and never waited on for longer than that.
  */
-function release(l: Live): Promise<void> {
-  return new Promise((done) => {
-    const kill = setTimeout(() => l.child.kill('SIGTERM'), 4000)
+function release(l: Live, kill = true): Promise<void> {
+  // Asked twice (an account picked twice in a row), it is the same leaving.
+  if (l.leaving) return l.leaving
+  l.leaving = new Promise((done) => {
+    const term = kill ? setTimeout(() => l.child.kill('SIGTERM'), 4000) : null
     const give = setTimeout(done, 8000)
     l.child.once('close', () => {
-      clearTimeout(kill)
+      if (term) clearTimeout(term)
       clearTimeout(give)
       done()
     })
     clearIdleTimer(l)
     l.child.stdin?.end()
   })
+  return l.leaving
 }
 
 /**
@@ -4335,7 +4376,7 @@ export async function send(
   opts?: EngineOptions,
 ): Promise<{ ok: true; queued: boolean } | { ok: false; reason: string }> {
   const l = live.get(sessionId)
-  if (!l) return { ok: false, reason: 'no such live session — resume it instead' }
+  if (!l || l.leaving) return { ok: false, reason: 'no such live session — resume it instead' }
   if (!l.spec.streaming || !l.spec.encodeTurn) {
     return {
       ok: false,

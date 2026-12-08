@@ -412,17 +412,30 @@ function stageDocsFor(c: Conversation, only?: string[]): ReturnType<typeof docs.
  * process when there is one, through a resume when it has been let go.
  */
 async function sendOnBehalf(sessionId: string, prompt: string): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const r = agents.isLive(sessionId)
-    ? await agents.send(sessionId, prompt)
-    : ((await (handlers['agent.resume'] as (q: { sessionId: string; prompt: string }) => Promise<unknown>)({
-        sessionId,
-        prompt,
-      })) as { denied?: true; reason?: string; ok?: boolean })
-  if (!r || ('denied' in r && r.denied) || ('ok' in r && r.ok === false)) {
-    return { ok: false, reason: (r as { reason?: string } | null)?.reason ?? 'could not reach the conversation' }
-  }
+  const r = await sendOrResume({ sessionId, prompt })
+  if (!r.ok) return r
   pushAgentActivity()
   return { ok: true }
+}
+
+/**
+ * A turn for a conversation: into its process while that takes turns, else
+ * through a resume. A process being let go (an account change, the idle
+ * timer) is waited for first, so the turn starts a new one rather than going
+ * into the one that was told to finish.
+ */
+async function sendOrResume(p: {
+  sessionId: string
+  prompt: string
+  attachments?: AttachmentInput[]
+  options?: agents.EngineOptions
+}): Promise<{ ok: true; queued: boolean } | { ok: false; reason: string }> {
+  await agents.settled(p.sessionId)
+  if (agents.takesTurns(p.sessionId)) return agents.send(p.sessionId, p.prompt, p.attachments, p.options)
+  const r = (await (handlers['agent.resume'] as (q: typeof p) => Promise<unknown>)(p)) as
+    | { denied: true; reason: string }
+    | { sessionId: string }
+  return 'denied' in r ? { ok: false, reason: r.reason } : { ok: true, queued: false }
 }
 
 /** The proposals, read off the copy once the turn that drafted them lands. */
@@ -1473,7 +1486,9 @@ const handlers: Record<string, Handler> = {
     const c = agents.get(p.sessionId)
     const refusal = c && agentRefusal(sessionWorkspaces(c.workspaceIds), agents.turnMode(p.sessionId, p.options))
     if (refusal) return { ok: false as const, reason: refusal }
-    const r = await agents.send(p.sessionId, p.prompt, p.attachments, p.options)
+    // The window says "send" when it last saw the process, which may be on its
+    // way out (an account just picked) or gone (let go while idle).
+    const r = await sendOrResume(p)
     if (r.ok) pushAgentActivity()
     return r
   },
