@@ -1173,6 +1173,7 @@ async function send(): Promise<void> {
     }
   } else if (scope.value) {
     // `startAgentIn` opens the new thread on this scope; nothing to do here.
+    // "Connecting" is the thread's to say, in its own place, once it is open.
     await startAgentIn(engine.value, scope.value, text, files, activeDraftKey.value)
   }
   busy.value = false
@@ -1526,6 +1527,11 @@ function verbFor(far: string, input: Record<string, unknown>): string {
 }
 
 const doing = computed(() => {
+  // Asked, and the engine has said nothing yet: the core is taking the
+  // snapshot and reading what goes in front of the question, then the engine
+  // loads. "Thinking" there was a claim about a model that had not been
+  // reached, and a long one read as a window that had hung.
+  if (selected.value?.status === 'starting') return 'Connecting'
   const last = exchanges.value[exchanges.value.length - 1]
   // No calls and no words: without this a two-minute summary reads "Thinking".
   if (last && commandIn(last.turn.prompt)?.command.name === 'compact') return 'Compacting the conversation'
@@ -2905,8 +2911,7 @@ function ago(ts: number): string {
   font-size: var(--fs-sm);
   color: var(--text-muted);
 }
-.pulse .star { flex: none; width: 15px; height: 15px; color: var(--agent); }
-.pulse .verb { color: var(--text); font-weight: 550; }
+.pulse .star { flex: none; width: 15px; height: 15px; color: var(--agent); }.pulse .verb { color: var(--text); font-weight: 550; }
 .pulse .sep { color: var(--text-dim); opacity: 0.6; font-size: 0.8em; line-height: 1; }
 .pulse .num { color: var(--text-dim); font-variant-numeric: tabular-nums; }
 /* Stopped on a question for you: the hand holds still — nothing is being done

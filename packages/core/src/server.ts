@@ -431,6 +431,9 @@ async function sendOrResume(p: {
   attachments?: AttachmentInput[]
   options?: agents.EngineOptions
 }): Promise<{ ok: true; queued: boolean } | { ok: false; reason: string }> {
+  // Said while it was still connecting, and Stopped meanwhile: Stop drops a
+  // running conversation's queue, and this turn was that queue.
+  if (await agents.booted(p.sessionId)) return { ok: false, reason: 'It was stopped before it started, so this was not sent.' }
   await agents.settled(p.sessionId)
   if (agents.takesTurns(p.sessionId)) return agents.send(p.sessionId, p.prompt, p.attachments, p.options)
   const r = (await (handlers['agent.resume'] as (q: typeof p) => Promise<unknown>)(p)) as
@@ -1114,12 +1117,20 @@ const handlers: Record<string, Handler> = {
     // §4 — "un point de restauration est capturé avant toute écriture d'agent",
     // and C0 on the main checkout is where there is most to lose. One anchor
     // per repository in scope: a two-repo run that goes wrong needs two.
-    const restorePoints: { workspaceId: string; head: string }[] = []
-    for (const w of r.workspaces) {
-      if (!w.repo) continue
-      const rp = await restore.capture(w.id, w.path, 'agent:' + requested.kind + ' — ' + r.label)
-      if (rp) restorePoints.push({ workspaceId: w.id, head: rp.head })
-    }
+    // Side by side, and beside the opening: each is a git or ticket read, and
+    // one after another they were the whole wait before the thread appeared.
+    const [anchors, preamble] = await Promise.all([
+      Promise.all(
+        r.workspaces
+          .filter((w) => w.repo)
+          .map(async (w) => {
+            const rp = await restore.capture(w.id, w.path, 'agent:' + requested.kind + ' — ' + r.label)
+            return rp ? { workspaceId: w.id, head: rp.head } : null
+          }),
+      ),
+      opening(r.topicId, r.paths, p.choice),
+    ])
+    const restorePoints = anchors.filter((a): a is { workspaceId: string; head: string } => !!a)
 
     const res = await agents.startAgent({
       engine: p.engine,
@@ -1132,7 +1143,7 @@ const handlers: Record<string, Handler> = {
       topicId: r.topicId,
       // The memory is read by the launch itself (it has to know what it
       // handed over); what is passed here is the cross-repo map beside it.
-      preamble: await opening(r.topicId, r.paths, p.choice),
+      preamble,
       // §5 + §16 — the manifest already has a place to widen the allow-list;
       // absent, the built-in one applies.
       allow: allowFor(r.workspaces[0]?.projectId),

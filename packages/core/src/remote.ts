@@ -316,13 +316,24 @@ export async function shell(
   return ssh.exec(hostOf(m.repo), script, { timeoutMs, maxBuffer: 4 * 1024 * 1024 })
 }
 
+/**
+ * The start of each instruction file there. Small on purpose: this goes into
+ * the system prompt, which on Windows rides on the engine's command line
+ * (32 767 characters in all, or `spawn ENAMETOOLONG`). A longer file is
+ * said to be longer, so the agent reads the rest with remote_read.
+ */
+const INSTRUCTIONS_MAX = 8_000
+
 /** The repository's instruction files there, for an agent that cannot read them itself. */
 export async function instructions(standIn: string): Promise<string> {
   const m = mountOf(standIn)
   if (!m) return ''
   const r = await ssh.exec(
     hostOf(m.repo),
-    'cd ' + ssh.q(m.repo.path) + ' || exit 0\nfor f in CLAUDE.md AGENTS.md; do [ -f "$f" ] && { printf "\\n<<%s>>\\n" "$f"; head -c 40000 "$f"; }; done; exit 0',
+    'cd ' + ssh.q(m.repo.path) + ' || exit 0\nfor f in CLAUDE.md AGENTS.md; do [ -f "$f" ] && { ' +
+      'printf "\\n<<%s>>\\n" "$f"; head -c ' + INSTRUCTIONS_MAX + ' "$f"; ' +
+      'n=$(wc -c < "$f" | tr -d " "); [ "$n" -gt ' + INSTRUCTIONS_MAX + ' ] && ' +
+      'printf "\\n[… cut: %s is %s bytes; read the rest with remote_read]\\n" "$f" "$n"; }; done; exit 0',
     { timeoutMs: 15_000 },
   )
   return r.ok ? r.stdout.trim() : ''
@@ -352,7 +363,21 @@ export function nudge(): void {
   timer.unref?.()
 }
 
-export function poll(onChange: (standIns: string[]) => void): void {
+/**
+ * With git switched off for a repository, git is not asked: the sizes and
+ * times of its files are, and which branch HEAD names (protection is judged
+ * on it). `.git` and `node_modules` are left out, at any depth: without
+ * .gitignore to go by, a walk into either is most of the tree and none of the
+ * work. Still only a checksum crosses. `-printf` is GNU find's; elsewhere each
+ * entry is listed with `ls -ld`, which says the same at a coarser time.
+ */
+const GIT_SUM = '{ GIT_OPTIONAL_LOCKS=0 git status --porcelain=v2 --branch --untracked-files=all; git log -1 --format=%H; } 2>&1 | cksum'
+const PRUNED = '\\( -name .git -o -name node_modules \\) -prune -o'
+const FILES_SUM =
+  '{ cat .git/HEAD 2>/dev/null; find . ' + PRUNED + " -printf '%T@ %s %p\\n' 2>/dev/null || find . " + PRUNED +
+  ' -exec ls -ld {} + 2>/dev/null; } | cksum'
+
+export function poll(onChange: (standIns: string[]) => void, gitOff: (standIn: string) => boolean = () => false): void {
   if (timer) clearTimeout(timer)
   tick = async () => {
     ticking = true
@@ -364,8 +389,7 @@ export function poll(onChange: (standIns: string[]) => void): void {
         const t0 = Date.now()
         const r = await ssh.exec(
           hostOf(m.repo),
-          'cd ' + ssh.q(m.repo.path) +
-            ' && { GIT_OPTIONAL_LOCKS=0 git status --porcelain=v2 --branch --untracked-files=all; git log -1 --format=%H; } 2>&1 | cksum',
+          'cd ' + ssh.q(m.repo.path) + ' && ' + (gitOff(m.standIn) ? FILES_SUM : GIT_SUM),
           { timeoutMs: 20_000 },
         )
         slowest = Math.max(slowest, Date.now() - t0)

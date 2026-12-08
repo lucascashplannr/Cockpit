@@ -167,15 +167,26 @@ export function personGit(command: string): boolean {
 }
 
 /** What the engine is told about them, in its system prompt. */
+/**
+ * How long a launch waits for a repository's instruction files over SSH. Past
+ * it the engine starts with the repository named and its files unread: they
+ * are a help, and the remote tools can still read them.
+ */
+const INSTRUCTIONS_WAIT = 6_000
+
 export async function rules(c: Pick<Conversation, 'workspaceIds'>): Promise<string> {
   const all = reposOf(c)
   if (!all.length) return ''
   const lines = await Promise.all(
     all.map(async (w) => {
       const r = w.remote!
-      const notes = await remote.instructions(w.path).catch(() => '')
+      const notes = await Promise.race([
+        remote.instructions(w.path).catch(() => ''),
+        new Promise<string>((done) => setTimeout(() => done(''), INSTRUCTIONS_WAIT).unref?.()),
+      ])
       return (
         '- "' + w.name + '": ' + r.target + ':' + r.path +
+        (w.off?.includes('git') ? ' (git is switched off for it in Cockpit: it has no branch map)' : '') +
         (notes ? '\n  Its instruction files:\n' + notes.split('\n').map((l) => '  ' + l).join('\n') : '')
       )
     }),
@@ -212,7 +223,25 @@ function cut(s: string): string {
   return s.length > OUT_MAX ? s.slice(0, OUT_MAX) + '\n… cut at ' + OUT_MAX + ' characters' : s
 }
 
+/**
+ * §16 — the snapshot of a conversation's repositories on another machine,
+ * taken before its turn. The engine starts without waiting for it (over SSH
+ * it is seconds), and since these tools are its only way in to those
+ * repositories, they are what waits: nothing reaches one before its
+ * checkpoint exists. Reads wait too, which costs nothing past the first.
+ */
+const snapshots = new Map<string, Promise<unknown>>()
+
+export function holdUntil(sessionId: string, snapshot: Promise<unknown>): void {
+  const p = snapshot.catch(() => {})
+  snapshots.set(sessionId, p)
+  void p.then(() => {
+    if (snapshots.get(sessionId) === p) snapshots.delete(sessionId)
+  })
+}
+
 export async function call(c: Conversation, name: string, args: Record<string, unknown>): Promise<Result> {
+  await snapshots.get(c.id)
   const w = pick(c, args.repo)
   if (typeof w === 'string') return text(w, true)
   const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string) : '')

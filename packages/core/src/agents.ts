@@ -1475,6 +1475,36 @@ function clearIdleTimer(l: Live): void {
 const live = new Map<string, Live>()
 
 /**
+ * The conversations whose engine is on its way: the lease is held and the turn
+ * is open, and the process does not exist yet (`launch`, then `boot`). Whatever
+ * would have talked to the process waits for `done`; a Stop meanwhile sets
+ * `stopped`, and `boot` gives up at its next step rather than start an engine
+ * nobody wants any more.
+ */
+interface Boot {
+  stopped: boolean
+  done: Promise<void>
+  /** Resolves on a Stop: a caller waiting on `done` is let go then, not once `boot` notices. */
+  halted: Promise<void>
+  halt: () => void
+  /** Picked in the composer while it was on its way: what the engine is started in. */
+  mode?: PermissionMode
+}
+const booting = new Map<string, Boot>()
+
+/**
+ * Once a launch has its process, or has given up; at once when none is under
+ * way. True when it was stopped meanwhile: a turn that waited for it was said
+ * to a conversation that has since been told to stop, and is not sent.
+ */
+export async function booted(sessionId: string): Promise<boolean> {
+  const b = booting.get(sessionId)
+  if (!b) return false
+  await Promise.race([b.done, b.halted])
+  return b.stopped
+}
+
+/**
  * §6 — a tidy's lines are the same facts said shorter: no conversation on that
  * memory is told them as "new since your last turn". Counted as its own, the
  * way its own notes are, whether it is running or let go.
@@ -1752,13 +1782,19 @@ async function checkpointTurn(
   session: Conversation,
   turnId: string,
   reason: string,
+  /**
+   * The repositories on this disk, the ones on another machine, or both. The
+   * engine reaches one on another machine only through the remote tools, so
+   * its snapshot can be what those wait for (`remoteTools.holdUntil`) rather
+   * than what the engine's start waits for: over SSH it is seconds.
+   */
+  which: 'here' | 'far' | 'all' = 'all',
 ): Promise<void> {
-  await checkpoints.capture(
-    session.id,
-    turnId,
-    session.workspaceIds.map((id, i) => ({ workspaceId: id, path: session.paths[i] ?? session.paths[0]! })),
-    reason.slice(0, 120),
-  )
+  const targets = session.workspaceIds
+    .map((id, i) => ({ workspaceId: id, path: session.paths[i] ?? session.paths[0]! }))
+    .filter((t) => which === 'all' || (which === 'far') === remote.isRemote(t.path))
+  if (!targets.length) return
+  await checkpoints.capture(session.id, turnId, targets, reason.slice(0, 120))
 }
 
 /**
@@ -2079,14 +2115,16 @@ export function takesTurns(sessionId: string): boolean {
   return !!l && !l.leaving
 }
 
-/** Once a process being let go has gone; at once when none is. */
+/** Once a process being let go has gone, or one on its way has arrived; at once when neither. */
 export async function settled(sessionId: string): Promise<void> {
+  await booted(sessionId)
   const l = live.get(sessionId)
   if (l?.leaving) await l.leaving
 }
 
 /** A turn in flight or waiting in the queue. */
 export function isBusy(sessionId: string): boolean {
+  if (booting.has(sessionId)) return true
   const l = live.get(sessionId)
   return !!l && (l.busy || l.queue.length > 0)
 }
@@ -2098,6 +2136,7 @@ export function isBusy(sessionId: string): boolean {
  */
 export function whenSettled(sessionId: string, timeoutMs = 5 * 60_000): Promise<void> {
   const settled = (): boolean => {
+    if (booting.has(sessionId)) return false
     const l = live.get(sessionId)
     return !l || (!l.busy && !l.queue.length)
   }
@@ -2224,7 +2263,9 @@ export async function startAgent(input: StartAgentInput): Promise<StartAgentResu
 
   // Marked before the row exists, so the window never gets a frame of the
   // typed prompt as the title only to watch it swapped a second later.
-  const naming = worthNaming(input.prompt) ? await which('claude') : null
+  // The binary is looked for beside the launch, not before it: on Windows that
+  // is a process of its own, and the launch is what the window is waiting on.
+  const naming = worthNaming(input.prompt) ? which('claude').catch(() => null) : null
   if (naming) namingIds.add(id)
   const started = await launch(session, spec, input.preamble ?? '', false, input.allow, input.options, files)
   if (!naming) return started
@@ -2232,7 +2273,8 @@ export async function startAgent(input: StartAgentInput): Promise<StartAgentResu
     namingIds.delete(id)
     return started
   }
-  nameConversation(naming, session.id, session.title, input.prompt)
+  naming
+    .then((bin) => (bin ? nameConversation(bin, session.id, session.title, input.prompt) : undefined))
     .catch(() => {})
     .finally(() => {
       namingIds.delete(id)
@@ -2553,6 +2595,23 @@ export function skillsNamed(prompt: string, known: string[], handles: Set<string
   return out
 }
 
+/** `p`, or `fallback` once `ms` have passed or when it fails. */
+function withinMs<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(fallback), ms)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      () => {
+        clearTimeout(t)
+        resolve(fallback)
+      },
+    )
+  })
+}
+
 /** The line that makes the turn use them: the Skill tool, called first. */
 function withSkills(
   spec: EngineSpec,
@@ -2635,16 +2694,120 @@ async function launch(
   persist(session)
   // After persist: the turn references the session row (§6).
   const turnId = openTurn(session.id, session.prompt, files)
-  // §16 — before the process exists, not beside it. The lease is already held
-  // at this point, so nothing else can be writing into the tree being read.
-  await checkpointTurn(session, turnId, session.prompt)
 
+  // The window is answered here, with the conversation open and its question
+  // on screen, and the engine follows (`boot`). Everything that comes next —
+  // the snapshot, the instruction files and branch map read through git or
+  // over SSH, the engine's own start — used to sit between Return and the
+  // thread appearing: the words stayed in the box, nothing moved, and a slow
+  // repository read as a window that had hung. Until the engine speaks the
+  // conversation says `starting`, which the window shows as "Connecting".
+  let halt = (): void => {}
+  const halted = new Promise<void>((done) => (halt = done))
+  const b: Boot = { stopped: false, done: Promise.resolve(), halted, halt }
+  booting.set(session.id, b)
+  b.done = boot(session, spec, preamble, resuming, turnId, b, allow, opts, files, at, forkFrom)
+    .catch((e: unknown) => {
+      // A failure after the process exists, before anything listens to it: the
+      // process goes with the conversation, or it is left running unread and
+      // `takesTurns` keeps offering it turns.
+      const l = live.get(session.id)
+      if (l?.session === session) {
+        live.delete(session.id)
+        l.child.kill('SIGTERM')
+      }
+      if (!b.stopped) abandon(session, spec.bin + ' could not be started: ' + (e instanceof Error ? e.message : String(e)))
+    })
+    .finally(() => {
+      if (booting.get(session.id) === b) booting.delete(session.id)
+      agentBus.emit('changed')
+    })
+  agentBus.emit('changed')
+  return { sessionId: session.id }
+}
+
+/**
+ * A launch that will not reach its engine: stopped while it was on its way, or
+ * failed before there was a process. Ends the conversation the way a process
+ * that died at once would have (`finish`), so it is not left `starting` with
+ * its lease held until the core restarts.
+ */
+function abandon(session: Conversation, why: string | null): void {
+  const actor = { kind: 'agent' as const, engine: session.engine, sessionId: session.id }
+  if (why) append({ type: 'agent.output', level: 'error', actor, workspaceId: session.workspaceIds[0] ?? null, payload: { text: why } })
+  session.status = 'failed'
+  session.endedAt = Date.now()
+  persist(session)
+  closeTurn(session.id, 'failed')
+  if (session.leaseId) leases.release(session.leaseId)
+  append({
+    type: 'agent.session_ended',
+    level: why ? 'error' : 'info',
+    actor,
+    payload: { code: null, turns: session.turns, resumable: !!session.engineSessionId },
+  })
+  agentBus.emit('changed')
+}
+
+/** How long a new conversation waits for its branch map before starting without it. */
+const MAP_WAIT = 5_000
+
+/**
+ * What says a starting engine has its turn: `ready` (claude's init, once its
+ * settings and MCP servers are loaded), or the model already at work, for an
+ * engine that skips it.
+ */
+const REACHED = new Set<NormalizedEvent['kind']>(['ready', 'message_start', 'progress', 'delta', 'text', 'tool', 'permission', 'end', 'error'])
+
+/** `launch`, from the snapshot to the engine's process. Not awaited by the window. */
+async function boot(
+  session: Conversation,
+  spec: EngineSpec,
+  preamble: string,
+  resuming: boolean,
+  turnId: string,
+  b: Boot,
+  allow?: string[],
+  opts?: EngineOptions,
+  files: Attachment[] = [],
+  at?: string,
+  forkFrom?: string,
+): Promise<void> {
   // A repository on another machine is a folder here with nothing in it: the
   // engine starts in one on this disk when there is one, and is handed only
   // those. The others are reached with the remote tools (remoteTools.ts).
   const here = session.paths.filter((p) => !remote.isRemote(p))
   const cwd = here[0] ?? session.paths[0]!
-  const remoteRules = await remoteTools.rules(session).catch(() => '')
+  const command = commandIn(session.prompt)?.command.run === 'engine'
+  // Side by side: each of these used to wait for the one before it, and over
+  // SSH every one of them is a round trip.
+  //
+  // §16 — the snapshot is before the process exists, not beside it. The lease
+  // is already held, so nothing else can be writing into the tree being read.
+  // A repository on another machine is the exception: the engine reaches it
+  // only through the remote tools, and those wait for its snapshot instead
+  // (`remoteTools.holdUntil`), so a snapshot over SSH is not between the
+  // question and the engine starting.
+  const far = checkpointTurn(session, turnId, session.prompt, 'far')
+  remoteTools.holdUntil(session.id, far)
+  const [, remoteRules, mapNow] = await Promise.all([
+    checkpointTurn(session, turnId, session.prompt, 'here'),
+    // Never cut short as a whole: without these rules the engine is not given
+    // the remote tools at all. Only its read of the instruction files over
+    // SSH has a wait, inside.
+    remoteTools.rules(session).catch(() => ''),
+    // §6 — where the work lives, from git (branchMap.ts). Not before a
+    // command: the engine reads one only bare. A help; an agent that never
+    // starts is not, so past its wait the conversation starts without it.
+    // Its git calls time out only once they get a read slot, and a repository
+    // on another machine can keep those full.
+    command ? Promise.resolve('') : withinMs(branchMap.forWorkspaces(session.workspaceIds), MAP_WAIT, ''),
+  ])
+  // With nothing asked, the engine's own Bash could `ssh` into one of those
+  // repositories before its snapshot exists, past the remote tools. Only
+  // there is that snapshot what the start waits for, as it always was.
+  if (!b.stopped && (b.mode ?? modeOf(opts)) === 'bypassPermissions') await far.catch(() => {})
+  if (b.stopped) return
   // §9 — the project's docs, when it has them: named in the opening, and
   // readable even when they are a repository of their own outside the scope.
   const projectId = session.workspaceIds.map((id) => getWorkspace(id)?.projectId).find(Boolean)
@@ -2660,7 +2823,7 @@ async function launch(
     deny: DEFAULT_DENY,
     model: opts?.model,
     effort: engineEffort(opts?.effort),
-    permissionMode: modeOf(opts),
+    permissionMode: b.mode ?? modeOf(opts),
     memory: session.memory !== MEMORY_OFF,
     docs: !!docsInfo,
     tickets: ticketTools.available(session),
@@ -2672,8 +2835,7 @@ async function launch(
   // Said in the prompt the engine reads and never in the one the window shows.
   // A command is read by the engine only as the first thing in the turn and
   // only as typed: memory in front of it or the Ultracode word after it and it
-  // is a sentence about compacting, answered in prose.
-  const command = commandIn(session.prompt)?.command.run === 'engine'
+  // is a sentence about compacting, answered in prose (`command`, above).
   const ultracode = opts?.effort === ULTRACODE
   // §6 — the memory, read here rather than by the caller: this launch has to
   // know exactly what it handed over, so that what changes after is what the
@@ -2683,9 +2845,6 @@ async function launch(
   const memoryNow = home ? memory.contentAt(home.file, home.kind) : null
   const docsNow = docs.preambleBlock(docsInfo, !!spec.control?.mcp)
   const extraNow = preamble.trim()
-  // §6 — where the work lives, from git (branchMap.ts). Not before a command:
-  // the engine reads one only bare.
-  const mapNow = command ? '' : await branchMap.forWorkspaces(session.workspaceIds).catch(() => '')
   // §7 — who is already working here, said once at the start; what changes
   // after is said at the top of the turn it changed before (`peersNews`).
   const peersNow = session.alongside ? peersFor(session) : []
@@ -2808,7 +2967,9 @@ async function launch(
     },
   })
 
-  session.status = 'thinking'
+  // Still `starting`: the process exists, and until it says something it is
+  // loading — its settings, hooks and MCP servers — not thinking. The window
+  // reads the difference as "Connecting" against "Thinking".
   persist(session)
 
   const handleLine = (line: string) => {
@@ -2827,6 +2988,15 @@ async function launch(
     }
 
     const events = spec.parse(line)
+    // Reached: the engine has loaded and the question is with the model. Not
+    // its first line — claude says its SessionStart hooks within half a
+    // second, a second before its MCP servers are up and it reads the turn.
+    // An engine with no control channel has no such event to wait for.
+    if (session.status === 'starting' && (!spec.control || events.some((e) => REACHED.has(e.kind)))) {
+      session.status = 'thinking'
+      persist(session)
+      agentBus.emit('changed')
+    }
     // The engine writing while no turn is open: a background task ended and it
     // picked the conversation up on its own. Opened as a turn of its own, or
     // the window reads a conversation at work as one that has finished.
@@ -3271,8 +3441,6 @@ async function launch(
     // that is still running; only one that never got a pid is over.
     if (child.pid === undefined) finish(null)
   })
-
-  return { sessionId: session.id }
 }
 
 /**
@@ -3319,7 +3487,10 @@ async function flushQueue(l: Live): Promise<void> {
   // The turn is on screen while its checkpoint is taken, rather than the
   // window sitting on the previous answer for the length of a snapshot.
   agentBus.emit('changed')
-  await checkpointTurn(l.session, turnId, prompt || attachments.summarise(files))
+  const reason = prompt || attachments.summarise(files)
+  // A repository on another machine: its remote tools wait for it, not the turn (`boot`).
+  remoteTools.holdUntil(l.session.id, checkpointTurn(l.session, turnId, reason, 'far'))
+  await checkpointTurn(l.session, turnId, reason, 'here')
   const command = commandIn(prompt)?.command.run === 'engine'
   const news = command ? '' : agentGit.takeNews(l.session.id) + memoryNews(l) + peersNews(l) + takeInbox(l.session.id)
   const segs = withUltracode(
@@ -3711,7 +3882,7 @@ export async function remove(
   // `/clear` is the decision to let it go: an open conversation between turns
   // is released first. One mid-turn is still refused — that is a Stop.
   if (l && opts.letGo && l.session.status === 'idle') await release(l)
-  if (live.has(sessionId)) {
+  if (live.has(sessionId) || booting.has(sessionId)) {
     return { ok: false, reason: 'it is still running — stop it first' }
   }
   const s = get(sessionId)
@@ -3895,8 +4066,22 @@ export function stop(sessionId: string): void {
     l.child.kill('SIGTERM')
     return
   }
+  // Still on its way: ended now, and `boot` gives up at its next step rather
+  // than start an engine for it. Not left to `boot` — a snapshot over SSH
+  // could hold a Stop for as long as it takes.
+  const b = booting.get(sessionId)
+  if (b) {
+    b.stopped = true
+    booting.delete(sessionId)
+    b.halt()
+  }
+  // By id, not out of `list()`: that is the newest hundred shown, and a
+  // conversation resumed keeps the date it was started.
+  const s = get(sessionId)
+  // Neither live nor on its way and still saying it works: a launch that
+  // never reached its engine. Stop is how it is ended, not a no-op.
+  if (s && (b || s.status === 'starting' || s.status === 'thinking')) return abandon(s, null)
   // Not live: still release the lease so a crashed core does not wedge a path.
-  const s = list().find((x) => x.id === sessionId)
   if (s?.leaseId) leases.release(s.leaseId)
 }
 
@@ -3919,6 +4104,9 @@ export async function setAccount(sessionId: string, accountId: string | null): P
   const next = accounts.validAgentAccount(s.engine, accountId)
   if (next === false) return { ok: false, reason: 'That account does not run ' + s.engine + '.' }
   if (next === s.account) return { ok: true }
+  // Its engine is being started as the account it has: changed now, the
+  // process would run as one and the conversation say the other.
+  if (booting.has(sessionId)) return { ok: false, reason: 'It is still starting. Change the account once it is done.' }
   const l = live.get(sessionId)
   // A process already on its way out takes no more turns, so it is not
   // working whatever it last said: only the account changes.
@@ -3991,7 +4179,8 @@ export async function undo(
   const s = get(sessionId)
   if (!s) return { ok: false, detail: 'no such conversation' }
   const l = live.get(sessionId)
-  if (l && (l.busy || l.queue.length)) return { ok: false, detail: 'a turn is still running — stop it first' }
+  if (booting.has(sessionId) || (l && (l.busy || l.queue.length)))
+    return { ok: false, detail: 'a turn is still running — stop it first' }
   const t = s.history.find((x) => x.id === turnId)
   if (!t) return { ok: false, detail: 'no such turn' }
   if (redo ? !t.redoable : t.undoneBy || (!t.restorable && !t.forgettable))
@@ -4453,6 +4642,13 @@ export function applyContextLimit(limit: number | null): void {
 export function setMode(sessionId: string, mode: PermissionMode): { ok: true } {
   const l = live.get(sessionId)
   if (l) switchMode(l, mode)
+  // On its way: the engine is started in it. `boot` reads this once its
+  // waits are over, and nothing between that read and the process existing
+  // awaits, so a mode said after it finds the process instead.
+  else {
+    const b = booting.get(sessionId)
+    if (b && !b.stopped) b.mode = mode
+  }
   return { ok: true }
 }
 

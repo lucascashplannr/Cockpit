@@ -715,6 +715,11 @@ export interface WorkspaceRemote {
   path: string
   /** Null when the last probe answered; the error otherwise. */
   error: string | null
+  /**
+   * The branch checked out there, read even with git switched off (then it is
+   * the one git call made): what branch protection is judged on. See `standingOn`.
+   */
+  branch?: string | null
 }
 
 /**

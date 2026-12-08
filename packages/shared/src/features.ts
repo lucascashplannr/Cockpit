@@ -5,6 +5,8 @@ import type { ProjectSettings } from './model.js'
  * (`ProjectSettings.features` / `repoFeatures`). Off hides it and the core
  * refuses it; nothing on the disk changes. Git off only hides: the core still
  * reads git underneath, so a topic's "unpushed work" guard keeps seeing it.
+ * Except on a repository on another machine: no topic covers one, and each
+ * read there is a trip over SSH, so git off there is git not read at all.
  */
 export const REPO_FEATURES = ['git', 'topics', 'commands', 'servers'] as const
 export type RepoFeature = (typeof REPO_FEATURES)[number]

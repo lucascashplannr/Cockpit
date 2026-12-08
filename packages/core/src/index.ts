@@ -99,11 +99,14 @@ async function main(): Promise<void> {
   watcher.start(() => pushWorkspaces())
   // The watcher's half for repositories on other machines: nothing changes on
   // this disk when a file changes there, so they are asked (remote.ts).
-  remote.poll(async (standIns) => {
-    const ids = registry.allWorkspaces().filter((w) => w.remote && standIns.includes(w.path)).map((w) => w.id)
-    await Promise.all(ids.map((id) => registry.probeWorkspace(id).catch(() => null)))
-    if (ids.length) pushWorkspaces()
-  })
+  remote.poll(
+    async (standIns) => {
+      const ids = registry.allWorkspaces().filter((w) => w.remote && standIns.includes(w.path)).map((w) => w.id)
+      await Promise.all(ids.map((id) => registry.probeWorkspace(id).catch(() => null)))
+      if (ids.length) pushWorkspaces()
+    },
+    (standIn) => !!registry.allWorkspaces().find((w) => w.remote && w.path === standIn)?.off?.includes('git'),
+  )
 
   // Periodic re-probe. Cheap, and it is what keeps §3.4 honest when things
   // change outside the cockpit entirely.

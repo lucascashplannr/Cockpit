@@ -8,7 +8,7 @@ import type {
   ApplyResult, FolderListing, NewProjectSource, PlanPreview, ProcessLog, Project, RevertPreviewEntry, SeedProposal,
   GitState, LoadoutChoice, ProjectSettings, RepoFeature, QuoteSource, RpcResult, SkillInfo, SkillWhere, RuntimeUpResult, ServerBoardRow, StashEntry, TicketDetail, TicketMove, TicketRef, Workspace,
 } from '@cockpit/shared'
-import { anchorsIn, handleFor, matchesBranch, newId, protectedPatterns, slugify, splitPrompt } from '@cockpit/shared'
+import { anchorsIn, handleFor, matchesBranch, newId, protectedPatterns, slugify, splitPrompt, standingOn } from '@cockpit/shared'
 import { CoreClient, CoreError } from './client.js'
 import type { ConnectionState } from './client.js'
 
@@ -4773,7 +4773,7 @@ export async function setBranchProtected(
  * before the prompt is spent or the edit is lost, rather than a red toast after.
  */
 function onProtected(ws: Workspace[]): Workspace[] {
-  return ws.filter((w) => w.repo && isBranchProtected(w, w.git?.branch ?? null))
+  return ws.filter((w) => w.repo && isBranchProtected(w, standingOn(w)))
 }
 
 /** What a scope writes into, as far as the window can tell — the core resolves the rest. */
@@ -4790,9 +4790,9 @@ function scopeCheckouts(scope: AgentScope): Workspace[] {
 }
 
 /** "main in api", or a list of them. The branch always leads: it is the fact. */
-const whereOf = (hits: Workspace[]) => hits.map((w) => w.git!.branch + ' in ' + w.repoName).join(', ')
+const whereOf = (hits: Workspace[]) => hits.map((w) => standingOn(w) + ' in ' + w.repoName).join(', ')
 const titleOf = (hits: Workspace[]) =>
-  hits.length === 1 ? hits[0]!.git!.branch + ' is protected' : 'These branches are protected'
+  hits.length === 1 ? standingOn(hits[0]!) + ' is protected' : 'These branches are protected'
 
 /**
  * An agent about to run on a protected branch: stopped, with the one way on
@@ -4827,7 +4827,7 @@ function stopAgentOnProtected(ws: Workspace[], key: string): boolean {
 export function stopSaveOnProtected(w: Workspace): boolean {
   const hits = onProtected([w])
   if (!hits.length) return false
-  const branch = w.git!.branch!
+  const branch = standingOn(w)!
   state.pendingConfirm = {
     title: titleOf(hits),
     body: [

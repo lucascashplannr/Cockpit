@@ -59,7 +59,7 @@ export async function list(workspaceId: string, rel: string): Promise<FileEntry[
   if (ws.remote) {
     // Marks keyed by path in the repository, which is what a listing there names.
     const under = rel.split(/[\\/]+/).filter((p) => p && p !== '.').join('/')
-    return remote.list(ws.path, rel, statusMap(ws.path, under))
+    return remote.list(ws.path, rel, ws.off?.includes('git') ? new Map<string, string>() : statusMap(ws.path, under))
   }
   const dir = safeResolve(ws.path, rel || '.')
   // From a folder, the marks of whichever repository this directory is in.

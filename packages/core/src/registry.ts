@@ -981,8 +981,19 @@ export async function probeWorkspace(id: string): Promise<Workspace> {
 async function probeRemote(ws: Workspace): Promise<Workspace> {
   const r = ws.remote!
   const m = remote.hostOf({ target: r.target, port: r.port, keyId: remoteKeyOf(ws) })
+  ws.off = featuresOff(projects.get(ws.projectId)?.settings, ws.repoName)
   r.error = await remote.reach(m)
-  if (!r.error) ws.git = await probeGit(ws.path, baseOverride(ws.path))
+  // Git switched off: not probed. Here every read is a trip over SSH (a large
+  // checkout's status is megabytes), and no topic covers a repository on
+  // another machine. Its branch is still read, in one small call: branch
+  // protection is judged on it (`standingOn`), and git off must not lift it.
+  if (!r.error) {
+    const off = ws.off.includes('git')
+    ws.git = off ? null : await probeGit(ws.path, baseOverride(ws.path))
+    r.branch = off
+      ? (await git(ws.path, ['rev-parse', '--abbrev-ref', 'HEAD'], 10_000)).stdout.trim() || null
+      : (ws.git?.branch ?? null)
+  }
   ws.leases = leasesCovering(ws.path)
   ws.lease = ws.leases[0] ?? null
   ws.agentSessions = sessionsTouching(ws.path).map((s) => s.id)

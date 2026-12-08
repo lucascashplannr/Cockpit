@@ -1,4 +1,4 @@
-import { matchesBranch } from '@cockpit/shared'
+import { matchesBranch, standingOn } from '@cockpit/shared'
 import type { PermissionMode, Workspace } from '@cockpit/shared'
 import { git } from './git.js'
 import { protectedBranches } from './registry.js'
@@ -70,9 +70,9 @@ export async function pushRefusal(w: Workspace, branch: string): Promise<string 
  * on every HEAD change, and a save is not the moment to spend a git call.
  */
 export function writeRefusal(ws: Workspace[], doing: 'save' | 'agent'): string | null {
-  const hits = ws.filter((w) => w.repo && isProtected(w, w.git?.branch ?? null))
+  const hits = ws.filter((w) => w.repo && isProtected(w, standingOn(w)))
   if (!hits.length) return null
-  const where = hits.map((w) => w.git!.branch + ' in ' + w.repoName).join(', ')
+  const where = hits.map((w) => standingOn(w) + ' in ' + w.repoName).join(', ')
   return (
     where + (hits.length === 1 ? ' is' : ' are') + ' protected — ' +
     (doing === 'save'
