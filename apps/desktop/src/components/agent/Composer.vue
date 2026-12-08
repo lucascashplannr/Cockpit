@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import {
-  ArrowRight, CornerDownLeft, FileCode, FileText, Loader, MessageSquare, Sparkles, Square, SquareSlash, SquareTerminal,
+  CornerDownLeft, FileCode, FileText, Loader, MessageSquare, Sparkles, Square, SquareSlash, SquareTerminal,
   UnfoldVertical, X,
 } from '@lucide/vue'
 import {
-  accountFor, agentAccounts, chooseAccount, limitsOf, loadLimits, nearestLimit, setConversationAccount,
+  accountFor, agentAccounts, chooseAccount, setConversationAccount,
   activeDraftKey, attachConversation, attachFiles, attachText, client, dataUrl, detachFile,
   draftKey, engineName, guard, isLive, isLongPaste, lastActivityAt, loadoutChoiceFor, modeFor, openDraftFiles, skillsKey,
   pickMode, placedHandles, projectOfConversation, saveComposer, state, switchMode,
@@ -17,7 +17,6 @@ import type { AgentCommand, AgentScope, Conversation, EngineModel, PermissionMod
 import type { DraftFile } from '../../core/store.js'
 import { fuzzyFilter } from '../../core/fuzzy.js'
 import Picker from './Picker.vue'
-import LimitBars from '../LimitBars.vue'
 import ContextMeter from './ContextMeter.vue'
 import EffortSlider from './EffortSlider.vue'
 import ModelPicker from './ModelPicker.vue'
@@ -160,29 +159,16 @@ const engineOptions = computed<Option[]>(() =>
 const accountOptions = computed<Option[]>(() => {
   const all = agentAccounts().filter((a) => !props.session || a.kind === props.session.engine)
   const kinds = new Set(all.map((a) => a.kind))
-  const nearest = nearestLimit()
   return all.map((a) => ({
     id: a.id,
     label: a.name + (kinds.size > 1 && a.kind === 'codex' ? ' · Codex' : ''),
     hint: a.signedIn ? (a.identity ?? a.plan ?? undefined) : 'signed out',
-    ...(a.id === nearest ? { mark: 'Nearest', markTitle: 'Closest to one of its plan limits' } : {}),
     disabled: !a.signedIn,
   }))
 })
-// Read once ahead, so the menu opens with its bars rather than growing them.
-watch(
-  () => accountOptions.value.length > 1 && state.accountLimits === null,
-  (ask) => { if (ask) void loadLimits() },
-  { immediate: true },
-)
 const accountValue = computed(() =>
   props.session ? (props.session.account ?? props.session.engine) : (props.scope ? accountFor(props.scope)?.id : undefined),
 )
-/** Settings › Accounts, where every limit of every account is listed. */
-function seeAllLimits(): void {
-  state.settingsSection = 'accounts'
-  state.settingsOpen = true
-}
 function pickAccount(id: string): void {
   if (props.session) {
     void setConversationAccount(props.session, id)
@@ -1161,17 +1147,7 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
         :options="accountOptions"
         :model-value="accountValue"
         @update:model-value="pickAccount"
-        @open="loadLimits()"
-      >
-        <!-- Each Claude account's plan limits, so the one with room is the
-             one picked. The one closest to a limit is marked (`mark`). -->
-        <template v-if="state.accountLimits?.length" #detail="{ option }">
-          <LimitBars v-if="limitsOf(option.id)" :limits="limitsOf(option.id)" />
-        </template>
-        <template v-if="state.accountLimits?.length" #foot>
-          <button class="see-all" @click="seeAllLimits">See all<ArrowRight class="sm" /></button>
-        </template>
-      </Picker>
+      />
       <Picker
         v-else-if="!session && !accountOptions.length && engineOptions.length > 1"
         :options="engineOptions"
@@ -1202,21 +1178,6 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
 </template>
 
 <style scoped>
-/* The account menu's limits (Picker's detail and foot slots). */
-.see-all {
-  display: flex;
-  height: auto;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  padding: 5px 8px;
-  border-radius: 5px;
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-}
-.see-all:hover { background: var(--hover); color: var(--text); }
-.see-all .sm { width: 12px; height: 12px; }
-
 /* Two parts: the well, which holds what is being said and the act of sending
    it, and the row of settings under it, which only shape the answer. The
    settings used to sit inside the box, where they read as part of the message. */

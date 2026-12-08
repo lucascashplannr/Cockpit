@@ -3,8 +3,8 @@ import { computed } from 'vue'
 import type { AccountLimits, PlanLimit } from '@cockpit/shared'
 
 /**
- * An account's plan limits as thin bars: the 5-hour window and the week, as
- * the Claude app shows them. `all` adds the per-model weeks.
+ * An account's plan limits as thin bars, as the Claude app shows them: the
+ * 5-hour window and the week. `all` adds the per-model weeks.
  */
 const props = defineProps<{ limits: AccountLimits | null; all?: boolean }>()
 
@@ -59,15 +59,15 @@ function level(p: number): string {
 </template>
 
 <style scoped>
-.lb { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.lim { display: flex; flex-direction: column; gap: 3px; }
-.line { display: flex; align-items: baseline; gap: 8px; font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
+.lb { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.lim { display: flex; flex-direction: column; gap: 5px; }
+.line { display: flex; align-items: baseline; gap: 8px; font-size: var(--fs-xs); white-space: nowrap; }
 .lbl { color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.rs { margin-left: auto; color: var(--text-dim); }
-.pc { min-width: 26px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-muted); }
-.bar { height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
-.bar > span { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+.rs { margin-left: auto; font-size: 11.5px; color: var(--text-dim); }
+.pc { min-width: 30px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.bar { height: 4px; border-radius: 3px; background: var(--line-overlay); overflow: hidden; }
+.bar > span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
 .bar > span.high { background: var(--warn); }
 .bar > span.full { background: var(--danger); }
-.none { font-size: 10px; color: var(--text-dim); }
+.none { font-size: 11.5px; color: var(--text-dim); }
 </style>

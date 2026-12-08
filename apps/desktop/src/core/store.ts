@@ -910,8 +910,9 @@ async function load(): Promise<void> {
   }
   ensureSelection()
   // Not awaited: the engines are asked who is signed in, which takes a moment
-  // the window should not wait for.
+  // the window should not wait for. Each plan's limits likewise (the rail's gauge).
   void loadAccounts()
+  void loadLimits()
 }
 
 function ensureSelection(): void {

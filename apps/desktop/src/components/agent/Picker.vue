@@ -15,9 +15,6 @@ export interface Option {
   id: string
   label: string
   hint?: string
-  /** A small amber tag after the label, its reason in `markTitle`. */
-  mark?: string
-  markTitle?: string
   disabled?: boolean
 }
 
@@ -27,9 +24,7 @@ const props = defineProps<{
   /** Shown before the value, small: what the choice is *about*. */
   label?: string
 }>()
-const emit = defineEmits<{ 'update:modelValue': [string]; open: [] }>()
-/** `detail` goes under an option's row (the account menu's limits), `foot` under the list. */
-defineSlots<{ detail?(p: { option: Option }): unknown; foot?(): unknown }>()
+const emit = defineEmits<{ 'update:modelValue': [string] }>()
 
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
@@ -78,7 +73,6 @@ function measure(): void {
 
 watch(open, (isOpen) => {
   if (isOpen) {
-    emit('open')
     measure()
     void nextTick(() => menu.value?.querySelector('.item.on')?.scrollIntoView({ block: 'nearest' }))
     document.addEventListener('mousedown', onDocDown)
@@ -104,7 +98,7 @@ onBeforeUnmount(() => {
 
     <!-- Upward: the composer sits at the foot of the window, and a menu that
          opens downward would be clipped by it. -->
-    <ul v-if="open" ref="menu" class="menu" :class="{ wide: !!$slots.detail }" :style="{ maxHeight: room + 'px' }">
+    <ul v-if="open" ref="menu" class="menu" :style="{ maxHeight: room + 'px' }">
       <li v-for="o in options" :key="o.id">
         <button
           class="item"
@@ -114,12 +108,9 @@ onBeforeUnmount(() => {
         >
           <Check class="tick" :class="{ hidden: o.id !== modelValue }" />
           <span class="name">{{ o.label }}</span>
-          <span v-if="o.mark" class="mark" :title="o.markTitle">{{ o.mark }}</span>
           <span v-if="o.hint" class="hint">{{ o.hint }}</span>
-          <span v-if="$slots.detail" class="detail"><slot name="detail" :option="o" /></span>
         </button>
       </li>
-      <li v-if="$slots.foot" class="foot" @click="open = false"><slot name="foot" /></li>
     </ul>
   </div>
 </template>
@@ -192,16 +183,6 @@ onBeforeUnmount(() => {
 /* Held rather than removed, so the labels do not shift as the tick moves. */
 .tick.hidden { visibility: hidden; }
 .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* With a detail under each row the menu gets a set width and the row wraps:
-   the detail takes a line of its own, under the name, past the tick. */
-.menu.wide { width: 300px; max-width: 300px; }
-.menu.wide .item { flex-wrap: wrap; height: auto; padding: 6px 8px 8px; }
-.menu.wide li + li { margin-top: 2px; }
-/* The hint gives way (ellipsis) rather than wrapping under the name. */
-.menu.wide .hint { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
-.detail { flex: 1 0 100%; padding: 4px 0 0 19px; min-width: 0; }
-.foot { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
-.mark { flex: none; padding: 0 5px; border-radius: 4px; background: var(--warn-soft); color: var(--warn); font-size: 10px; line-height: 16px; }
 /* Pushed to the right edge so the hints read as one column, not a ragged one. */
 .hint { flex: none; margin-left: auto; padding-left: 18px; color: var(--text-dim); font-size: 10px; white-space: nowrap; }
 </style>

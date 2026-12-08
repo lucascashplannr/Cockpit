@@ -4,6 +4,7 @@ import { ArrowDownToLine, ArrowUp, Asterisk, ChartColumn, GitCommitHorizontal, H
 import {
   activityFor, busyVerb, busyWord, client, gitBusy, guard, layout, newProject, openContextMenu, openService, refreshEverything, onProject, pressProject, projectMark, serviceStale, state,
 } from '../core/store.js'
+import LimitsGauge from './LimitsGauge.vue'
 
 /**
  * The far-left rail: one square per project, then add.
@@ -196,6 +197,9 @@ const serviceTrouble = computed(() => serviceStale.value || (state.booted && sta
       >
         <RefreshCw />
       </button>
+
+      <!-- Every Claude account's plan limits: the ring is the one nearest. -->
+      <LimitsGauge />
 
       <button class="icon-btn" title="Usage" @click="state.usageOpen = true">
         <ChartColumn />
