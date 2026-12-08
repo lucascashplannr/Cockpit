@@ -183,8 +183,14 @@
  *
  * 2.55 — `accounts.limits`: each Claude account's plan limits. An older core
  * answers `unknown_method` and the account menu shows no bars.
+ *
+ * 2.56 — tickets in the composer: `LoadoutChoice.ticketOff` leaves the topic's
+ * ticket out of a conversation's opening; `QuoteSource` `ticket` is a ticket
+ * picked with `@`, whose text `tickets.get` now answers with, and its
+ * `problem` says why a read failed in the window's terms. An older core
+ * ignores `ticketOff` and sends a picked ticket as quoted text.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 55 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 56 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

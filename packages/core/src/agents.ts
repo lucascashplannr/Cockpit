@@ -500,7 +500,8 @@ function cleanChoice(c: LoadoutChoice | null | undefined): LoadoutChoice | null 
   const list = (x: unknown) => (Array.isArray(x) ? [...new Set(x.filter((v): v is string => typeof v === 'string' && !!v))] : [])
   const out: LoadoutChoice = { instructionsOff: list(c.instructionsOff), skillsOff: list(c.skillsOff) }
   if (c.docs === null || typeof c.docs === 'string') out.docs = c.docs
-  return out.instructionsOff.length || out.skillsOff.length || 'docs' in out ? out : null
+  if (c.ticketOff === true) out.ticketOff = true
+  return out.instructionsOff.length || out.skillsOff.length || 'docs' in out || out.ticketOff ? out : null
 }
 
 function readChoice(raw: unknown): LoadoutChoice | null {

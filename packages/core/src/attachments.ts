@@ -194,6 +194,7 @@ const QUOTED_FROM: Record<QuoteSource, string> = {
   thread: 'earlier in this conversation',
   conversation: 'another conversation in this project',
   terminal: "the user's terminal",
+  ticket: "the project's tracker",
 }
 
 /**
@@ -239,6 +240,17 @@ function pastedBlock(file: Attachment): string {
       'what it printed, and its exit status.\n\n' +
       body +
       '\n</terminal-output>'
+    )
+  }
+  // A ticket pointed at with `@`: read from the tracker when it was picked,
+  // as `ticket_read` answers. New to the engine, so it keeps its path.
+  if (file.quoted === 'ticket') {
+    return (
+      '<ticket key="' + attr(file.name) + '" name="' + file.handle + '" path="' + file.path + '">\n' +
+      'The user pointed at this ticket from the project\'s tracker, as it was when they wrote this. ' +
+      '`ticket_read` reads it again as it is now.\n\n' +
+      body +
+      '\n</ticket>'
     )
   }
   if (file.quoted) {

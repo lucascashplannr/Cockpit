@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ExternalLink, RotateCw } from '@lucide/vue'
-import type { TicketDetail, TicketRef, TicketSummary, Topic } from '@cockpit/shared'
+import { CloudOff, ExternalLink, KeyRound, Lock, RotateCw, TriangleAlert } from '@lucide/vue'
+import type { TicketDetail, TicketProblem, TicketRef, TicketSummary, Topic } from '@cockpit/shared'
 import { client, openAgentOn, openLink, state } from '../core/store.js'
 import MarkdownPreview from './MarkdownPreview.vue'
 
@@ -19,17 +19,32 @@ const props = defineProps<{ projectId: string; topicId: string; ticket: TicketRe
 const emit = defineEmits<{ done: [] }>()
 
 const detail = ref<TicketDetail | null>(null)
-const error = ref('')
+const problem = ref<TicketProblem | null>(null)
 const loading = ref(false)
 
 async function load() {
   loading.value = true
-  const r = await client
+  problem.value = null
+  const r: { ticket: TicketDetail | null; error: string | null; problem?: TicketProblem } = await client
     .call('tickets.get', { projectId: props.projectId, key: props.ticket.key, topicId: props.topicId })
-    .catch((e: Error) => ({ ticket: null, error: e.message }))
+    .catch((e: Error) => ({ ticket: null, error: e.message, problem: { kind: 'network', line: 'No connection to Cockpit', detail: e.message } }))
   loading.value = false
-  error.value = r.error ?? ''
+  problem.value = r.problem ?? (r.error ? { kind: 'tracker', line: r.error } : null)
   if (r.ticket) detail.value = r.ticket
+}
+
+/** Before Jira answers, where the status the topic kept stands, read off its word as the badge does. */
+const keptPhase = computed(() => {
+  const s = props.ticket.status.toLowerCase()
+  return /done|closed|resolved/.test(s) ? 'done' : /to ?do|open|backlog|new/.test(s) ? 'todo' : 'doing'
+})
+
+/** What a failed read is called, by what you can do about it. */
+const FAILED: Record<TicketProblem['kind'], { title: string; icon: unknown }> = {
+  network: { title: "Jira didn't answer", icon: CloudOff },
+  auth: { title: 'Jira refused the token', icon: KeyRound },
+  access: { title: "Can't read this ticket", icon: Lock },
+  tracker: { title: 'Jira returned an error', icon: TriangleAlert },
 }
 onMounted(load)
 
@@ -84,7 +99,7 @@ function day(at: number): string {
   <div class="tk">
     <div class="th">
       <code class="mono key">{{ ticket.key }}</code>
-      <span class="status" :class="detail?.phase">{{ detail?.status ?? ticket.status }}</span>
+      <span class="status" :class="detail?.phase ?? keptPhase">{{ detail?.status ?? ticket.status }}</span>
       <span v-if="detail?.type" class="type">{{ detail.type }}</span>
       <span class="grow" />
       <button class="icon-btn" :class="{ turning: loading }" title="Read it again" @click="load"><RotateCw class="sm" /></button>
@@ -96,7 +111,10 @@ function day(at: number): string {
     <div class="doc">
       <h1>{{ detail?.title ?? ticket.title }}</h1>
 
-      <p v-if="error" class="bad">{{ error }}</p>
+      <!-- Read before, not now: what was read stays, and says so. -->
+      <p v-if="problem && detail" class="stale" :title="problem.detail">
+        <component :is="FAILED[problem.kind].icon" class="xs" />Not refreshed: {{ problem.line }}
+      </p>
 
       <template v-if="detail">
         <dl class="facts">
@@ -140,7 +158,22 @@ function day(at: number): string {
           </div>
         </section>
       </template>
-      <p v-else-if="loading && !error" class="none">Asking Jira…</p>
+      <div v-else-if="problem" class="empty failed" :class="problem.kind" :title="problem.detail">
+        <component :is="FAILED[problem.kind].icon" />
+        <strong>{{ FAILED[problem.kind].title }}</strong>
+        <span>{{ problem.line }}</span>
+        <button class="btn" :disabled="loading" @click="load"><RotateCw class="xs" />Try again</button>
+      </div>
+      <!-- Where the facts, the description and the lists will land. -->
+      <div v-else-if="loading" class="skel" aria-label="Reading the ticket">
+        <div class="sk-row"><i style="width: 52px" /><i style="width: 96px" /></div>
+        <div class="sk-row"><i style="width: 52px" /><i style="width: 124px" /></div>
+        <i class="sk-line" style="width: 96%" />
+        <i class="sk-line" style="width: 88%" />
+        <i class="sk-line" style="width: 62%" />
+        <i class="sk-head" />
+        <div v-for="w in ['60%', '48%', '55%']" :key="w" class="sk-item"><b /><i style="width: 44px" /><i :style="{ width: w }" /></div>
+      </div>
     </div>
   </div>
 </template>
@@ -226,6 +259,25 @@ h3 { margin: 14px 0 2px; font-size: var(--fs-xs); font-weight: 500; color: var(-
 .who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; font-size: var(--fs-xs); color: var(--text-dim); }
 .who strong { color: var(--text-muted); font-weight: 600; }
 
-.none { margin: 0; font-size: var(--fs-sm); color: var(--text-dim); }
-.bad { margin: 0 0 12px; font-size: var(--fs-sm); color: var(--danger); }
+/* A read that failed, in the app's empty view, at a popover's size. Only a
+   refused token is red: Jira not answering is nothing to fix here. */
+.failed { height: auto; padding: 14px 8px 6px; gap: 8px; }
+.failed strong { font-size: var(--fs-md); }
+.failed span { font-size: var(--fs-xs); }
+.failed.auth strong { color: var(--danger); }
+.failed .btn { margin-top: 4px; display: inline-flex; align-items: center; gap: 6px; }
+.stale { display: flex; align-items: center; gap: 6px; margin: -4px 0 12px; font-size: var(--fs-xs); color: var(--text-dim); }
+
+/* The shape of the card while Jira is asked, breathing slowly. */
+.skel i, .skel b { display: block; height: 8px; border-radius: 4px; background: var(--active); }
+.skel { animation: breathe 1.6s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
+.sk-row { display: flex; gap: 14px; margin-bottom: 7px; }
+.sk-line { height: 9px !important; margin-top: 8px; }
+.sk-row + .sk-line { margin-top: 18px; }
+.sk-head { width: 70px; margin: 20px 0 10px; }
+.sk-item { display: flex; align-items: center; gap: 8px; height: 26px; }
+.sk-item b { flex: none; width: 6px !important; height: 6px !important; border-radius: 50% !important; }
+.sk-item i:first-of-type { flex: none; }
 </style>

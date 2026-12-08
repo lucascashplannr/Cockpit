@@ -473,10 +473,12 @@ async function giveMemory(c: Conversation): Promise<{ ok: true } | { ok: false; 
 
 /**
  * What a conversation opens with besides its memory: the cross-repository
- * map (§7) and, on a topic made from a ticket, the ticket (§5).
+ * map (§7) and, on a topic made from a ticket, the ticket (§5), unless the
+ * person left it out of this conversation in the composer (`ticketOff`).
  */
-async function opening(topicId: string | null, paths: string[]): Promise<string> {
-  return [topics.contextBlock(topicId, paths), await tickets.preambleBlock(topicId)].filter(Boolean).join('\n\n')
+async function opening(topicId: string | null, paths: string[], choice?: LoadoutChoice | null): Promise<string> {
+  const ticket = choice?.ticketOff ? '' : await tickets.preambleBlock(topicId)
+  return [topics.contextBlock(topicId, paths), ticket].filter(Boolean).join('\n\n')
 }
 
 const handlers: Record<string, Handler> = {
@@ -1130,7 +1132,7 @@ const handlers: Record<string, Handler> = {
       topicId: r.topicId,
       // The memory is read by the launch itself (it has to know what it
       // handed over); what is passed here is the cross-repo map beside it.
-      preamble: await opening(r.topicId, r.paths),
+      preamble: await opening(r.topicId, r.paths, p.choice),
       // §5 + §16 — the manifest already has a place to widen the allow-list;
       // absent, the built-in one applies.
       allow: allowFor(r.workspaces[0]?.projectId),
@@ -1169,7 +1171,7 @@ const handlers: Record<string, Handler> = {
       p.prompt,
       // The memory has moved on since; the conversation has not. Re-reading it
       // is what keeps a resumed session from acting on a stale understanding.
-      await opening(prev.topicId, prev.paths),
+      await opening(prev.topicId, prev.paths, prev.choice),
       allowFor(registry.getWorkspace(prev.workspaceIds[0] ?? '')?.projectId),
       p.options,
       p.attachments,
@@ -1423,7 +1425,7 @@ const handlers: Record<string, Handler> = {
   'tickets.get': async (p: { projectId: string; key: string; topicId?: string }) => {
     const r = await tickets.get(p.projectId, p.key, p.topicId)
     if (r.changed) pushTopics()
-    return { ticket: r.ticket, error: r.error }
+    return { ticket: r.ticket, error: r.error, ...(r.ticket ? { text: tickets.full(r.ticket) } : {}), ...(r.problem ? { problem: r.problem } : {}) }
   },
   'docs.info': (p: { projectId: string }) => docs.docsOf(p.projectId),
   'docs.index': (p: { projectId: string }) => docs.indexOf(p.projectId),

@@ -6,7 +6,7 @@ import type {
   CommitPreview, ConflictProposal, CoreStatus, MovedProject, MoveJob, MovePlan, ReviewStatus, Declaration, Declarations, DeclaredCommand, DeclaredServer, EngineOptions, GuessedServer, PermissionMode,
   DatabasePlan, DocsInfo, DocsOffer, DocsPage, DocsProposalSet, DocsSignals, ErasedMemory, MemorySummary, Topic,
   ApplyResult, FolderListing, NewProjectSource, PlanPreview, ProcessLog, Project, RevertPreviewEntry, SeedProposal,
-  GitState, LoadoutChoice, ProjectSettings, RepoFeature, QuoteSource, RpcResult, SkillInfo, SkillWhere, RuntimeUpResult, ServerBoardRow, StashEntry, TicketMove, TicketRef, Workspace,
+  GitState, LoadoutChoice, ProjectSettings, RepoFeature, QuoteSource, RpcResult, SkillInfo, SkillWhere, RuntimeUpResult, ServerBoardRow, StashEntry, TicketDetail, TicketMove, TicketRef, Workspace,
 } from '@cockpit/shared'
 import { anchorsIn, handleFor, matchesBranch, newId, protectedPatterns, slugify, splitPrompt } from '@cockpit/shared'
 import { CoreClient, CoreError } from './client.js'
@@ -3762,6 +3762,71 @@ export function attachConversation(c: Conversation): DraftFile | null {
   return agentFiles.value.find((f) => f.id === id) ?? null
 }
 
+/**
+ * A ticket of the project's tracker, pointed at with `@`.
+ *
+ * On a tagged conversation's rails: the tile and its chip go in at once, and
+ * the ticket, as the agent's `ticket_read` would read it, lands a moment
+ * later. Read now rather than at send: the tile's tooltip is what was read.
+ */
+export function attachTicket(projectId: string, key: string): DraftFile | null {
+  if (agentFiles.value.length >= MAX_FILES) {
+    toast('error', MAX_FILES + ' files is the limit for one turn')
+    return null
+  }
+  const box = activeDraftKey.value
+  const handle = handleFor(key, agentFiles.value.map((f) => f.handle))
+  const id = 'df_' + Math.random().toString(36).slice(2, 10)
+  agentFiles.value = [
+    ...agentFiles.value,
+    { id, name: key, handle, mediaType: 'text/plain', bytes: 0, data: '', pasted: true, text: '', quoted: 'ticket', pending: true },
+  ]
+  const mine = (): DraftFile | undefined => state.attachments[box]?.find((f) => f.id === id)
+  const drop = (why: string): void => {
+    if (!mine()) return
+    const rest = (state.attachments[box] ?? []).filter((f) => f.id !== id)
+    if (rest.length) state.attachments[box] = rest
+    else delete state.attachments[box]
+    toast('error', 'Could not read ' + key, { lines: [why] })
+  }
+  void client
+    .call('tickets.get', { projectId, key })
+    .then((r) => {
+      const f = mine()
+      if (!f) return
+      if (!r.ticket || !r.text) return drop(r.error ?? 'This service is older than the window.')
+      ticketDetails[r.ticket.key] = { at: Date.now(), ticket: r.ticket }
+      const bytes = new TextEncoder().encode(r.text)
+      f.text = r.text
+      f.bytes = bytes.length
+      f.data = base64(bytes.buffer)
+      f.pending = false
+    })
+    .catch((e: unknown) => drop(e instanceof Error ? e.message : String(e)))
+  return agentFiles.value.find((f) => f.id === id) ?? null
+}
+
+/**
+ * Tickets read lately, for the `@` list: a topic's sub-tickets and linked
+ * tickets are only in the whole ticket. Read once when the list first wants
+ * them and again after a few minutes, never on every keystroke.
+ */
+export const ticketDetails = reactive<Record<string, { at: number; ticket: TicketDetail }>>({})
+const ticketAsked = new Map<string, number>()
+export function wantTicket(projectId: string, key: string): void {
+  const now = Date.now()
+  const had = ticketDetails[key]
+  if (had && now - had.at < 3 * 60_000) return
+  if (now - (ticketAsked.get(key) ?? 0) < 30_000) return
+  ticketAsked.set(key, now)
+  void client
+    .call('tickets.get', { projectId, key })
+    .then((r) => {
+      if (r.ticket) ticketDetails[key] = { at: Date.now(), ticket: r.ticket }
+    })
+    .catch(() => {})
+}
+
 /** Something attached is not ready to go: a tagged conversation still being summarised. */
 export const filesPending = computed(() => agentFiles.value.some((f) => f.pending))
 
@@ -5487,7 +5552,13 @@ export function loadoutChoiceFor(scope: AgentScope): LoadoutChoice {
     skillsOff: c.skillsOff ?? projectSkillsOff(projectOfScope(scope)),
   }
   if ('docs' in c) out.docs = c.docs
+  if (c.ticketOff) out.ticketOff = true
   return out
+}
+
+/** §5 — the topic's ticket in or out of the next conversation's opening. */
+export function toggleTicket(scope: AgentScope): void {
+  patchChoice(scope, { ticketOff: !loadoutChoiceFor(scope).ticketOff })
 }
 
 function patchChoice(scope: AgentScope, patch: Partial<LoadoutChoice>): void {

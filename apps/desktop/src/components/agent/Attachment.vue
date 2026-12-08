@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import { FileText, MessageSquare } from '@lucide/vue'
+import { FileText, MessageSquare, Ticket } from '@lucide/vue'
 import type { Attachment } from '@cockpit/shared'
 import { attachmentSrc, attachmentText, loadAttachment, state } from '../../core/store.js'
 
@@ -33,6 +33,7 @@ const src = computed(() => attachmentSrc(props.file.path))
 /** A folded paste shows its opening lines, the way a picture shows itself. */
 const text = computed(() => (props.file.pasted ? attachmentText(props.file.path) : ''))
 const conv = computed(() => props.file.quoted === 'conversation')
+const ticket = computed(() => props.file.quoted === 'ticket')
 const tip = computed(() =>
   text.value ? text.value.slice(0, 600) + (text.value.length > 600 ? '\n…' : '') : props.file.name,
 )
@@ -46,12 +47,17 @@ watch(
 </script>
 
 <template>
-  <li class="tile" :class="{ pic: file.image && src, text: file.pasted && text && !conv, quote: file.quoted && !conv && file.quoted !== 'terminal' }" :title="tip">
+  <li class="tile" :class="{ pic: file.image && src, text: file.pasted && text && !conv && !ticket, quote: file.quoted && !conv && !ticket && file.quoted !== 'terminal' }" :title="tip">
     <img v-if="file.image && src" :src="src" :alt="file.name" />
     <!-- A tagged conversation, as the composer drew it: named, not excerpted. -->
     <template v-else-if="conv">
       <MessageSquare class="glyph" />
       <span class="fname title">{{ file.name }}</span>
+    </template>
+    <!-- A ticket pointed at with `@`, by its key. -->
+    <template v-else-if="ticket">
+      <Ticket class="glyph" />
+      <span class="fname mono">{{ file.name }}</span>
     </template>
     <pre v-else-if="file.pasted && text" class="snip">{{ text.slice(0, 400) }}</pre>
     <template v-else>

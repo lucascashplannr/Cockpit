@@ -15,7 +15,7 @@ import type {
   DiffFile, Topic,
   DocsInfo, DocsPage, DocsProposalSet, DocsSignals, ErasedMemory, FileDiff, GitOperation, MemoryDoc, MemorySummary, NewProjectSource, ProcessLog, Project, RuntimeUpResult,
   ProjectSettings, SearchHit, SeedProposal, StashEntry,
-  TicketDetail, TicketEvent, TicketMove, TicketRef, TicketSummary, TicketsStatus,
+  TicketDetail, TicketEvent, TicketMove, TicketProblem, TicketRef, TicketSummary, TicketsStatus,
   Workspace,
   AccountLimits, AccountSignIn, AccountsState, HostedRepo,
 } from './model.js'
@@ -1104,10 +1104,14 @@ export interface Rpc {
     params: { projectId: string; move: TicketMove; topicId?: string }
     result: { ok: boolean; detail: string }
   }
-  /** One ticket, read now. With `topicId`, the topic's stored status follows what it says. */
+  /**
+   * One ticket, read now. With `topicId`, the topic's stored status follows what it says.
+   * `text` is the ticket as the agent's `ticket_read` answers it, and
+   * `problem` what went wrong in the window's terms (both since 2.56).
+   */
   'tickets.get': {
     params: { projectId: string; key: string; topicId?: string }
-    result: { ticket: TicketDetail | null; error: string | null }
+    result: { ticket: TicketDetail | null; error: string | null; text?: string; problem?: TicketProblem }
   }
   /** Every account Cockpit holds, checked now, and which one each project and topic uses. */
   'accounts.list': { params: { refresh?: boolean } | void; result: AccountsState }

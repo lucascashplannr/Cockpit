@@ -867,6 +867,17 @@ export interface TicketLink extends TicketSummary {
   relation: string
 }
 
+/**
+ * §5 — why a ticket could not be read, for the window to say in its own
+ * words: Jira not answering is nothing to fix here, a refused token is.
+ * `line` is the cause in a few words; `detail` the raw error, for a tooltip.
+ */
+export interface TicketProblem {
+  kind: 'network' | 'auth' | 'access' | 'tracker'
+  line: string
+  detail?: string
+}
+
 /** A ticket as the Ticket tool and the agent read it. */
 export interface TicketDetail extends TicketSummary {
   priority: string | null
@@ -1183,8 +1194,12 @@ export interface Attachment {
  * `terminal` is a command this conversation suggested, run from its code card
  * in the Terminal: the line, what it printed and how it ended. The
  * attachment's `name` is the command.
+ *
+ * `ticket` is a ticket of the project's tracker, pointed at with `@`: read
+ * when it was picked, as `ticket_read` answers. The attachment's `name` is
+ * its key.
  */
-export type QuoteSource = 'agent' | 'user' | 'thread' | 'conversation' | 'terminal'
+export type QuoteSource = 'agent' | 'user' | 'thread' | 'conversation' | 'terminal' | 'ticket'
 
 /** What `agent.summary` answers: another conversation, as context for this one. */
 export interface ConversationSummary {
@@ -1612,6 +1627,8 @@ export interface LoadoutChoice {
    * for none. Absent is the project's own Docs home.
    */
   docs?: string | null
+  /** §5 — a conversation on a topic made from a ticket opens without it. */
+  ticketOff?: boolean
 }
 
 /** §6 — where a skill is kept: the person's own, or a repository's (shared with it). */

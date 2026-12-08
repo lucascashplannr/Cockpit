@@ -2,10 +2,10 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import {
   CornerDownLeft, FileCode, FileText, Loader, MessageSquare, Sparkles, Square, SquareSlash, SquareTerminal,
-  UnfoldVertical, X,
+  Ticket, UnfoldVertical, X,
 } from '@lucide/vue'
 import {
-  accountFor, agentAccounts, chooseAccount, setConversationAccount,
+  accountFor, agentAccounts, chooseAccount, setConversationAccount, attachTicket, ticketDetails, toggleTicket, wantTicket,
   activeDraftKey, attachConversation, attachFiles, attachText, client, dataUrl, detachFile,
   draftKey, engineName, guard, isLive, isLongPaste, lastActivityAt, loadoutChoiceFor, modeFor, openDraftFiles, skillsKey,
   pickMode, placedHandles, projectOfConversation, saveComposer, state, switchMode,
@@ -295,6 +295,10 @@ interface Row {
   conversation?: Conversation
   /** A `#` row that is a skill: accepting it makes the turn use that skill. */
   skill?: string
+  /** An `@` row that is a ticket, by key: accepting it attaches the ticket as read now. */
+  ticket?: string
+  /** A ticket's title, beside its key. */
+  title?: string
 }
 
 /**
@@ -358,6 +362,54 @@ const skillRows = computed<Row[]>(() =>
 )
 /** What the box draws as a chip: the attachments' handles, and the skills' tokens. */
 const chipHandles = computed(() => [...boxFiles.value.map((f) => f.handle), ...skillsHere.value.map((k) => k.token)])
+
+/* ── tickets ──────────────────────────────────────────────────────────────
+ *
+ * §5 — on a topic made from a ticket the conversation opens with it, and the
+ * box says so: a tile over the words, like anything else that goes with the
+ * first message, which leaves it out when removed. Said for this conversation
+ * only, like every other choice made here before it starts.
+ *
+ * And any ticket can be pointed at with `@`, beside files and conversations:
+ * the topic's own, its sub-tickets and linked tickets, or a key typed out.
+ */
+const ticketTopic = computed(() => {
+  const sc = props.scope
+  const id = sc?.kind === 'topic' ? sc.topicId : sc?.kind === 'workspace' ? state.workspaces.find((w) => w.id === sc.workspaceId)?.topicId : null
+  return id ? (state.topics.find((t) => t.id === id) ?? null) : null
+})
+/** The ticket the first message goes with, while there is a first message to send. */
+const openingTicket = computed(() => {
+  const t = ticketTopic.value?.ticket
+  return props.mode === 'start' && props.scope && t?.provider === 'jira' ? t : null
+})
+const ticketOff = computed(() => !!props.scope && !!loadoutChoiceFor(props.scope).ticketOff)
+const ticketsHere = computed(
+  () => !!state.projects.find((p) => p.id === projectId.value)?.capabilities.some((c) => c.id === 'tickets'),
+)
+const TICKET_KEY = /^[a-z][a-z0-9]*-\d+$/i
+const ticketRows = computed<Row[]>(() => {
+  if (!ticketsHere.value) return []
+  const own = ticketTopic.value?.ticket
+  if (!own) return []
+  const out: Row[] = []
+  const add = (key: string, title: string, hint: string) => {
+    if (!out.some((r) => r.ticket === key)) out.push({ key: 'ticket:' + key, label: key, title, hint, insert: '', ticket: key })
+  }
+  const d = ticketDetails[own.key]?.ticket
+  add(own.key, d?.title ?? own.title, 'this topic')
+  for (const t of d?.subtasks ?? []) add(t.key, t.title, 'sub-ticket · ' + t.status)
+  for (const t of d?.links ?? []) add(t.key, t.title, 'linked · ' + t.status)
+  if (d?.parent) add(d.parent.key, d.parent.title, 'parent · ' + d.parent.status)
+  return out
+})
+/** A key typed out in full that none of the rows is: read from the tracker when picked. */
+function typedTicket(q: string): Row | null {
+  if (!ticketsHere.value || !TICKET_KEY.test(q)) return null
+  const key = q.toUpperCase()
+  if (ticketRows.value.some((r) => r.ticket === key)) return null
+  return { key: 'ticket:' + key, label: key, title: '', hint: 'from Jira', insert: '', ticket: key }
+}
 
 const fileRows = computed<Row[]>(() =>
   files.value.map((f) => ({ key: f.repo + '/' + f.rel, label: f.rel, hint: multi.value ? f.repo : undefined, insert: f.insert })),
@@ -454,18 +506,39 @@ const matches = computed<Row[]>(() => {
     if (!m.query) return rows.slice(0, Math.max(8, attachRows.value.length + 4))
     return fuzzyFilter(rows, m.query, (r) => (r.skill ? r.label : (r.hint ?? '') + '/' + r.label), 8).map((s) => s.item)
   }
-  // Files and conversations in one list, with room kept for each: a few of the
-  // latest conversations lead, so they are findable before a letter is typed,
-  // and neither kind can push the other off the bottom while one is.
+  // Files, conversations and tickets in one list, with room kept for each: a
+  // few of the latest conversations and the topic's tickets lead, so they are
+  // findable before a letter is typed, and no kind can push the others off
+  // the bottom while one is.
   const convs = conversationRows.value
+  const tix = ticketRows.value
   if (!m.query) {
-    const lead = convs.slice(0, 3)
+    const lead = [...convs.slice(0, tix.length ? 2 : 3), ...tix.slice(0, 2)]
     return [...lead, ...fileRows.value.slice(0, 8 - lead.length)]
   }
+  const typed = typedTicket(m.query)
+  // A word shaped like a key is a ticket being named: tickets lead.
+  if (/^[a-z][a-z0-9]*-\d*$/i.test(m.query)) {
+    // A typed key that is none of them comes after: `CP-49` is a key too, and
+    // more often the start of `CP-490` than the ticket meant.
+    const named = [...fuzzyFilter(tix, m.query, (r) => r.label, 6).map((s) => s.item), ...(typed ? [typed] : [])]
+    const paths = fuzzyFilter(fileRows.value, m.query, (r) => (r.hint ?? '') + '/' + r.label, 8 - named.length)
+    return [...named, ...paths.map((s) => s.item)]
+  }
   const found = fuzzyFilter(convs, m.query, (r) => r.label, 3).map((s) => s.item)
-  const paths = fuzzyFilter(fileRows.value, m.query, (r) => (r.hint ?? '') + '/' + r.label, 8 - found.length)
-  return [...paths.map((s) => s.item), ...found]
+  const tickets = fuzzyFilter(tix, m.query, (r) => r.label + ' ' + r.title, 2).map((s) => s.item)
+  const paths = fuzzyFilter(fileRows.value, m.query, (r) => (r.hint ?? '') + '/' + r.label, 8 - found.length - tickets.length)
+  return [...paths.map((s) => s.item), ...found, ...tickets]
 })
+
+// The topic's sub-tickets and linked tickets are only in the whole ticket:
+// read when the `@` list first opens, not every time the box is shown.
+watch(
+  () => (mention.value?.sigil === '@' && ticketsHere.value ? ticketTopic.value?.ticket?.key : null),
+  (key) => {
+    if (key && projectId.value) wantTicket(projectId.value, key)
+  },
+)
 
 const cursor = ref(0)
 watch(matches, (rows) => {
@@ -521,6 +594,14 @@ function accept(r: Row | undefined, run = false): void {
     boxDraft.value = boxDraft.value.slice(0, m.from) + after
     caret.value = m.from
     const f = attachConversation(r.conversation)
+    if (f) insertAtCaret(anchorWritten(f.handle))
+    return
+  }
+  // A ticket too: the `@CP-12` typed to find it gives way to its chip.
+  if (r.ticket && projectId.value) {
+    boxDraft.value = boxDraft.value.slice(0, m.from) + after
+    caret.value = m.from
+    const f = attachTicket(projectId.value, r.ticket)
     if (f) insertAtCaret(anchorWritten(f.handle))
     return
   }
@@ -985,8 +1066,10 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
           <SquareSlash v-else-if="m.command" class="xs" />
           <Sparkles v-else-if="m.skill" class="xs" />
           <MessageSquare v-else-if="m.conversation" class="xs" />
+          <Ticket v-else-if="m.ticket" class="xs" />
           <FileCode v-else class="xs" />
-          <span class="path" :class="{ cmd: m.command }">{{ m.label }}</span>
+          <span class="path" :class="{ cmd: m.command || m.ticket, key: m.ticket }">{{ m.label }}</span>
+          <span v-if="m.title" class="path">{{ m.title }}</span>
           <span v-if="m.command?.args" class="args">{{ m.command.args }}</span>
           <!-- Which repository the file is in, or what the attachment answers
                to. Only when there is something to say: two files of the same
@@ -999,20 +1082,41 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
       <!-- What is attached, over the box and under the mentions: it is part of
            the question being written, so it reads before the words rather than
            under the row of settings that shape the answer. -->
-      <ul v-if="boxFiles.length" class="files">
+      <ul v-if="boxFiles.length || openingTicket" class="files">
+        <!-- §5 — the topic's ticket, which the conversation opens with. -->
+        <li
+          v-if="openingTicket"
+          class="opening"
+          :class="{ off: ticketOff }"
+          :title="
+            ticketOff
+              ? 'Left out of this conversation. Click to put it back.'
+              : openingTicket.key + ': ' + openingTicket.title + '\nThe conversation opens with it. Remove it to leave it out; the agent can still read it.'
+          "
+          @click="ticketOff && toggleTicket(scope!)"
+        >
+          <Ticket class="glyph" />
+          <span class="fname cmd">{{ openingTicket.key }}</span>
+          <span class="fsize">{{ ticketOff ? 'left out' : 'ticket' }}</span>
+          <button v-if="!ticketOff" class="drop" :title="'Leave ' + openingTicket.key + ' out'" @click.stop="toggleTicket(scope!)">
+            <X class="xs" />
+          </button>
+        </li>
         <li
           v-for="f in boxFiles"
           :key="f.id"
           :class="{
             pic: f.mediaType.startsWith('image/'),
-            text: f.pasted && f.quoted !== 'conversation' && f.quoted !== 'terminal',
-            quote: f.quoted && f.quoted !== 'conversation' && f.quoted !== 'terminal',
+            text: f.pasted && f.quoted !== 'conversation' && f.quoted !== 'terminal' && f.quoted !== 'ticket',
+            quote: f.quoted && f.quoted !== 'conversation' && f.quoted !== 'terminal' && f.quoted !== 'ticket',
             conv: f.quoted === 'conversation',
             pending: f.pending,
             loose: !placedHandles.has(f.handle),
           }"
           :title="
-            f.pending
+            f.pending && f.quoted === 'ticket'
+              ? 'Reading ' + f.name
+              : f.pending
               ? 'Summarising “' + f.name + '” — it goes with the message as a summary, not the whole conversation'
               : f.pasted
               ? (f.text ?? '').slice(0, 600) + ((f.text ?? '').length > 600 ? '\n…' : '')
@@ -1036,6 +1140,13 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
             <MessageSquare v-else class="glyph" />
             <span class="fname title">{{ f.name }}</span>
             <span class="fsize">{{ f.pending ? 'Summarising…' : words(f.text) }}</span>
+          </template>
+          <!-- A ticket pointed at with `@`: its key, read when picked. -->
+          <template v-else-if="f.quoted === 'ticket'">
+            <Loader v-if="f.pending" class="glyph spin" />
+            <Ticket v-else class="glyph" />
+            <span class="fname cmd">{{ f.name }}</span>
+            <span class="fsize">{{ f.pending ? 'Reading…' : 'ticket' }}</span>
           </template>
           <!-- A command's run, brought back: which command, and how it ended.
                What it printed is one click away, in the viewer. -->
@@ -1592,6 +1703,13 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
 .mentions .lucide { flex: none; color: var(--text-dim); }
 .mentions .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mentions .path.cmd { flex: none; font-family: var(--mono); color: var(--text); }
+/* A ticket's title, after its key: the part that gives way when the row is short. */
+.mentions .path.key + .path { flex: 1 1 auto; }
+
+/* §5 — the ticket the conversation opens with. Left out, it stays, dimmed,
+   until the first message: the way back is where it was. */
+.files li.opening.off { opacity: 0.5; border-style: dashed; }
+.files li.opening.off:hover { opacity: 0.8; }
 .mentions .args { flex: none; font-family: var(--mono); color: var(--text-dim); }
 .mentions .args::before { content: '['; }
 .mentions .args::after { content: ']'; }

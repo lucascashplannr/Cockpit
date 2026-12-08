@@ -1,5 +1,5 @@
 import { parseTicketRef } from '@cockpit/shared'
-import type { TicketDetail, TicketLink, TicketPhase, TicketSummary } from '@cockpit/shared'
+import type { TicketDetail, TicketLink, TicketPhase, TicketProblem, TicketSummary } from '@cockpit/shared'
 import { adfToMarkdown } from './adf.js'
 import type { TrackerCredential } from './credential.js'
 
@@ -9,9 +9,32 @@ import type { TrackerCredential } from './credential.js'
  */
 
 export class TrackerError extends Error {
-  constructor(message: string, readonly status: number | null = null) {
+  readonly problem: TicketProblem
+  constructor(message: string, readonly status: number | null = null, problem?: TicketProblem) {
     super(message)
+    this.problem = problem ?? {
+      kind: status === 401 ? 'auth' : status === 403 ? 'access' : 'tracker',
+      line: message,
+    }
   }
+}
+
+/**
+ * A request that never got an answer, in words: how long, or no way there.
+ * The raw error (an address tried, a code) is kept as the detail.
+ */
+function unreachable(at: JiraSite, e: Error): TrackerError {
+  const cause = (e.cause as (Error & { code?: string }) | undefined) ?? undefined
+  const code = cause?.code ?? ''
+  const raw = cause?.message ?? e.message
+  const h = host(at)
+  const line =
+    e.name === 'TimeoutError' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT'
+      ? h + ' took too long'
+      : code === 'ENOTFOUND' || code === 'EAI_AGAIN'
+        ? h + ' not found. Offline?'
+        : 'No connection to ' + h
+  return new TrackerError('Jira did not answer: ' + line + (/[.?]$/.test(line) ? '' : '.'), null, { kind: 'network', line, detail: raw })
 }
 
 export interface JiraSite {
@@ -40,8 +63,7 @@ async function call(at: JiraSite, cred: TrackerCredential, method: string, path:
       signal: AbortSignal.timeout(20_000),
     })
   } catch (e) {
-    const why = ((e as Error).cause as Error | undefined)?.message ?? (e as Error).message
-    throw new TrackerError('Jira did not answer at ' + host(at) + ': ' + why)
+    throw unreachable(at, e as Error)
   }
   const text = await res.text()
   let data: any = null
@@ -52,7 +74,10 @@ async function call(at: JiraSite, cred: TrackerCredential, method: string, path:
   }
   if (res.ok) return data
   if (res.status === 401) {
-    throw new TrackerError('Jira refused ' + cred.email + ' at ' + host(at) + '. Connect again with a current API token.', 401)
+    throw new TrackerError('Jira refused ' + cred.email + ' at ' + host(at) + '. Connect again with a current API token.', 401, {
+      kind: 'auth',
+      line: 'Connect again with a current API token for ' + cred.email + '.',
+    })
   }
   if (res.status === 403) {
     throw new TrackerError(cred.email + ' may not read this on ' + host(at) + '.', 403)

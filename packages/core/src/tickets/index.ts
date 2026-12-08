@@ -1,5 +1,5 @@
 import { ticketMoveLine } from '@cockpit/shared'
-import type { TicketDetail, TicketEvent, TicketMove, TicketRef, TicketSummary, TicketsStatus } from '@cockpit/shared'
+import type { TicketDetail, TicketEvent, TicketMove, TicketProblem, TicketRef, TicketSummary, TicketsStatus } from '@cockpit/shared'
 import { git } from '../git.js'
 import * as registry from '../registry.js'
 import * as store from '../topics/store.js'
@@ -87,7 +87,7 @@ async function reach(projectId: string): Promise<{ at: JiraSite; cred: credentia
   const at = siteOf(projectId)
   if (!at) throw new jira.TrackerError('This project names no Jira site in cockpit.yaml.')
   const cred = await credential.read(at.site)
-  if (!cred) throw new jira.TrackerError('Connect Jira first.')
+  if (!cred) throw new jira.TrackerError('Connect Jira first.', null, { kind: 'auth', line: 'Connect Jira first.' })
   return { at, cred }
 }
 
@@ -109,15 +109,23 @@ export async function get(
   projectId: string,
   key: string,
   topicId?: string,
-): Promise<{ ticket: TicketDetail | null; error: string | null; changed: boolean }> {
+): Promise<{ ticket: TicketDetail | null; error: string | null; changed: boolean; problem?: TicketProblem }> {
   try {
     const { at, cred } = await reach(projectId)
     const ticket = await jira.get(at, cred, key)
-    if (!ticket) return { ticket: null, error: 'No ticket ' + key + ' on ' + at.site.replace(/^https?:\/\//, '') + ', or this account cannot see it.', changed: false }
+    if (!ticket) {
+      const error = 'No ticket ' + key + ' on ' + at.site.replace(/^https?:\/\//, '') + ', or this account cannot see it.'
+      return { ticket: null, error, changed: false, problem: { kind: 'access', line: error } }
+    }
     remember(ticket)
     return { ticket, error: null, changed: topicId ? follow(topicId, ticket) : false }
   } catch (e) {
-    return { ticket: null, error: (e as Error).message, changed: false }
+    return {
+      ticket: null,
+      error: (e as Error).message,
+      changed: false,
+      problem: e instanceof jira.TrackerError ? e.problem : { kind: 'tracker', line: (e as Error).message },
+    }
   }
 }
 
