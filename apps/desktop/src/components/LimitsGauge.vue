@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { AccountLimits } from '@cockpit/shared'
-import { RefreshCw } from '@lucide/vue'
+import { ArrowRight, ChartColumn, RefreshCw } from '@lucide/vue'
 import { loadLimits, nearestLimit, state } from '../core/store.js'
 import LimitBars from './LimitBars.vue'
 
 /**
- * The plan limits of every Claude account, on the rail above Usage: a ring for
- * the account nearest one of its limits, and behind it the Claude app's
- * "Plan usage limits" popover, every account in it.
+ * Usage, on the rail: a ring for the Claude account nearest one of its plan
+ * limits, and behind it the Claude app's "Plan usage limits" popover, every
+ * account in it, ending on the way to the Usage sheet. It was two buttons, the
+ * ring and Usage, and they answer the same question.
  *
  * On the rail because it is the window's, not a project's or a conversation's,
  * and it should be in view whatever is open. It spent a version as bars inside
@@ -34,8 +35,8 @@ const C = 2 * Math.PI * 7
 const dash = computed(() => `${(C * Math.min(100, percent.value)) / 100} ${C}`)
 
 const title = computed(() => {
-  if (!lead.value) return 'Plan limits'
-  return `Plan limits · ${lead.value.name} ${percent.value}%`
+  if (!lead.value) return 'Usage'
+  return `Usage · ${lead.value.name} at ${percent.value}% of a plan limit`
 })
 
 const clockFmt = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
@@ -61,6 +62,11 @@ const pop = ref<HTMLElement | null>(null)
 const at = ref({ left: 0, bottom: 0 })
 
 async function toggle(): Promise<void> {
+  // No Claude account to read: straight to the sheet.
+  if (!accounts.value.length) {
+    state.usageOpen = true
+    return
+  }
   open.value = !open.value
   if (!open.value) return
   place()
@@ -78,6 +84,11 @@ function place(): void {
     left: (rail?.right ?? r.right) + 8,
     bottom: Math.max(8, window.innerHeight - r.bottom - 4),
   }
+}
+
+function showUsage(): void {
+  open.value = false
+  state.usageOpen = true
 }
 
 function onDown(e: MouseEvent): void {
@@ -112,15 +123,15 @@ onBeforeUnmount(() => {
 
 <template>
   <button
-    v-if="accounts.length"
     ref="btn"
     class="icon-btn gauge"
     :class="{ on: open }"
     :title="open ? undefined : title"
-    aria-label="Plan limits"
+    aria-label="Usage"
     @click="toggle"
   >
-    <svg viewBox="0 0 18 18" aria-hidden="true">
+    <ChartColumn v-if="!accounts.length" />
+    <svg v-else class="ring" viewBox="0 0 18 18" aria-hidden="true">
       <circle class="track" cx="9" cy="9" r="7" />
       <circle v-if="lead" class="arc" :class="level" cx="9" cy="9" r="7" :stroke-dasharray="dash" />
     </svg>
@@ -152,6 +163,8 @@ onBeforeUnmount(() => {
         </div>
         <LimitBars :limits="l" all />
       </div>
+      <span class="rule" />
+      <button class="usage" @click="showUsage">Usage<ArrowRight /></button>
     </div>
   </Teleport>
 </template>
@@ -160,7 +173,7 @@ onBeforeUnmount(() => {
 /* Two roots (the button and the teleport), so the rail's own `.acts` rules do
    not reach this one: the size and the way out of the drag region are its own. */
 .gauge { width: 28px; height: 28px; -webkit-app-region: no-drag; }
-.gauge svg { width: 16px; height: 16px; transform: rotate(-90deg); }
+.gauge svg.ring { width: 16px; height: 16px; transform: rotate(-90deg); }
 .gauge circle { fill: none; stroke-width: 2.5; }
 .gauge .track { stroke: var(--line-strong); }
 .gauge .arc { stroke: var(--accent); stroke-linecap: round; }
@@ -193,6 +206,20 @@ onBeforeUnmount(() => {
 .lh .re:disabled { opacity: 1; }
 .lh .spinning :deep(svg) { animation: spin 0.9s linear infinite; }
 
+.rule { display: block; height: 1px; margin: 14px 0 6px; background: var(--line-overlay); }
+.usage {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: calc(100% + 16px);
+  margin: 0 -8px -6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+.usage:hover { background: var(--hover); color: var(--text); }
+.usage :deep(svg) { width: 12px; height: 12px; }
 .acct + .acct { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-overlay); }
 .an {
   display: flex;

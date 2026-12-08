@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Check, ChevronRight, FolderOpen, FolderUp, Laptop, Pencil, Plus, RefreshCw, Server, Trash2 } from '@lucide/vue'
 import { HISTORY_DAYS } from '@cockpit/shared'
 import {
-  coreTarget, forgetServer, hostName, openMove, readLogs, refreshStatus, remoteCore, restartCore, revealLabel, revealLogs, saveServer,
+  coreTarget, forgetServer, hostName, openMove, readLogs, refreshEverything, refreshStatus, remoteCore, restartCore, revealLabel, revealLogs, saveServer,
   savedServers, saveSettings, serviceStale, state, useServer,
 } from '../core/store.js'
 import type { LogTail, SavedServer } from '../core/store.js'
@@ -195,6 +195,17 @@ async function restart() {
   await restartCore()
   await load()
 }
+
+const rereading = ref(false)
+async function reread(): Promise<void> {
+  if (rereading.value) return
+  rereading.value = true
+  try {
+    await refreshEverything()
+  } finally {
+    rereading.value = false
+  }
+}
 </script>
 
 <template>
@@ -335,6 +346,17 @@ async function restart() {
       <span class="val">
         {{ plural(s.activeProcesses, 'server', 'servers') }} · {{ plural(s.activeLeases, 'agent', 'agents') }}
       </span>
+    </div>
+
+    <!-- Off the rail, where it sat among the window's acts: rare, and the
+         service's own work. -->
+    <div v-if="reachable" class="row">
+      <div class="txt">
+        <span class="t" title="Fetch from origin and check every repository again">Repositories</span>
+      </div>
+      <button class="btn" :disabled="rereading" @click="reread">
+        <RefreshCw :class="{ spin: rereading }" />{{ rereading ? 'Re-reading…' : 'Re-read all' }}
+      </button>
     </div>
 
     <div class="row">

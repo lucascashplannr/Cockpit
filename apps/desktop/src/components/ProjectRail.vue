@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { ArrowDownToLine, ArrowUp, Asterisk, ChartColumn, GitCommitHorizontal, Hand, Hourglass, Plus, RefreshCw, Search, SlidersHorizontal } from '@lucide/vue'
+import { computed } from 'vue'
+import { ArrowDownToLine, ArrowUp, Asterisk, GitCommitHorizontal, Hand, Hourglass, Plus, Search, SlidersHorizontal } from '@lucide/vue'
 import {
-  activityFor, busyVerb, busyWord, client, gitBusy, guard, layout, newProject, openContextMenu, openService, refreshEverything, onProject, pressProject, projectMark, serviceStale, state,
+  activityFor, busyVerb, busyWord, client, gitBusy, guard, layout, newProject, openContextMenu, openService, onProject, pressProject, projectMark, serviceStale, state,
 } from '../core/store.js'
 import LimitsGauge from './LimitsGauge.vue'
 
@@ -63,34 +63,6 @@ function gitAct(ws: { id: string }[]): GitAct | null {
     if (kind) return { kind, op: op! }
   }
   return null
-}
-
-/**
- * `core.reconcile` takes no project: it re-reads every repository this machine
- * knows about. It spent a version in the workspace list's header, which said
- * the opposite — a project act, beside the three that really are — and made
- * that header a row of four. It belongs with the acts that are the window's
- * rather than any project's, next to the one that watches the service.
- *
- * A toast a second later is not feedback for a button you just pressed, so the
- * answer comes from the control: the glyph turns while the call is in flight
- * and the button stops taking clicks.
- */
-const refreshing = ref(false)
-
-async function refresh(): Promise<void> {
-  if (refreshing.value) return
-  refreshing.value = true
-  const started = Date.now()
-  try {
-    await refreshEverything()
-  } finally {
-    // A reconcile that comes back in 40ms would otherwise flick the icon a
-    // quarter-turn and stop, which reads as a glitch rather than as a pass.
-    const left = 450 - (Date.now() - started)
-    if (left > 0) await new Promise((r) => setTimeout(r, left))
-    refreshing.value = false
-  }
 }
 
 const ATTENTION_TEXT: Record<string, string> = {
@@ -186,24 +158,8 @@ const serviceTrouble = computed(() => serviceStale.value || (state.booted && sta
         <Search />
       </button>
 
-      <!-- What this window knows about the disk; the service behind it is a
-           section of Settings, below. -->
-      <button
-        class="icon-btn"
-        :class="{ spinning: refreshing }"
-        :disabled="refreshing"
-        :title="refreshing ? 'Re-reading…' : 'Re-read every repository from disk'"
-        @click="refresh"
-      >
-        <RefreshCw />
-      </button>
-
-      <!-- Every Claude account's plan limits: the ring is the one nearest. -->
+      <!-- Plan limits and, behind them, Usage: one button (LimitsGauge). -->
       <LimitsGauge />
-
-      <button class="icon-btn" title="Usage" @click="state.usageOpen = true">
-        <ChartColumn />
-      </button>
 
       <!-- The service is a section of Settings, so its dot is here: out of step
            with this window or not answering, it opens on that section. -->
@@ -252,12 +208,6 @@ const serviceTrouble = computed(() => serviceStale.value || (state.booted && sta
   gap: 1px;
 }
 .acts .icon-btn { width: 28px; height: 28px; }
-/* Turning is the feedback; dimming on top of it would read as unavailable. */
-.acts .icon-btn:disabled { opacity: 1; color: var(--text-muted); }
-.acts .spinning :deep(svg) { animation: spin 0.9s linear infinite; }
-@media (prefers-reduced-motion: reduce) {
-  .acts .spinning :deep(svg) { animation-duration: 2.6s; }
-}
 
 /* An icon, not a field: the rail is 72px wide, and what this opens is the
    palette — the field it used to be was an affordance for a keystroke, never
