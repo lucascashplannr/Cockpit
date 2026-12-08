@@ -180,8 +180,11 @@
  *
  * 2.54 — `move.*`: a project and its conversations, moved to another core.
  * The sending core asks the server for 2.54 before it packs anything.
+ *
+ * 2.55 — `accounts.limits`: each Claude account's plan limits. An older core
+ * answers `unknown_method` and the account menu shows no bars.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 54 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 55 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

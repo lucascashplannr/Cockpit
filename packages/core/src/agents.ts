@@ -652,7 +652,7 @@ function claudeCommon(ctx: LaunchContext): string[] {
  * markers that describe a *parent session* go, and a TTL somebody set on
  * purpose is left exactly as they set it.
  */
-const INHERITED_SESSION_VARS = [
+export const INHERITED_SESSION_VARS = [
   'CLAUDECODE',
   'CLAUDE_EFFORT',
   'CLAUDE_PID',

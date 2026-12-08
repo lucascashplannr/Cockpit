@@ -1,6 +1,6 @@
 import { computed, nextTick, reactive, ref, shallowRef, toRaw, watch } from 'vue'
 import type {
-  Account, AccountsState,
+  Account, AccountLimits, AccountsState,
   AddRepoSource, AgentAnswers, AgentLoadout, AgentScope, AgentScopePreview, AgentTurn, Attachment, AttachmentInput,
   BranchRef, Conversation, ConversationMarkKind, CockpitEvent, CockpitSettings,
   CommitPreview, ConflictProposal, CoreStatus, MovedProject, MoveJob, MovePlan, ReviewStatus, Declaration, Declarations, DeclaredCommand, DeclaredServer, EngineOptions, GuessedServer, PermissionMode,
@@ -332,6 +332,8 @@ export const state = reactive({
   loadoutChoice: {} as Record<string, Partial<LoadoutChoice>>,
   /** Every account the service holds, and which one each project and topic uses. Null until asked. */
   accounts: null as AccountsState | null,
+  /** Each Claude account's plan limits, as last read. Null until asked. */
+  accountLimits: null as AccountLimits[] | null,
   /** The agent account picked for the next conversation on a scope, by scope key. */
   accountChoice: {} as Record<string, string>,
   /** §6 — the skills on disk for a set of checkouts, keyed by their ids joined. */
@@ -8761,6 +8763,27 @@ export async function loadAccounts(refresh = false): Promise<AccountsState | nul
     state.accounts = null
   }
   return state.accounts
+}
+
+/** The plan limits of every Claude account; the service caches them briefly. */
+export async function loadLimits(refresh = false): Promise<void> {
+  try {
+    state.accountLimits = (await client.call('accounts.limits', { refresh })).accounts
+  } catch {
+    // An older service: no bars.
+  }
+}
+
+export function limitsOf(id: string | null | undefined): AccountLimits | null {
+  return id ? (state.accountLimits?.find((l) => l.accountId === id) ?? null) : null
+}
+
+/** The account closest to any of its limits, once there are two to compare. */
+export function nearestLimit(): string | null {
+  const read = (state.accountLimits ?? []).filter((l) => l.limits.length)
+  if (read.length < 2) return null
+  const top = (l: AccountLimits) => Math.max(...l.limits.map((x) => x.percent))
+  return read.reduce((a, b) => (top(b) > top(a) ? b : a)).accountId
 }
 
 /** The agent accounts a conversation can run as: installed, and signed in. */

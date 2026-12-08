@@ -29,6 +29,7 @@ import * as docs from './docs.js'
 import * as docsSignals from './docsSignals.js'
 import * as leases from './leases.js'
 import * as accounts from './accounts.js'
+import * as planLimits from './planLimits.js'
 import * as remote from './remote.js'
 import * as move from './move/index.js'
 import * as sshKeys from './ssh.js'
@@ -1319,6 +1320,7 @@ const handlers: Record<string, Handler> = {
   },
   'accounts.list': (p: { refresh?: boolean } | undefined) => accounts.state(!!p?.refresh),
   'accounts.repos': (p: { refresh?: boolean } | undefined) => accounts.repos(!!p?.refresh),
+  'accounts.limits': (p: { refresh?: boolean } | undefined) => planLimits.limits(!!p?.refresh),
 
   // Repositories on other machines (remote.ts). A pasted key is saved once,
   // as a file only ssh reads, and never sent back.

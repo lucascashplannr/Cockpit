@@ -2242,6 +2242,33 @@ export interface AccountsState {
   uses: AccountUses
 }
 
+/**
+ * One of a plan's usage limits, as the engine's own `/usage` reads it: the
+ * 5-hour window, the week across all models, a week for one model.
+ */
+export interface PlanLimit {
+  /** The engine's name for it: `session`, `weekly_all`, `weekly_scoped`. */
+  kind: string
+  /** "5-hour limit", "Weekly · all models", "Weekly · Fable". */
+  label: string
+  /** 0 to 100. */
+  percent: number
+  /** When it starts again, ms. */
+  resetsAt: number | null
+}
+
+/** An agent account's plan limits, read without a turn. */
+export interface AccountLimits {
+  accountId: string
+  name: string
+  plan: string | null
+  limits: PlanLimit[]
+  /** When these numbers were read, ms; null if they never were. */
+  readAt: number | null
+  /** Why they could not be read just now, when they could not. */
+  problem: string | null
+}
+
 /** A sign-in under way: the address to open, and whether it wants a code back. */
 export interface AccountSignIn {
   id: string

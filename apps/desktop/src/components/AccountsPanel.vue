@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ChevronRight, ExternalLink, GitPullRequest, Pencil, Plus, RefreshCw, Sparkles, SquareTerminal, Star, Ticket, Trash2 } from '@lucide/vue'
 import type { Account, AccountKind, AccountSignIn } from '@cockpit/shared'
-import { client, loadAccounts, openLink, remoteCore, state, useAccount } from '../core/store.js'
+import { client, limitsOf, loadAccounts, loadLimits, nearestLimit, openLink, remoteCore, state, useAccount } from '../core/store.js'
+import LimitBars from './LimitBars.vue'
 
 /**
  * Settings › Accounts: every account Cockpit works as, in one list.
@@ -33,7 +34,14 @@ async function refresh() {
   await loadAccounts(true)
   refreshing.value = false
 }
-onMounted(() => void refresh())
+onMounted(() => {
+  void refresh()
+  void loadLimits()
+})
+function refreshAll() {
+  void refresh()
+  void loadLimits(true)
+}
 
 /** The default agent account: the one set, or the machine's Claude login. */
 const defaultId = computed(() => uses.value.default ?? 'claude')
@@ -288,7 +296,7 @@ async function pick(scope: 'project' | 'topic', id: string, value: string) {
       <div class="head-row">
         <span class="t">Agents</span>
         <span class="grow" />
-        <button class="icon-btn" :title="refreshing ? 'Asking…' : 'Ask again who is signed in'" @click="refresh">
+        <button class="icon-btn" :title="refreshing ? 'Asking…' : 'Ask again who is signed in, and each plan\'s limits'" @click="refreshAll">
           <RefreshCw class="sm" :class="{ spin: refreshing }" />
         </button>
         <button class="btn" :disabled="busy" @click="addAgent('claude')"><Plus class="sm" />Claude</button>
@@ -336,7 +344,12 @@ async function pick(scope: 'project' | 'topic', id: string, value: string) {
           <component :is="ICON[a.kind]" class="ic kind" />
           <div class="who">
             <span class="nm">{{ a.name }}<span v-if="codexThere" class="kd"> · {{ KIND[a.kind] }}</span></span>
-            <span class="sub" :class="{ bad: !a.signedIn }">{{ sub(a) }}</span>
+            <span class="sub" :class="{ bad: !a.signedIn }">{{ sub(a) }}<span
+              v-if="a.id === nearestLimit()"
+              class="nearest"
+              title="Closest to one of its plan limits"
+            >Nearest</span></span>
+            <LimitBars v-if="a.signedIn && limitsOf(a.id)" class="limits" :limits="limitsOf(a.id)" all />
           </div>
           <button v-if="!a.signedIn && !a.missing" class="btn" :disabled="busy || !!flow" @click="signInRow(a)">Sign in</button>
           <button
@@ -518,6 +531,19 @@ async function pick(scope: 'project' | 'topic', id: string, value: string) {
 .kd { color: var(--text-dim); }
 .sub { font-size: var(--fs-xs); color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sub.bad { color: var(--warn); }
+.limits { max-width: 360px; margin: 6px 0 4px; }
+/* With bars under the name, the row's icon and buttons stay with the name. */
+.acc-row:has(.limits) { align-items: flex-start; }
+.acc-row:has(.limits) > .ic.kind { margin-top: 12px; }
+.acc-row:has(.limits) > .icon-btn, .acc-row:has(.limits) > .btn { margin-top: 6px; }
+.nearest {
+  margin-left: 8px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 10px;
+}
 .icon-btn.on { color: var(--accent); }
 .icon-btn.on .lucide { fill: currentColor; }
 .icon-btn.ghost { visibility: hidden; }

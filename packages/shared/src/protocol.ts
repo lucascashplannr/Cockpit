@@ -17,7 +17,7 @@ import type {
   ProjectSettings, SearchHit, SeedProposal, StashEntry,
   TicketDetail, TicketEvent, TicketMove, TicketRef, TicketSummary, TicketsStatus,
   Workspace,
-  AccountSignIn, AccountsState, HostedRepo,
+  AccountLimits, AccountSignIn, AccountsState, HostedRepo,
 } from './model.js'
 
 /**
@@ -1111,6 +1111,8 @@ export interface Rpc {
   }
   /** Every account Cockpit holds, checked now, and which one each project and topic uses. */
   'accounts.list': { params: { refresh?: boolean } | void; result: AccountsState }
+  /** Each signed-in Claude account's plan limits, read briefly cached. `refresh` reads again past the cache. */
+  'accounts.limits': { params: { refresh?: boolean } | void; result: { accounts: AccountLimits[] } }
   /**
    * A new agent account (a folder of its own), or an existing one signed in
    * again. Answers at once with the sign-in; `accounts.signInState` follows it.
