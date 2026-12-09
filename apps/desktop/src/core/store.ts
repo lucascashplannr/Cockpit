@@ -1731,6 +1731,19 @@ export function alongsideChosen(scope: AgentScope | null): boolean {
   return !!scope && !!state.alongside[scopeKey(scope)]
 }
 
+/**
+ * A file picked from `@` is drawn as a chip, so it is written with the chip's
+ * room around it (`ANCHOR_PAD`) and non-breaking dashes. The agent is sent the
+ * `@path` it always was: the room goes, a plain space stands where no space
+ * was typed, and the dashes are plain again.
+ */
+export function plainFileChips(prompt: string): string {
+  // Its dashes were written non-breaking, so the chip is never cut in two at a line's end.
+  return prompt.replace(/@\S+/g, (t) => t.replace(/\u2011/g, '-')).replace(/( ?)\u00a0\u00a0(@\S+)\u00a0\u00a0( ?)/g, (_m, a: string, path: string, b: string, at: number) =>
+    (a || (at === 0 ? '' : ' ')) + path + (b || ' '),
+  )
+}
+
 export async function startAgentIn(
   engine: string,
   scope: AgentScope,
@@ -1739,6 +1752,7 @@ export async function startAgentIn(
   /** The box it was asked in — a thread's own, when that thread cannot go on. */
   key = draftKey(scope, null),
 ): Promise<boolean> {
+  prompt = plainFileChips(prompt)
   if (stopAgentOnProtected(scopeCheckouts(scope), key)) return false
   const res = await guard(() =>
     client.call('agent.start', {
@@ -8562,6 +8576,7 @@ export async function sendTurn(
   prompt: string,
   files: DraftFile[] = [],
 ): Promise<boolean> {
+  prompt = plainFileChips(prompt)
   const c = state.agents.find((x) => x.id === sessionId)
   const key = draftKey(null, sessionId)
   if (c && stopAgentOnProtected(state.workspaces.filter((w) => c.workspaceIds.includes(w.id)), key)) return false

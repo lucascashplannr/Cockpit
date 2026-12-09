@@ -1912,7 +1912,7 @@ function ago(ts: number): string {
           :engines="engines"
           :engine="engine"
           :scope="scope"
-          placeholder="Describe the change. @ for a file, ⏎ to start, ⌘⏎ for a new line."
+          placeholder="Describe the change. @ for files, tickets and more, ⏎ to start, ⌘⏎ for a new line."
           @update:engine="engine = $event"
           @send="send"
         />
@@ -2530,7 +2530,7 @@ function ago(ts: number): string {
             queueing
               ? 'Queue your next message'
               : continuing
-                ? 'Reply, or @ for a file'
+                ? 'Reply, or @ for files, tickets and more'
                 : 'This conversation cannot be resumed; ⏎ opens a new one'
           "
           @send="send"
