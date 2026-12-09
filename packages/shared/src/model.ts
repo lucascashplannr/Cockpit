@@ -24,7 +24,8 @@ export interface Capability {
   /** Which implementation is behind it, e.g. `git`, `github`, `herd`, `compose`. */
   impl: string
   /** Detected from disk vs. declared in the manifest. */
-  source: 'detected' | 'manifest'
+  /** Detected from disk, declared in the manifest, or set on this machine (§15). */
+  source: 'detected' | 'manifest' | 'settings'
   detail?: Record<string, unknown>
 }
 
@@ -818,16 +819,80 @@ export interface TicketRef {
  * `tickets.status` when the project has no tickets at all (absent = invisible).
  */
 export interface TicketsStatus {
-  provider: 'jira'
-  /** `https://<site>.atlassian.net`, without a trailing slash. */
+  provider: TrackerProvider
+  /**
+   * Where this machine's account for it is kept, without a trailing slash:
+   * `https://<site>.atlassian.net`, or `https://trello.com`.
+   */
   site: string
   /** The Jira project key the list is narrowed to, when the manifest names one. */
   project: string | null
   connected: boolean
-  /** The Atlassian account the token answers to, once connected. */
+  /** Who the token answers to, once connected: the Atlassian email, the Trello username. */
   email: string | null
   /** Before connecting: the repository's git email, which usually is that account. */
   suggestedEmail: string | null
+}
+
+/**
+ * §5 — the trackers Cockpit reads, and the few words in which they differ.
+ * Everything else about a ticket is the same shape whichever answered it; a
+ * part one tracker does not have (Jira's priority, Trello's due date) is
+ * simply absent, and the window draws nothing for it.
+ */
+export const TRACKERS = {
+  jira: { name: 'Jira', assignee: 'Assignee', nobody: 'Unassigned' as string | null },
+  trello: { name: 'Trello', assignee: 'Members', nobody: null as string | null },
+} as const
+export type TrackerProvider = keyof typeof TRACKERS
+export function isTracker(p: string | null | undefined): p is TrackerProvider {
+  return !!p && Object.prototype.hasOwnProperty.call(TRACKERS, p)
+}
+/** "Jira", "Trello"; a provider this does not know reads as "the tracker". */
+export function trackerName(p: string | null | undefined): string {
+  return isTracker(p) ? TRACKERS[p].name : 'the tracker'
+}
+
+/**
+ * §5 — the tracker a project reads its tickets from, as the Tickets picker in
+ * the project's settings names it: `tickets:` in cockpit.yaml, or this
+ * machine's settings for a project without one.
+ */
+export type TrackerChoice =
+  | { provider: 'trello'; board: string }
+  /** No `project`: every project on the site, as a cockpit.yaml may say. */
+  | { provider: 'jira'; baseUrl: string; project?: string }
+
+/** One board or project an account on this machine can reach: a row of the Tickets picker. */
+export interface TicketPlace {
+  choice: TrackerChoice
+  name: string
+  /** The account it was read with: a Trello username, a Jira site's host. */
+  account: string
+}
+
+export interface TicketPlaces {
+  places: TicketPlace[]
+  /** The trackers this machine holds an account for. */
+  connected: TrackerProvider[]
+  /** An account that could not be read, one line each. */
+  problems: string[]
+}
+
+/**
+ * Where a status stands, by its words alone: what a Trello list's name says
+ * (Trello has no categories), and what the window shows for a status a topic
+ * kept before the tracker answers. Jira's own category wins wherever Jira
+ * gives one. A word none of these knows is under way on Jira, where every
+ * status past the first usually is, and to do on Trello, where a board's
+ * first lists are its ideas and inbox.
+ */
+export function phaseOfStatus(status: string, provider?: string): TicketPhase {
+  const s = status.toLowerCase()
+  if (/\b(done|complete[d]?|closed|shipped|released|finished|deployed|live|merged|resolved|archived?)\b/.test(s)) return 'done'
+  if (/\b(to ?do|open|backlog|new|inbox|ideas?|icebox|triage|later|next|planned)\b/.test(s)) return 'todo'
+  if (/(doing|progress|review|\bqa\b|test|\bwip\b|started|working|current|ongoing|blocked|staging|hold)/.test(s)) return 'doing'
+  return provider === 'trello' ? 'todo' : 'doing'
 }
 
 /** Jira's three status categories, which every workflow's statuses fall into. */
@@ -862,6 +927,8 @@ export interface TicketMove {
   transitionId: string | null
   /** Pull requests to link on the ticket, filled in once they exist. */
   links?: { url: string; title: string }[]
+  /** The tracker it is made in, for the words around it ("In Trello, …"). */
+  provider?: TrackerProvider
 }
 
 /**
@@ -895,6 +962,18 @@ export interface TicketDetail extends TicketSummary {
   links: TicketLink[]
   /** The latest first, at most a few. */
   comments: { author: string; at: number; body: string }[]
+  /** Trello: when it is due, and whether that was ticked off. */
+  due?: { at: number; done: boolean } | null
+  /** Trello: its checklists, in the card's order. */
+  checklists?: TicketChecklist[]
+  /** Links on it that are not tickets: a pull request, a document. */
+  webLinks?: { title: string; url: string }[]
+}
+
+/** One checklist; an item that is itself a card carries it as `ticket`. */
+export interface TicketChecklist {
+  name: string
+  items: { text: string; done: boolean; ticket?: TicketSummary }[]
 }
 
 export interface ReviewRef {
@@ -997,6 +1076,11 @@ export interface ProjectSettings {
    * the project's; one absent follows it.
    */
   repoFeatures: Record<string, FeatureSwitches>
+  /**
+   * §5 — the tracker, for a project without a cockpit.yaml to name it in.
+   * A manifest's `tickets:` wins; the picker writes there when there is one.
+   */
+  tickets: TrackerChoice | null
 }
 
 export interface Project {
@@ -2224,9 +2308,9 @@ export interface ContextBreakdown {
 
 /**
  * The kinds of account Cockpit holds. Agents run conversations; code hosts
- * answer pull requests; Jira answers tickets.
+ * answer pull requests; Jira and Trello answer tickets.
  */
-export type AccountKind = 'claude' | 'codex' | 'github' | 'bitbucket' | 'jira'
+export type AccountKind = 'claude' | 'codex' | 'github' | 'bitbucket' | 'jira' | 'trello'
 
 export const AGENT_KINDS: AccountKind[] = ['claude', 'codex']
 export const isAgentKind = (k: AccountKind): k is 'claude' | 'codex' => k === 'claude' || k === 'codex'

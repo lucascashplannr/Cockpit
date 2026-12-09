@@ -6,9 +6,9 @@ import type {
   CommitPreview, ConflictProposal, CoreStatus, MovedProject, MoveJob, MovePlan, ReviewStatus, Declaration, Declarations, DeclaredCommand, DeclaredServer, EngineOptions, GuessedServer, PermissionMode,
   DatabasePlan, DocsInfo, DocsOffer, DocsPage, DocsProposalSet, DocsSignals, ErasedMemory, MemorySummary, Topic,
   ApplyResult, FolderListing, NewProjectSource, PlanPreview, ProcessLog, Project, RevertPreviewEntry, SeedProposal,
-  GitState, LoadoutChoice, ProjectSettings, RepoFeature, QuoteSource, RpcResult, SkillInfo, SkillWhere, RuntimeUpResult, ServerBoardRow, StashEntry, TicketDetail, TicketMove, TicketRef, Workspace,
+  GitState, LoadoutChoice, ProjectSettings, RepoFeature, QuoteSource, RpcResult, SkillInfo, SkillWhere, RuntimeUpResult, ServerBoardRow, StashEntry, TicketDetail, TicketMove, TicketPlaces, TicketRef, TrackerChoice, Workspace,
 } from '@cockpit/shared'
-import { anchorsIn, handleFor, matchesBranch, newId, protectedPatterns, slugify, splitPrompt, standingOn } from '@cockpit/shared'
+import { anchorsIn, handleFor, isTracker, matchesBranch, newId, protectedPatterns, slugify, splitPrompt, standingOn, trackerName } from '@cockpit/shared'
 import { CoreClient, CoreError } from './client.js'
 import type { ConnectionState } from './client.js'
 
@@ -496,6 +496,8 @@ export const state = reactive({
   settingsOpen: false,
   /** The section the sheet shows; set before opening it to land somewhere. */
   settingsSection: 'general' as 'general' | 'agents' | 'accounts' | 'projects' | 'commits' | 'service',
+  /** A tracker's form to open in Settings › Accounts: the Tickets picker's Connect row. */
+  accountsAdd: null as 'trello' | 'jira' | null,
   settings: null as CockpitSettings | null,
   /** Where projects already live, offered when no Dev folder is set. */
   suggestedDevRoot: null as string | null,
@@ -948,7 +950,7 @@ export const projectWorkspaces = computed(() =>
 export function ticketOf(w: Workspace | null): { topicId: string; ticket: TicketRef } | null {
   if (!w?.topicId) return null
   const t = state.topics.find((x) => x.id === w.topicId)
-  return t?.ticket && t.ticket.provider === 'jira' ? { topicId: t.id, ticket: t.ticket } : null
+  return t?.ticket && isTracker(t.ticket.provider) ? { topicId: t.id, ticket: t.ticket } : null
 }
 
 export function reviewToolsFor(w: Workspace | null, wholeProject = false): ReviewTool[] {
@@ -5445,6 +5447,27 @@ export function openDocsPage(projectId: string, path: string | null, anchor: str
  * Point the project at its docs. The core writes `cockpit.yaml` when it can —
  * a folder of one of its repositories — and this machine's setting otherwise.
  */
+/** §5 — the Trello boards and Jira projects the accounts here reach: the Tickets picker's rows. */
+export async function loadTicketPlaces(): Promise<TicketPlaces | null> {
+  return guard(() => client.call('tickets.places', {}))
+}
+
+/** §5 — the project's tracker: `tickets:` in its cockpit.yaml, or this machine's settings. */
+export async function setProjectTracker(projectId: string, tracker: TrackerChoice | null): Promise<boolean> {
+  return !!(await guard(async () => {
+    await client.call('tickets.setTracker', { projectId, tracker })
+    return true
+  }))
+}
+
+/** Settings › Accounts with a tracker's form open, from the Tickets picker. */
+export function connectTrackerAccount(kind: 'trello' | 'jira'): void {
+  state.editingProjectId = null
+  state.accountsAdd = kind
+  state.settingsSection = 'accounts'
+  state.settingsOpen = true
+}
+
 export async function setDocsHome(projectId: string, path: string | null): Promise<boolean> {
   // The answer is null when the docs are unlinked, so it cannot be the success.
   const ok = await guard(async () => {
@@ -6212,8 +6235,9 @@ async function settlePlan(
 
 /** The move, said the way the question says everything else. */
 export function trackerSentence(m: TicketMove, linking = false): string {
-  if (!m.to) return 'The pull request is linked on ' + m.key + ' in Jira.'
-  return 'In Jira, ' + m.key + ' goes from ' + m.from + ' to ' + m.to + (linking ? ', and the pull request is linked there.' : '.')
+  const where = trackerName(m.provider ?? 'jira')
+  if (!m.to) return 'The pull request is linked on ' + m.key + ' in ' + where + '.'
+  return 'In ' + where + ', ' + m.key + ' goes from ' + m.from + ' to ' + m.to + (linking ? ', and the pull request is linked there.' : '.')
 }
 
 /** Makes it, and answers the line for the toast, or null after warning on its own. */
@@ -6222,7 +6246,7 @@ async function moveTicket(projectId: string, move: TicketMove, topicId?: string)
     .call('tickets.move', { projectId, move, ...(topicId ? { topicId } : {}) })
     .catch((e: Error) => ({ ok: false, detail: e.message }))
   if (r.ok) return r.detail
-  toast('warn', 'Jira not updated: ' + move.key, { lines: [r.detail] })
+  toast('warn', trackerName(move.provider ?? 'jira') + ' not updated: ' + move.key, { lines: [r.detail] })
   return null
 }
 

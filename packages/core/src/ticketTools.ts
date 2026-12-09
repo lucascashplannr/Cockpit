@@ -1,4 +1,3 @@
-import { parseTicketRef } from '@cockpit/shared'
 import type { Conversation } from '@cockpit/shared'
 import { getTopic, getWorkspace } from './registry.js'
 import * as tickets from './tickets/index.js'
@@ -24,12 +23,12 @@ export const TOOLS = [
   {
     name: READ,
     description:
-      "Read a ticket from this project's tracker (Jira) as it is now: its description, sub-tickets, parent and latest comments. " +
+      "Read a ticket from this project's tracker (Jira or Trello) as it is now: its description, sub-tickets or checklists, links and latest comments. " +
       "Without `key`, the ticket this topic was made from. Read it before deciding what the work should do when the ticket is the brief.",
     inputSchema: {
       type: 'object',
       properties: {
-        key: { type: 'string', description: 'Optional: a ticket key such as CP-123, or a link to one.' },
+        key: { type: 'string', description: 'Optional: a ticket key such as CP-123 (Jira) or #142 (a Trello card number), or a link to one.' },
       },
     },
   },
@@ -48,15 +47,16 @@ function projectOf(c: Conversation): string | null {
 /** Whether a conversation's project names a tracker this can read. */
 export function available(c: Conversation): boolean {
   const p = projectOf(c)
-  return !!p && !!tickets.siteOf(p)
+  return !!p && !!tickets.trackerOf(p)
 }
 
 export async function call(c: Conversation, _name: string, args: Record<string, unknown>): Promise<Result> {
   const projectId = projectOf(c)
-  if (!projectId || !tickets.siteOf(projectId)) return text('This project has no ticket tracker linked.', true)
+  const tracker = projectId ? tickets.trackerOf(projectId) : null
+  if (!projectId || !tracker) return text('This project has no ticket tracker linked.', true)
   const asked = typeof args.key === 'string' ? args.key.trim() : ''
   const own = c.topicId ? getTopic(c.topicId)?.ticket ?? null : null
-  const key = asked ? parseTicketRef(asked) : own?.key ?? null
+  const key = asked ? tracker.parse(asked) : own?.key ?? null
   if (!key) {
     return text(asked ? '"' + asked + '" is not a ticket key or a link to one.' : 'This topic was not made from a ticket: pass `key`.', true)
   }

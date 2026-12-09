@@ -528,6 +528,15 @@ function buildProject(root: string): Project {
   const name = configNameFor(root) ?? projectNameFor(root, manifest)
   const defaultSetup = (manifest?.setup ?? 'branch') as Setup
   const caps = detectCapabilities(root, manifest, '')
+  // §5 — a tracker kept on this machine, for a project with no cockpit.yaml to
+  // name it in. Beats detection (a GitHub remote is not a choice); a
+  // manifest's `tickets:` beats it.
+  const kept = projectSettings(root).tickets
+  if (kept && !caps.some((c) => c.id === 'tickets' && c.source === 'manifest')) {
+    const i = caps.findIndex((c) => c.id === 'tickets')
+    if (i >= 0) caps.splice(i, 1)
+    caps.push({ id: 'tickets', impl: kept.provider, source: 'settings', detail: { ...kept } })
+  }
 
   // Which folders hold repos: declared, or discovered one level down, or the
   // root itself for the plain mono-repo case.

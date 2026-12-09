@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronRight, ExternalLink, GitPullRequest, Pencil, Plus, RefreshCw, Sparkles, SquareTerminal, Star, Ticket, Trash2 } from '@lucide/vue'
 import type { Account, AccountKind, AccountSignIn } from '@cockpit/shared'
 import { client, loadAccounts, openLink, remoteCore, state, useAccount } from '../core/store.js'
@@ -22,10 +22,11 @@ const uses = computed(() => state.accounts?.uses ?? { default: null, projects: {
 const agents = computed(() => accounts.value.filter((a) => a.kind === 'claude' || a.kind === 'codex'))
 const hosts = computed(() => accounts.value.filter((a) => a.kind === 'github' || a.kind === 'bitbucket'))
 const trackers = computed(() => accounts.value.filter((a) => a.kind === 'jira'))
+const boards = computed(() => accounts.value.filter((a) => a.kind === 'trello'))
 const codexThere = computed(() => agents.value.some((a) => a.kind === 'codex' && !a.missing))
 
-const KIND: Record<AccountKind, string> = { claude: 'Claude', codex: 'Codex', github: 'GitHub', bitbucket: 'Bitbucket', jira: 'Jira' }
-const ICON = { claude: Sparkles, codex: SquareTerminal, github: GitPullRequest, bitbucket: GitPullRequest, jira: Ticket }
+const KIND: Record<AccountKind, string> = { claude: 'Claude', codex: 'Codex', github: 'GitHub', bitbucket: 'Bitbucket', jira: 'Jira', trello: 'Trello' }
+const ICON = { claude: Sparkles, codex: SquareTerminal, github: GitPullRequest, bitbucket: GitPullRequest, jira: Ticket, trello: Ticket }
 
 const refreshing = ref(false)
 async function refresh() {
@@ -50,7 +51,7 @@ function sub(a: Account): string {
 
 type Form =
   | { mode: 'agent'; kind: 'claude' | 'codex'; accountId: string | null; name: string; machine: boolean }
-  | { mode: 'token'; kind: 'github' | 'bitbucket' | 'jira'; accountId: string | null; name: string; host: string; user: string; token: string }
+  | { mode: 'token'; kind: 'github' | 'bitbucket' | 'jira' | 'trello'; accountId: string | null; name: string; host: string; user: string; token: string }
 
 const form = ref<Form | null>(null)
 const error = ref('')
@@ -62,7 +63,7 @@ function addAgent(kind: 'claude' | 'codex') {
   form.value = { mode: 'agent', kind, accountId: null, name: '', machine: false }
 }
 
-function addToken(kind: 'github' | 'bitbucket' | 'jira') {
+function addToken(kind: 'github' | 'bitbucket' | 'jira' | 'trello') {
   stopFlow()
   error.value = ''
   form.value = {
@@ -70,7 +71,7 @@ function addToken(kind: 'github' | 'bitbucket' | 'jira') {
     kind,
     accountId: null,
     name: '',
-    host: kind === 'github' ? 'github.com' : kind === 'bitbucket' ? 'bitbucket.org/' : '',
+    host: kind === 'github' ? 'github.com' : kind === 'bitbucket' ? 'bitbucket.org/' : kind === 'trello' ? 'trello.com' : '',
     user: '',
     token: '',
   }
@@ -88,7 +89,8 @@ function edit(a: Account) {
       accountId: a.id,
       name: a.name,
       host: a.host?.replace(/^https?:\/\//, '') ?? '',
-      user: a.kind === 'github' ? '' : (a.identity ?? ''),
+      // Trello's `user` is the API key, which the window is never sent: empty keeps it.
+      user: a.kind === 'github' || a.kind === 'trello' ? '' : (a.identity ?? ''),
       token: '',
     }
   }
@@ -101,10 +103,17 @@ function close() {
 }
 
 /** Where each service makes the token it wants. */
-const TOKEN_PAGE: Record<'github' | 'bitbucket' | 'jira', string> = {
+const TOKEN_PAGE: Record<'github' | 'bitbucket' | 'jira' | 'trello', string> = {
   github: 'https://github.com/settings/tokens/new?scopes=repo&description=Cockpit',
   bitbucket: 'https://id.atlassian.com/manage-profile/security/api-tokens',
   jira: 'https://id.atlassian.com/manage-profile/security/api-tokens',
+  /** Trello's API keys live with a Power-Up of yours; its page links the token. */
+  trello: 'https://trello.com/power-ups/admin',
+}
+
+/** The page that makes a Trello token for the key typed, read and write, never expiring. */
+function trelloTokenPage(key: string): string {
+  return 'https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&name=Cockpit&key=' + encodeURIComponent(key.trim())
 }
 
 async function saveToken() {
@@ -279,6 +288,18 @@ async function signInRow(a: Account) {
 async function pick(scope: 'project' | 'topic', id: string, value: string) {
   await useAccount(scope, id, value || null)
 }
+
+// The Tickets picker's Connect row lands here with the tracker's form open. Last in
+// the script: an immediate watch runs at once, and `addToken` reads refs declared above.
+watch(
+  () => state.accountsAdd,
+  (k) => {
+    if (!k) return
+    state.accountsAdd = null
+    addToken(k)
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -363,7 +384,7 @@ async function pick(scope: 'project' | 'topic', id: string, value: string) {
         <button class="btn" :disabled="busy" @click="addToken('github')"><Plus class="sm" />GitHub</button>
         <button class="btn" :disabled="busy" @click="addToken('bitbucket')"><Plus class="sm" />Bitbucket</button>
       </div>
-      <div v-if="form?.mode === 'token' && form.kind !== 'jira'" class="well">
+      <div v-if="form?.mode === 'token' && (form.kind === 'github' || form.kind === 'bitbucket')" class="well">
         <div class="pair">
           <div class="field">
             <label class="lbl" for="acc-tname">Name</label>
@@ -410,7 +431,7 @@ async function pick(scope: 'project' | 'topic', id: string, value: string) {
           <button class="icon-btn" title="Edit" aria-label="Edit" @click="edit(a)"><Pencil class="sm" /></button>
           <button class="icon-btn" title="Remove" aria-label="Remove" @click="remove(a)"><Trash2 class="sm" /></button>
         </div>
-        <p v-if="!hosts.length && form?.mode !== 'token'" class="d">None. Pull requests use the token git pushes with.</p>
+        <p v-if="!hosts.length && !(form?.mode === 'token' && (form.kind === 'github' || form.kind === 'bitbucket'))" class="d">None. Pull requests use the token git pushes with.</p>
       </div>
     </div>
 
@@ -461,6 +482,60 @@ async function pick(scope: 'project' | 'topic', id: string, value: string) {
           <button class="icon-btn" title="Remove" aria-label="Remove" @click="remove(a)"><Trash2 class="sm" /></button>
         </div>
         <p v-if="!trackers.length && !(form?.mode === 'token' && form.kind === 'jira')" class="d">None.</p>
+      </div>
+    </div>
+
+    <!-- Trello: one account for every board -->
+    <div class="row stack">
+      <div class="head-row">
+        <span class="t">Trello</span>
+        <span class="grow" />
+        <button v-if="!boards.length" class="btn" :disabled="busy" @click="addToken('trello')"><Plus class="sm" />Trello</button>
+      </div>
+      <div v-if="form?.mode === 'token' && form.kind === 'trello'" class="well">
+        <div class="pair">
+          <div class="field wide">
+            <label class="lbl" for="acc-tkey">API key</label>
+            <input
+              id="acc-tkey"
+              v-model="form.user"
+              class="input mono"
+              spellcheck="false"
+              autocomplete="off"
+              :placeholder="form.accountId ? 'Saved' : ''"
+            />
+          </div>
+          <div class="field">
+            <label class="lbl" for="acc-tname">Name</label>
+            <input id="acc-tname" v-model="form.name" class="input" spellcheck="false" />
+          </div>
+        </div>
+        <div class="field">
+          <label class="lbl" for="acc-ttoken">Token</label>
+          <input id="acc-ttoken" v-model="form.token" class="input mono" type="password" autocomplete="off" :placeholder="form.accountId ? 'Saved' : ''" />
+        </div>
+        <p v-if="error" class="d bad">{{ error }}</p>
+        <div class="acts">
+          <button class="btn" title="Under a Power-Up of yours" @click="openLink(TOKEN_PAGE.trello)"><ExternalLink class="sm" />Get a key</button>
+          <button class="btn" :disabled="!form.user.trim()" title="For the API key above" @click="openLink(trelloTokenPage(form.user))">
+            <ExternalLink class="sm" />Make a token
+          </button>
+          <span class="grow" />
+          <button class="btn" @click="close">Cancel</button>
+          <button class="btn primary" :disabled="busy" @click="saveToken">{{ busy ? 'Checking…' : 'Save' }}</button>
+        </div>
+      </div>
+      <div class="list">
+        <div v-for="a in boards" :key="a.id" class="acc-row">
+          <component :is="ICON[a.kind]" class="ic kind" />
+          <div class="who">
+            <span class="nm">{{ a.name }}</span>
+            <span class="sub">{{ sub(a) }}</span>
+          </div>
+          <button class="icon-btn" title="Edit" aria-label="Edit" @click="edit(a)"><Pencil class="sm" /></button>
+          <button class="icon-btn" title="Remove" aria-label="Remove" @click="remove(a)"><Trash2 class="sm" /></button>
+        </div>
+        <p v-if="!boards.length && !(form?.mode === 'token' && form.kind === 'trello')" class="d">None.</p>
       </div>
     </div>
 

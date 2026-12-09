@@ -1,33 +1,49 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import type { TicketsStatus } from '@cockpit/shared'
 import { client } from '../core/store.js'
 
 /**
- * §5 — the way into a project's Jira, given once per machine: the Atlassian
- * account's email and an API token. Checked against Jira before it is kept;
- * the token goes to the keychain, never into a file the repository can see.
+ * §5 — the way into a project's tracker, given once per machine. Jira: the
+ * Atlassian account's email and an API token. Trello: an API key and a token
+ * made for it, one account for every board. Checked against the tracker
+ * before it is kept; the token goes to the keychain, never into a file the
+ * repository can see.
  */
 
 const props = defineProps<{ projectId: string; status: TicketsStatus }>()
 const emit = defineEmits<{ connected: [status: TicketsStatus] }>()
 
-const email = ref(props.status.email ?? props.status.suggestedEmail ?? '')
+const trello = computed(() => props.status.provider === 'trello')
+/** Jira: the email. Trello: the API key. */
+const who = ref(trello.value ? '' : (props.status.email ?? props.status.suggestedEmail ?? ''))
 const token = ref('')
 const busy = ref(false)
 const problem = ref('')
 const tokenField = ref<HTMLInputElement | null>(null)
-const emailField = ref<HTMLInputElement | null>(null)
+const whoField = ref<HTMLInputElement | null>(null)
 
 const TOKENS = 'https://id.atlassian.com/manage-profile/security/api-tokens'
+/** Trello's API keys live with a Power-Up of yours, in its admin page. */
+const TRELLO_KEYS = 'https://trello.com/power-ups/admin'
+/** The page that makes a token for that key, read and write, never expiring. */
+const trelloToken = computed(
+  () =>
+    'https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&name=Cockpit&key=' +
+    encodeURIComponent(who.value.trim()),
+)
 
-onMounted(() => (email.value ? tokenField.value : emailField.value)?.focus())
+onMounted(() => (who.value ? tokenField.value : whoField.value)?.focus())
 
 async function connect() {
-  if (busy.value || !email.value.trim() || !token.value.trim()) return
+  if (busy.value || !who.value.trim() || !token.value.trim()) return
   busy.value = true
   problem.value = ''
-  const r = await client.call('tickets.connect', { projectId: props.projectId, email: email.value, token: token.value })
+  const r = await client.call('tickets.connect', {
+    projectId: props.projectId,
+    ...(trello.value ? { key: who.value } : { email: who.value }),
+    token: token.value,
+  })
   busy.value = false
   if (r.ok) {
     token.value = ''
@@ -42,13 +58,13 @@ async function connect() {
   <div class="connect">
     <div class="row">
       <input
-        ref="emailField"
-        v-model="email"
+        ref="whoField"
+        v-model="who"
         class="input"
-        type="email"
+        :type="trello ? 'text' : 'email'"
         spellcheck="false"
         autocomplete="off"
-        placeholder="Atlassian email"
+        :placeholder="trello ? 'API key' : 'Atlassian email'"
         @keydown.enter="connect"
       />
       <input
@@ -57,14 +73,26 @@ async function connect() {
         class="input"
         type="password"
         autocomplete="off"
-        placeholder="API token"
+        :placeholder="trello ? 'Token' : 'API token'"
         @keydown.enter="connect"
       />
-      <button class="btn primary" :disabled="busy || !email.trim() || !token.trim()" @click="connect">
+      <button class="btn primary" :disabled="busy || !who.trim() || !token.trim()" @click="connect">
         {{ busy ? 'Checking…' : 'Connect' }}
       </button>
     </div>
     <p v-if="problem" class="help bad">{{ problem }}</p>
+    <p v-else-if="trello" class="help">
+      <a :href="TRELLO_KEYS" target="_blank" rel="noreferrer noopener" title="Under a Power-Up of yours: API key">Get an API key</a>,
+      then
+      <a
+        v-if="who.trim()"
+        :href="trelloToken"
+        target="_blank"
+        rel="noreferrer noopener"
+        title="Kept in this Mac's keychain"
+      >create a token</a>
+      <span v-else title="Paste the API key first">create a token</span>
+    </p>
     <p v-else class="help">
       <a :href="TOKENS" target="_blank" rel="noreferrer noopener" title="Kept in this Mac's keychain">Create a token</a>
       for {{ status.site.replace(/^https?:\/\//, '') }}

@@ -189,8 +189,17 @@
  * picked with `@`, whose text `tickets.get` now answers with, and its
  * `problem` says why a read failed in the window's terms. An older core
  * ignores `ticketOff` and sends a picked ticket as quoted text.
+ *
+ * 2.57 — Trello beside Jira: `TicketsStatus.provider` `trello`, the account
+ * kind `trello`, `tickets.connect`'s `key` (Trello's API key), and a ticket's
+ * optional `due`, `checklists` and `webLinks`. An older core has no Trello
+ * and answers a Trello project as one with no tracker.
+ *
+ * 2.58 — `tickets.places` and `tickets.setTracker`: the Tickets picker in a
+ * project's settings. A tracker kept on this machine is a capability whose
+ * `source` is `settings`.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 56 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 58 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

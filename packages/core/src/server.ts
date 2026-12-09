@@ -7,7 +7,7 @@ import {
 } from '@cockpit/shared'
 import type {
   AgentAnswers, AgentScope, AttachmentInput, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, DeployNote, RpcRequest, RpcResponse,
-  Conversation, ConversationMarkKind, LoadoutChoice, PermissionMode, Project, ProjectSettings, RemoteRepo, ServerBoardRow, ServerPush, SkillWhere, TicketEvent, TicketMove, Workspace,
+  Conversation, ConversationMarkKind, LoadoutChoice, PermissionMode, Project, ProjectSettings, RemoteRepo, ServerBoardRow, ServerPush, SkillWhere, TicketEvent, TicketMove, TrackerChoice, Workspace,
 } from '@cockpit/shared'
 import { BIND_ADDRESS, COCKPIT_HOME, DEFAULT_PORT, PROJECTS_ROOT, PREVIEWS, absolutePath, loadConfig, safeResolve, updateConfig } from './config.js'
 import { append, bus, countEvents, forSession, tail, touchedBy } from './journal.js'
@@ -1424,8 +1424,15 @@ const handlers: Record<string, Handler> = {
   },
   'agent.setAccount': (p: { sessionId: string; accountId: string | null }) => agents.setAccount(p.sessionId, p.accountId),
   'tickets.status': (p: { projectId: string }) => tickets.status(p.projectId),
-  'tickets.connect': (p: { projectId: string; email: string; token: string }) => tickets.connect(p.projectId, p.email, p.token),
+  'tickets.connect': (p: { projectId: string; email?: string; key?: string; token: string }) => tickets.connect(p.projectId, p),
   'tickets.disconnect': (p: { projectId: string }) => tickets.disconnect(p.projectId),
+  'tickets.places': () => tickets.places(),
+  'tickets.setTracker': async (p: { projectId: string; tracker: TrackerChoice | null }) => {
+    tickets.setTracker(p.projectId, p.tracker)
+    await registry.reconcile(p.projectId)
+    pushAll()
+    return registry.getProject(p.projectId)!
+  },
   'tickets.search': (p: { projectId: string; q?: string }) => tickets.search(p.projectId, p.q ?? ''),
   'tickets.plan': (p: { projectId: string; key: string; event: TicketEvent }) => tickets.plan(p.projectId, p.key, p.event),
   'tickets.move': async (p: { projectId: string; move: TicketMove; topicId?: string }) => {

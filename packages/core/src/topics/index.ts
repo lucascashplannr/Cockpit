@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { memoryTemplate, newId, stableId } from '@cockpit/shared'
+import { isTracker, memoryTemplate, newId, stableId } from '@cockpit/shared'
 import type {
   ConversationMark, ConversationMarkKind, Setup, DatabasePlan, Topic, PlanPreview, PlanStep, SeedProposal, TicketRef, Workspace,
 } from '@cockpit/shared'
@@ -308,8 +308,8 @@ export async function openPlan(
     )
   }
 
-  // §5 — what creating it does to the ticket it is made from, asked of Jira now.
-  const move = input.ticket?.provider === 'jira' ? await tickets.plan(project.id, input.ticket.key, 'open') : null
+  // §5 — what creating it does to the ticket it is made from, asked of its tracker now.
+  const move = isTracker(input.ticket?.provider) ? await tickets.plan(project.id, input.ticket.key, 'open') : null
   const tracker = move ? { ...move, projectId: project.id, topicId } : null
 
   const preview: PlanPreview = {
@@ -1248,7 +1248,7 @@ export async function mergePlan(
   }
 
   // §5 — the work is on its base: its ticket is done, by the workflow's word for it.
-  const move = f.ticket?.provider === 'jira' ? await tickets.plan(f.projectId, f.ticket.key, 'merge') : null
+  const move = isTracker(f.ticket?.provider) ? await tickets.plan(f.projectId, f.ticket.key, 'merge') : null
   const tracker = move ? { ...move, projectId: f.projectId, topicId } : null
 
   const preview: PlanPreview = {

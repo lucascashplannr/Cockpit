@@ -4,12 +4,13 @@ import { FolderOpen, ImagePlus, Plus, ShieldCheck, ShieldPlus, SlidersHorizontal
 import DialogShell from './DialogShell.vue'
 import FeatureSwitch from './FeatureSwitch.vue'
 import ProtectMenu from './ProtectMenu.vue'
+import TrackerPicker from './TrackerPicker.vue'
 import {
   addRepoTo, askTrashProject, askUntrackProject, askUntrackRepo, editingProject, loadDeclarations, moveProject, openProjectDeclarations, pickFolder,
-  derivedRepoMark, monogram, refreshDocs, renameProject, setDocsHome, setProjectSettings, state, toast, trackRepo,
+  derivedRepoMark, monogram, refreshDocs, renameProject, setDocsHome, setProjectSettings, setProjectTracker, state, toast, trackRepo,
 } from '../core/store.js'
 import { REPO_FEATURES, featureOn, projectFeatureOn } from '@cockpit/shared'
-import type { FeatureSwitches, RepoFeature } from '@cockpit/shared'
+import type { FeatureSwitches, Project, RepoFeature, TrackerChoice } from '@cockpit/shared'
 
 /**
  * Everything you can do to a project as a project, rather than to the code in
@@ -45,6 +46,8 @@ const docsPath = ref('')
 /** What is switched off, for the project and per repository (features.ts). Drafts until Save. */
 const features = ref<FeatureSwitches>({})
 const repoFeatures = ref<Record<string, FeatureSwitches>>({})
+/** §5 — the tracker the project reads its tickets from. A draft until Save. */
+const tracker = ref<TrackerChoice | null>(null)
 /** Stepped out to add a repository — see `addRepository`. Up here because the watch below runs at once. */
 let addingRepo = false
 
@@ -72,6 +75,7 @@ watch(
     repoFeatures.value = Object.fromEntries(
       Object.entries(proj?.settings.repoFeatures ?? {}).map(([k, v]) => [k, { ...v }]),
     )
+    tracker.value = keptTracker(proj)
     moveFiles.value = true
     if (proj) void nextTick(() => nameInput.value?.focus())
   },
@@ -243,11 +247,26 @@ watch(
 watch(p, (proj) => {
   if (proj && !(proj.id in state.docsInfo)) void refreshDocs(proj.id)
 }, { immediate: true })
+/** The tracker as the project has it now: cockpit.yaml's `tickets:`, or this machine's. */
+function keptTracker(proj: Project | null | undefined): TrackerChoice | null {
+  const c = proj?.capabilities.find((x) => x.id === 'tickets' && (x.impl === 'trello' || x.impl === 'jira'))
+  const d = (c?.detail ?? {}) as Record<string, unknown>
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+  if (c?.impl === 'trello' && str(d.board ?? d.baseUrl)) return { provider: 'trello', board: str(d.board ?? d.baseUrl) }
+  if (c?.impl === 'jira' && str(d.baseUrl)) {
+    const project = str(d.project).toUpperCase()
+    return { provider: 'jira', baseUrl: str(d.baseUrl), ...(project ? { project } : {}) }
+  }
+  return null
+}
+const trackerChanged = computed(() => !!p.value && JSON.stringify(tracker.value) !== JSON.stringify(keptTracker(p.value)))
+/** Where the choice is kept, said on hover. */
+const trackerWhere = computed(() => (p.value?.manifestPath ? 'Saved in cockpit.yaml' : 'Saved on this machine only'))
 const docsChanged = computed(() => !!p.value && docsPath.value.trim() !== linkedDocs(p.value.id))
 
 const nameChanged = computed(() => !!p.value && name.value.trim() !== p.value.name)
 const rootChanged = computed(() => !!p.value && root.value.trim() !== p.value.root)
-const dirty = computed(() => nameChanged.value || rootChanged.value || settingsChanged.value || docsChanged.value)
+const dirty = computed(() => nameChanged.value || rootChanged.value || settingsChanged.value || docsChanged.value || trackerChanged.value)
 
 /** A project holds repositories and branches of them; the count is what makes
  *  the danger real. */
@@ -351,6 +370,9 @@ async function save() {
     }
     if (docsChanged.value) {
       if (!(await setDocsHome(proj.id, docsPath.value.trim() || null))) return
+    }
+    if (trackerChanged.value) {
+      if (!(await setProjectTracker(proj.id, tracker.value))) return
     }
     if (rootChanged.value) {
       if (!(await moveProject(proj.id, root.value.trim(), moveFiles.value))) return
@@ -595,6 +617,13 @@ async function browse() {
             <FolderOpen />Browse
           </button>
         </div>
+      </div>
+
+      <!-- §5 — where the project's tickets come from: a board or project one
+           of the accounts here reaches, picked rather than typed. -->
+      <div class="field">
+        <span class="lbl" :title="trackerWhere">Tickets</span>
+        <TrackerPicker v-model="tracker" :where="trackerWhere" />
       </div>
 
       <!-- §16 — the rule that used to be hardcoded, handed back, one

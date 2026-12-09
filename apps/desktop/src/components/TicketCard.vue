@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { CloudOff, ExternalLink, KeyRound, Lock, RotateCw, TriangleAlert } from '@lucide/vue'
+import { CloudOff, ExternalLink, KeyRound, Link, Lock, RotateCw, TriangleAlert } from '@lucide/vue'
+import { isTracker, phaseOfStatus, trackerName, TRACKERS } from '@cockpit/shared'
 import type { TicketDetail, TicketProblem, TicketRef, TicketSummary, Topic } from '@cockpit/shared'
 import { client, openAgentOn, openLink, state } from '../core/store.js'
 import MarkdownPreview from './MarkdownPreview.vue'
@@ -8,10 +9,13 @@ import MarkdownPreview from './MarkdownPreview.vue'
 /**
  * §5 — the ticket a topic was made from, as the badge on the bar opens it.
  *
- * Read from Jira each time it opens, never kept: what the topic stores is only
- * what the badge needs (the key, the title, the status), and this is where
- * those catch up with Jira. Read only: a change to the ticket is made in Jira,
- * one click away.
+ * Read from its tracker each time it opens, never kept: what the topic stores
+ * is only what the badge needs (the key, the title, the status), and this is
+ * where those catch up. Read only: a change to the ticket is made in Jira or
+ * Trello, one click away.
+ *
+ * Only what the tracker has is drawn: Jira's priority and type, Trello's due
+ * date and checklists. A part a ticket does not have is no row at all.
  */
 
 const props = defineProps<{ projectId: string; topicId: string; ticket: TicketRef }>()
@@ -35,17 +39,32 @@ async function load() {
 
 /** Before Jira answers, where the status the topic kept stands, read off its word as the badge does. */
 const keptPhase = computed(() => {
-  const s = props.ticket.status.toLowerCase()
-  return /done|closed|resolved/.test(s) ? 'done' : /to ?do|open|backlog|new/.test(s) ? 'todo' : 'doing'
+  return phaseOfStatus(props.ticket.status, props.ticket.provider)
 })
 
+const name = computed(() => trackerName(props.ticket.provider))
+/** The words for the people on it: Jira's assignee, Trello's members (no row when none). */
+const people = computed(() => (isTracker(props.ticket.provider) ? TRACKERS[props.ticket.provider] : TRACKERS.jira))
+
 /** What a failed read is called, by what you can do about it. */
-const FAILED: Record<TicketProblem['kind'], { title: string; icon: unknown }> = {
-  network: { title: "Jira didn't answer", icon: CloudOff },
-  auth: { title: 'Jira refused the token', icon: KeyRound },
+const FAILED = computed<Record<TicketProblem['kind'], { title: string; icon: unknown }>>(() => ({
+  network: { title: name.value + " didn't answer", icon: CloudOff },
+  auth: { title: name.value + ' refused the token', icon: KeyRound },
   access: { title: "Can't read this ticket", icon: Lock },
-  tracker: { title: 'Jira returned an error', icon: TriangleAlert },
-}
+  tracker: { title: name.value + ' returned an error', icon: TriangleAlert },
+}))
+
+/** When it is due, and how that stands: done, or how late. */
+const due = computed(() => {
+  const d = detail.value?.due
+  if (!d) return null
+  const late = !d.done ? Math.floor((Date.now() - d.at) / 86_400_000) : 0
+  const when = new Date(d.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+  return {
+    text: when + (d.done ? ', done' : late > 0 ? ', ' + late + (late === 1 ? ' day' : ' days') + ' late' : ''),
+    tone: d.done ? 'done' : late > 0 ? 'late' : '',
+  }
+})
 onMounted(load)
 
 /**
@@ -57,19 +76,41 @@ const more = ref(new Set<string>())
 const groups = computed(() => {
   const d = detail.value
   if (!d) return []
-  const out: { name: string; items: TicketSummary[] }[] = []
-  if (d.subtasks.length) out.push({ name: 'Sub-tickets', items: d.subtasks })
+  const out: { name: string; count?: string; items: Row[] }[] = []
+  if (d.subtasks.length) out.push({ name: 'Sub-tickets', items: d.subtasks.map(asRow) })
+  // A checklist reads like sub-tickets: the dot says done; an item that is a
+  // card is that card, with its key, and opens like one.
+  for (const c of d.checklists ?? []) {
+    out.push({
+      name: c.name,
+      count: c.items.filter((i) => i.done).length + ' of ' + c.items.length,
+      items: c.items.map((i, n) =>
+        i.ticket ? { ...asRow(i.ticket), id: c.name + n, phase: i.done ? 'done' : i.ticket.phase } : { id: c.name + n, title: i.text, phase: i.done ? 'done' : 'todo' },
+      ),
+    })
+  }
   for (const l of d.links ?? []) {
     const name = l.relation.charAt(0).toUpperCase() + l.relation.slice(1)
     const g = out.find((x) => x.name === name)
-    if (g) g.items.push(l)
-    else out.push({ name, items: [l] })
+    if (g) g.items.push(asRow(l))
+    else out.push({ name, items: [asRow(l)] })
   }
   return out.map((g) => {
     const cut = g.items.length > HANDFUL + 1 && !more.value.has(g.name)
     return { ...g, shown: cut ? g.items.slice(0, HANDFUL) : g.items, held: cut ? g.items.length - HANDFUL : 0 }
   })
 })
+
+/** A row under the ticket: another ticket, or a checklist item that is only words. */
+interface Row {
+  id: string
+  title: string
+  phase: TicketSummary['phase']
+  ticket?: TicketSummary
+}
+function asRow(t: TicketSummary): Row {
+  return { id: t.key, title: t.title, phase: t.phase, ticket: t }
+}
 
 /** The topic made from a linked ticket, which is where a click on it goes. */
 function topicFor(key: string): Topic | null {
@@ -87,7 +128,7 @@ function go(t: TicketSummary) {
 
 function tip(t: TicketSummary): string {
   const topic = topicFor(t.key)
-  return [[t.type, t.status].filter(Boolean).join(' · '), t.title, topic ? 'Open the topic ' + topic.name : 'Open in Jira'].join('\n')
+  return [[t.type, t.status].filter(Boolean).join(' · '), t.title, topic ? 'Open the topic ' + topic.name : 'Open in ' + name.value].join('\n')
 }
 
 function day(at: number): string {
@@ -103,7 +144,7 @@ function day(at: number): string {
       <span v-if="detail?.type" class="type">{{ detail.type }}</span>
       <span class="grow" />
       <button class="icon-btn" :class="{ turning: loading }" title="Read it again" @click="load"><RotateCw class="sm" /></button>
-      <a class="icon-btn" :href="detail?.url ?? ticket.url" target="_blank" rel="noreferrer noopener" title="Open in Jira">
+      <a class="icon-btn" :href="detail?.url ?? ticket.url" target="_blank" rel="noreferrer noopener" :title="'Open in ' + name">
         <ExternalLink class="sm" />
       </a>
     </div>
@@ -119,7 +160,10 @@ function day(at: number): string {
       <template v-if="detail">
         <dl class="facts">
           <template v-if="detail.priority"><dt>Priority</dt><dd>{{ detail.priority }}</dd></template>
-          <dt>Assignee</dt><dd>{{ detail.assignee ?? 'Unassigned' }}</dd>
+          <template v-if="detail.assignee || people.nobody">
+            <dt>{{ people.assignee }}</dt><dd>{{ detail.assignee ?? people.nobody }}</dd>
+          </template>
+          <template v-if="due"><dt>Due</dt><dd :class="due.tone">{{ due.text }}</dd></template>
           <template v-if="detail.parent">
             <dt>Parent</dt>
             <dd>
@@ -134,20 +178,41 @@ function day(at: number): string {
         <MarkdownPreview v-if="detail.description" class="desc" :source="detail.description" />
 
         <section v-for="g in groups" :key="g.name">
-          <h3>{{ g.name }}</h3>
-          <button
-            v-for="s in g.shown"
-            :key="s.key"
-            class="sub"
-            :class="[s.phase, { topic: topicFor(s.key) }]"
-            :title="tip(s)"
-            @click="go(s)"
-          >
-            <i class="pd" />
-            <code class="mono">{{ s.key }}</code>
-            <span class="nm">{{ s.title }}</span>
-          </button>
+          <h3>{{ g.name }}<span v-if="g.count" class="count">{{ g.count }}</span></h3>
+          <template v-for="s in g.shown" :key="s.id">
+            <button
+              v-if="s.ticket"
+              class="sub"
+              :class="[s.phase, { topic: topicFor(s.ticket.key) }]"
+              :title="tip(s.ticket)"
+              @click="go(s.ticket)"
+            >
+              <i class="pd" />
+              <code class="mono">{{ s.ticket.key }}</code>
+              <span class="nm">{{ s.title }}</span>
+            </button>
+            <div v-else class="sub item" :class="s.phase">
+              <i class="pd" />
+              <span class="nm">{{ s.title }}</span>
+            </div>
+          </template>
           <button v-if="g.held" class="held" @click="more = new Set([...more, g.name])">and {{ g.held }} more</button>
+        </section>
+
+        <section v-if="detail.webLinks?.length">
+          <h3>Links</h3>
+          <a
+            v-for="w in detail.webLinks"
+            :key="w.url"
+            class="sub"
+            :href="w.url"
+            target="_blank"
+            rel="noreferrer noopener"
+            :title="w.url"
+          >
+            <Link class="lk" />
+            <span class="nm">{{ w.title }}</span>
+          </a>
         </section>
 
         <section v-if="detail.comments.length">
@@ -247,6 +312,13 @@ h3 { margin: 14px 0 2px; font-size: var(--fs-xs); font-weight: 500; color: var(-
 .sub.done .pd { background: var(--ok); box-shadow: none; }
 .sub code { flex: none; font-size: 11px; color: var(--text-dim); }
 .sub .nm { color: var(--text); }
+/* A checklist item that is only words: a row to read, not to press. */
+.sub.item { cursor: default; }
+.sub.item:hover { background: none; }
+.lk { flex: none; width: 12px; height: 12px; color: var(--text-dim); }
+h3 .count { margin-left: 6px; opacity: 0.8; }
+.facts dd.late { color: var(--warn); }
+.facts dd.done { color: var(--ok); }
 /* Finished work steps back, so what is still open is what you read. */
 .sub.done:not(:hover) .nm { color: var(--text-dim); }
 /* One of your topics: the key wears the accent, as a branch you can stand on. */

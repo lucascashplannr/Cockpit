@@ -1,41 +1,15 @@
 import { parseTicketRef } from '@cockpit/shared'
-import type { TicketDetail, TicketLink, TicketPhase, TicketProblem, TicketSummary } from '@cockpit/shared'
+import type { TicketDetail, TicketLink, TicketPhase, TicketSummary } from '@cockpit/shared'
 import { adfToMarkdown } from './adf.js'
 import type { TrackerCredential } from './credential.js'
+import { TrackerError, unreachable } from './errors.js'
 
 /**
  * Jira Cloud over its REST API, v3: the issue, the search, and who you are.
  * Read only: slice 1 changes nothing on the tracker.
  */
 
-export class TrackerError extends Error {
-  readonly problem: TicketProblem
-  constructor(message: string, readonly status: number | null = null, problem?: TicketProblem) {
-    super(message)
-    this.problem = problem ?? {
-      kind: status === 401 ? 'auth' : status === 403 ? 'access' : 'tracker',
-      line: message,
-    }
-  }
-}
-
-/**
- * A request that never got an answer, in words: how long, or no way there.
- * The raw error (an address tried, a code) is kept as the detail.
- */
-function unreachable(at: JiraSite, e: Error): TrackerError {
-  const cause = (e.cause as (Error & { code?: string }) | undefined) ?? undefined
-  const code = cause?.code ?? ''
-  const raw = cause?.message ?? e.message
-  const h = host(at)
-  const line =
-    e.name === 'TimeoutError' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT'
-      ? h + ' took too long'
-      : code === 'ENOTFOUND' || code === 'EAI_AGAIN'
-        ? h + ' not found. Offline?'
-        : 'No connection to ' + h
-  return new TrackerError('Jira did not answer: ' + line + (/[.?]$/.test(line) ? '' : '.'), null, { kind: 'network', line, detail: raw })
-}
+export { TrackerError }
 
 export interface JiraSite {
   /** `https://<site>.atlassian.net` */
@@ -63,7 +37,7 @@ async function call(at: JiraSite, cred: TrackerCredential, method: string, path:
       signal: AbortSignal.timeout(20_000),
     })
   } catch (e) {
-    throw unreachable(at, e as Error)
+    throw unreachable('Jira', host(at), e as Error)
   }
   const text = await res.text()
   let data: any = null
@@ -96,6 +70,14 @@ export async function whoAmI(at: JiraSite, cred: TrackerCredential): Promise<{ e
   return { email: me?.emailAddress ?? cred.email, name: me?.displayName ?? cred.email }
 }
 
+/** The projects an account can browse on a site, for the Tickets picker. */
+export async function projects(site: string, cred: TrackerCredential): Promise<{ key: string; name: string }[]> {
+  const raw = await call({ site, project: null }, cred, 'GET', '/rest/api/3/project/search?maxResults=100&orderBy=name')
+  return (Array.isArray(raw?.values) ? raw.values : [])
+    .map((p: any) => ({ key: String(p?.key ?? ''), name: String(p?.name ?? p?.key ?? '') }))
+    .filter((p: { key: string }) => p.key)
+}
+
 export async function get(at: JiraSite, cred: TrackerCredential, key: string): Promise<TicketDetail | null> {
   try {
     const raw = await call(at, cred, 'GET', '/rest/api/3/issue/' + encodeURIComponent(key) + '?fields=' + DETAIL_FIELDS.join(','))
@@ -114,7 +96,7 @@ export async function get(at: JiraSite, cred: TrackerCredential, key: string): P
 export async function search(at: JiraSite, cred: TrackerCredential, q: string): Promise<TicketSummary[]> {
   const scope = at.project ? 'project = "' + jql(at.project) + '" AND ' : ''
   const typed = q.trim()
-  const key = parseTicketRef(typed) ?? (at.project && /^\d+$/.test(typed) ? at.project + '-' + typed : null)
+  const key = parseTicketRef(typed, 'jira') ?? (at.project && /^\d+$/.test(typed) ? at.project + '-' + typed : null)
   const order = ' ORDER BY updated DESC'
 
   const asked = async (where: string) => {

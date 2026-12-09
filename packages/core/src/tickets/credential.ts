@@ -16,37 +16,54 @@ import { run } from '../exec.js'
  * user can read, under the Cockpit folder.
  */
 
-const SERVICE = 'Cockpit Jira'
+/**
+ * One keychain service per tracker, so each reads as what it is in Keychain
+ * Access. Which one a site is comes from config.json (`provider`), and a
+ * site never named there is Jira's, as every one was before Trello.
+ */
+const SERVICE = { jira: 'Cockpit Jira', trello: 'Cockpit Trello' } as const
+type Kind = keyof typeof SERVICE
 
 export interface TrackerCredential {
+  /** Jira: the Atlassian email. Trello: the username. */
   email: string
   token: string
+  /** Trello: the API key the token was made for. */
+  key?: string
 }
 
 export function emailFor(site: string): string | null {
   return loadConfig().trackers?.[site]?.email ?? null
 }
 
-export async function read(site: string): Promise<TrackerCredential | null> {
-  const email = emailFor(site)
-  if (!email) return null
-  const token = process.platform === 'darwin' ? await keychainRead(site) : fileRead(site)
-  return token ? { email, token } : null
+function kindOf(site: string, provider?: Kind): Kind {
+  return provider ?? (loadConfig().trackers?.[site]?.provider === 'trello' ? 'trello' : 'jira')
 }
 
-export async function save(site: string, cred: TrackerCredential): Promise<void> {
-  if (process.platform === 'darwin') await keychainWrite(site, cred.token)
-  else fileWrite(site, cred.token)
+export async function read(site: string, provider?: Kind): Promise<TrackerCredential | null> {
+  const kept = loadConfig().trackers?.[site]
+  if (!kept?.email) return null
+  const kind = kindOf(site, provider)
+  if (kind !== (kept.provider ?? 'jira')) return null
+  const token = process.platform === 'darwin' ? await keychainRead(SERVICE[kind], site) : fileRead(kind, site)
+  return token ? { email: kept.email, token, ...(kept.key ? { key: kept.key } : {}) } : null
+}
+
+export async function save(site: string, cred: TrackerCredential, provider: Kind = 'jira'): Promise<void> {
+  if (process.platform === 'darwin') await keychainWrite(SERVICE[provider], site, cred.token)
+  else fileWrite(provider, site, cred.token)
   updateConfig((c) => {
-    c.trackers = { ...(c.trackers ?? {}), [site]: { email: cred.email } }
+    const row = provider === 'trello' ? { email: cred.email, provider, key: cred.key ?? '' } : { email: cred.email }
+    c.trackers = { ...(c.trackers ?? {}), [site]: row }
   })
 }
 
 export async function forget(site: string): Promise<void> {
+  const kind = kindOf(site)
   if (process.platform === 'darwin') {
-    await run('security', ['delete-generic-password', '-s', SERVICE, '-a', site], { timeoutMs: 10_000 })
+    await run('security', ['delete-generic-password', '-s', SERVICE[kind], '-a', site], { timeoutMs: 10_000 })
   } else {
-    rmSync(filePath(site), { force: true })
+    rmSync(filePath(kind, site), { force: true })
   }
   updateConfig((c) => {
     if (!c.trackers?.[site]) return
@@ -55,15 +72,15 @@ export async function forget(site: string): Promise<void> {
   })
 }
 
-async function keychainRead(site: string): Promise<string | null> {
-  const r = await run('security', ['find-generic-password', '-s', SERVICE, '-a', site, '-w'], { timeoutMs: 10_000 })
+async function keychainRead(service: string, site: string): Promise<string | null> {
+  const r = await run('security', ['find-generic-password', '-s', service, '-a', site, '-w'], { timeoutMs: 10_000 })
   const token = r.stdout.trim()
   return r.ok && token ? token : null
 }
 
-async function keychainWrite(site: string, token: string): Promise<void> {
+async function keychainWrite(service: string, site: string, token: string): Promise<void> {
   // `-U` replaces the entry a reconnect finds there instead of failing on it.
-  const line = 'add-generic-password -U -s ' + quote(SERVICE) + ' -a ' + quote(site) + ' -w ' + quote(token) + '\n'
+  const line = 'add-generic-password -U -s ' + quote(service) + ' -a ' + quote(site) + ' -w ' + quote(token) + '\n'
   const r = await run('security', ['-i'], { input: line, timeoutMs: 15_000 })
   // `security -i` exits 0 even when the command inside it failed; it says so on stderr.
   if (!r.ok || /error|could not/i.test(r.stderr)) {
@@ -76,18 +93,18 @@ function quote(s: string): string {
   return '"' + s.replace(/(["\\])/g, '\\$1') + '"'
 }
 
-function filePath(site: string): string {
-  return join(COCKPIT_HOME, 'secrets', 'jira-' + site.replace(/[^a-z0-9.-]/gi, '_'))
+function filePath(kind: Kind, site: string): string {
+  return join(COCKPIT_HOME, 'secrets', kind + '-' + site.replace(/[^a-z0-9.-]/gi, '_'))
 }
 
-function fileRead(site: string): string | null {
-  const p = filePath(site)
+function fileRead(kind: Kind, site: string): string | null {
+  const p = filePath(kind, site)
   return existsSync(p) ? readFileSync(p, 'utf8').trim() || null : null
 }
 
-function fileWrite(site: string, token: string): void {
+function fileWrite(kind: Kind, site: string, token: string): void {
   const dir = join(COCKPIT_HOME, 'secrets')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  writeFileSync(filePath(site), token, { mode: 0o600 })
-  chmodSync(filePath(site), 0o600)
+  writeFileSync(filePath(kind, site), token, { mode: 0o600 })
+  chmodSync(filePath(kind, site), 0o600)
 }

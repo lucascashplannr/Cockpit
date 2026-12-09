@@ -131,6 +131,7 @@ export function starterManifest(name: string, repoFolder?: string | null): strin
     '# runtime: compose',
     '# tickets: { provider: github, repo: owner/name }',
     '# tickets: { provider: jira, baseUrl: https://you.atlassian.net, project: KEY }',
+    '# tickets: { provider: trello, board: https://trello.com/b/<id>/<name> }',
     '',
   ].join('\n')
 }
@@ -186,14 +187,30 @@ export function ticketMoveLine(m: { key: string; from: string; to: string | null
  * A ticket named in pasted text: a bare key (`CP-123`), or a Jira link to one,
  * whether `/browse/CP-123` or a board's `?selectedIssue=CP-123`. Null for
  * anything else, so a Name field can take it or leave it as a name.
+ *
+ * With `provider` `trello`, a card instead: its number on the board (`142`,
+ * `#142`, answered as `#142`), or its link (`trello.com/c/<shortLink>/…`,
+ * answered as the short link, which the tracker turns into the card's key).
+ * Without a provider, any link either tracker writes, and Jira's bare key.
  */
-export function parseTicketRef(text: string): string | null {
+export function parseTicketRef(text: string, provider?: string): string | null {
   const t = text.trim()
+  if (provider === 'trello') {
+    const n = /^#?(\d{1,7})$/.exec(t)
+    if (n) return '#' + Number(n[1])
+    return trelloLink(t)
+  }
   const bare = /^([A-Z][A-Z0-9_]+-\d+)$/i.exec(t)
   if (bare) return bare[1]!.toUpperCase()
   if (!/^https?:\/\//i.test(t)) return null
   const m = /\/browse\/([A-Z][A-Z0-9_]+-\d+)\b/i.exec(t) ?? /[?&]selectedIssue=([A-Z][A-Z0-9_]+-\d+)\b/i.exec(t)
-  return m ? m[1]!.toUpperCase() : null
+  return m ? m[1]!.toUpperCase() : provider ? null : trelloLink(t)
+}
+
+/** The short link in a Trello card's link; case matters, so it is kept. */
+export function trelloLink(text: string): string | null {
+  const m = /^(?:https?:\/\/)?(?:www\.)?trello\.com\/c\/([A-Za-z0-9]{8})(?:[/?#]|$)/i.exec(text.trim())
+  return m ? m[1]! : null
 }
 
 /**

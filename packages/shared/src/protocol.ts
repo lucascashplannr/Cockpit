@@ -15,7 +15,7 @@ import type {
   DiffFile, Topic,
   DocsInfo, DocsPage, DocsProposalSet, DocsSignals, ErasedMemory, FileDiff, GitOperation, MemoryDoc, MemorySummary, NewProjectSource, ProcessLog, Project, RuntimeUpResult,
   ProjectSettings, SearchHit, SeedProposal, StashEntry,
-  TicketDetail, TicketEvent, TicketMove, TicketProblem, TicketRef, TicketSummary, TicketsStatus,
+  TicketDetail, TicketEvent, TicketMove, TicketPlaces, TicketProblem, TicketRef, TicketSummary, TicketsStatus, TrackerChoice,
   Workspace,
   AccountLimits, AccountSignIn, AccountsState, HostedRepo,
 } from './model.js'
@@ -1088,10 +1088,15 @@ export interface Rpc {
   'tickets.status': { params: { projectId: string }; result: TicketsStatus | null }
   /** Checks the account against the tracker before keeping it: the token in the keychain, the email in config. */
   'tickets.connect': {
-    params: { projectId: string; email: string; token: string }
+    /** Jira: the Atlassian `email`. Trello: the API `key`. */
+    params: { projectId: string; email?: string; key?: string; token: string }
     result: { ok: true; status: TicketsStatus } | { ok: false; reason: string }
   }
   'tickets.disconnect': { params: { projectId: string }; result: TicketsStatus | null }
+  /** The Trello boards and Jira projects this machine's accounts can reach, for the Tickets picker. */
+  'tickets.places': { params: Record<string, never>; result: TicketPlaces }
+  /** The project's tracker: `tickets:` in cockpit.yaml, or this machine's settings without one. Null takes it away. */
+  'tickets.setTracker': { params: { projectId: string; tracker: TrackerChoice | null }; result: Project }
   /** Open tickets (yours, or in an open sprint) when `q` is empty; else a key or text match. */
   'tickets.search': { params: { projectId: string; q?: string }; result: { tickets: TicketSummary[]; error: string | null } }
   /**
@@ -1138,12 +1143,12 @@ export interface Rpc {
    */
   'accounts.saveToken': {
     params: {
-      kind: 'github' | 'bitbucket' | 'jira'
+      kind: 'github' | 'bitbucket' | 'jira' | 'trello'
       accountId?: string
       name?: string
-      /** github.com, bitbucket.org/<workspace>, or a Jira site. */
+      /** github.com, bitbucket.org/<workspace>, or a Jira site. Trello: ignored. */
       host: string
-      /** Bitbucket and Jira: the Atlassian email. GitHub: not needed. */
+      /** Bitbucket and Jira: the Atlassian email. Trello: the API key. GitHub: not needed. */
       user?: string
       token: string
     }

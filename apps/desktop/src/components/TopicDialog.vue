@@ -4,7 +4,7 @@ import {
   ArrowRight, ChevronDown, Cloud, Database, FileKey, FolderTree, GitBranch, Layers, Lock,
   Ticket, TriangleAlert, X,
 } from '@lucide/vue'
-import { parseTicketRef, slugify, ticketSlug } from '@cockpit/shared'
+import { parseTicketRef, slugify, ticketSlug, trackerName } from '@cockpit/shared'
 import type { BranchRef, DatabasePlan, SeedProposal, TicketSummary, TicketsStatus, Workspace } from '@cockpit/shared'
 import { client, openTopic, previewDatabase, previewSeed, state, isOff } from '../core/store.js'
 import BaseSelect from './BaseSelect.vue'
@@ -310,7 +310,8 @@ function branchNote(b: BranchOption): string {
  * Only where the project's cockpit.yaml names a tracker: absent is invisible.
  * A ticket is a decoration of a new branch, not a third kind of one: it names
  * the topic and puts its key at the front of the branch, where Jira looks for
- * it, and the topic keeps it for the agent and the Ticket tool.
+ * it (a Trello card's number, `142-…`), and the topic keeps it for the agent
+ * and the ticket badge.
  */
 
 /** The project's tracker as this machine reaches it; null when it has none. */
@@ -389,10 +390,19 @@ async function onConnected(s: TicketsStatus) {
   await toggleTicket()
 }
 
-/** A key or a Jira link pasted into Name is that ticket, asked for there and then. */
+/**
+ * A key or a link pasted into Name is that ticket, asked for there and then.
+ * A Trello card's bare number is not: `14` on the way to `142` would be
+ * another card. `#142` or its link is.
+ */
+function nameRef(v: string): string | null {
+  const p = tickets.value?.provider
+  if (p === 'trello' && /^\d+$/.test(v.trim())) return null
+  return parseTicketRef(v, p)
+}
 watch(name, async (v) => {
   if (!tickets.value || mode.value !== 'new') return
-  const key = parseTicketRef(v)
+  const key = nameRef(v)
   if (!key || key === ticket.value?.key) return
   if (!tickets.value.connected) {
     connecting.value = true
@@ -402,7 +412,7 @@ watch(name, async (v) => {
   if (!projectId) return
   const r = await client.call('tickets.get', { projectId, key }).catch(() => null)
   // Still what the field says: a key typed past is not one to jump to.
-  if (r?.ticket && parseTicketRef(name.value) === key) await pickTicket(r.ticket)
+  if (r?.ticket && nameRef(name.value) === key) await pickTicket(r.ticket)
 })
 
 function onDown(e: MouseEvent) {
@@ -593,7 +603,9 @@ async function submit() {
     setup: setup.value,
     repoWorkspaceIds: selected.value,
     ...(onBranch.value ? { branch: onBranch.value } : {}),
-    ...(t ? { branch: slug.value, ticket: { provider: 'jira', key: t.key, title: t.title, status: t.status, url: t.url } } : {}),
+    ...(t && tickets.value
+      ? { branch: slug.value, ticket: { provider: tickets.value.provider, key: t.key, title: t.title, status: t.status, url: t.url } }
+      : {}),
     ...(forks && base.value ? { base: base.value } : {}),
     ...(forks && Object.keys(bases).length ? { bases } : {}),
     ...(approved.length ? { seed: approved, rememberSeed: remember.value } : {}),
@@ -635,7 +647,7 @@ async function submit() {
                 <span class="nm tname">{{ ticket.title }}</span>
                 <span class="bnote" :class="ticket.phase">{{ ticket.status }}</span>
               </template>
-              <span v-else class="bname">{{ tickets.connected ? 'Choose a ticket…' : 'Connect Jira…' }}</span>
+              <span v-else class="bname">{{ tickets.connected ? 'Choose a ticket…' : 'Connect ' + trackerName(tickets.provider) + '…' }}</span>
               <ChevronDown class="ch" />
             </button>
             <button v-if="ticket" class="icon-btn tdrop" title="Not from a ticket" @click="ticket = null">
@@ -654,14 +666,14 @@ async function submit() {
               >
               <div class="rows">
                 <p v-if="ticketError" class="bhint bad">{{ ticketError }}</p>
-                <p v-else-if="ticketLoading && !ticketRows.length" class="bhint">Asking Jira…</p>
+                <p v-else-if="ticketLoading && !ticketRows.length" class="bhint">Asking {{ trackerName(tickets.provider) }}…</p>
                 <template v-else>
                   <button
                     v-for="t in ticketRows"
                     :key="t.key"
                     :class="{ sel: t.key === ticket?.key }"
                     :disabled="!!ticketTopic(t.key)"
-                    :title="ticketTopic(t.key) ? 'Already the topic \u201c' + ticketTopic(t.key) + '\u201d' : t.type + (t.assignee ? ', ' + t.assignee : ', unassigned')"
+                    :title="ticketTopic(t.key) ? 'Already the topic \u201c' + ticketTopic(t.key) + '\u201d' : [t.type, t.assignee ?? 'unassigned'].filter(Boolean).join(', ')"
                     @click="pickTicket(t)"
                   >
                     <code class="mono tkey">{{ t.key }}</code>
@@ -670,7 +682,7 @@ async function submit() {
                     <span v-else class="bnote" :class="t.phase">{{ t.status }}</span>
                   </button>
                   <p v-if="!ticketRows.length" class="bhint">
-                    {{ ticketQ.trim() ? 'Nothing matches.' : 'No open ticket of yours.' }}
+                    {{ ticketQ.trim() ? 'Nothing matches.' : tickets.provider === 'trello' ? 'No open ticket on this board.' : 'No open ticket of yours.' }}
                   </p>
                 </template>
               </div>

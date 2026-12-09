@@ -2,7 +2,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { COMMIT_RULES_DEFAULTS, CONTEXT_LIMIT_DEFAULT, normalizeCommitRules, normalizeContextLimit, REPO_FEATURES } from '@cockpit/shared'
-import type { CommitRules, FeatureSwitches, ProjectSettings, RemoteRepo } from '@cockpit/shared'
+import type { CommitRules, FeatureSwitches, ProjectSettings, RemoteRepo, TrackerChoice } from '@cockpit/shared'
 
 /**
  * §15 — what lives on the machine, as opposed to in the repo: which workspaces
@@ -72,6 +72,7 @@ export const PROJECT_DEFAULTS: ProjectSettings = {
   remoteRepos: [],
   features: {},
   repoFeatures: {},
+  tickets: null,
 }
 
 /**
@@ -116,8 +117,11 @@ export interface LocalConfig {
   /**
    * §5 — the account each ticket tracker is reached as, by site. Only who: the
    * token is in the keychain (`tickets/credential.ts`), never in this file.
+   * Trello's account is kept under `https://trello.com`, with `provider` set:
+   * `email` is then the username, and `key` the API key (public by design,
+   * Trello's own word; the token beside it is what is secret).
    */
-  trackers?: Record<string, { email: string }>
+  trackers?: Record<string, { email: string; provider?: 'trello'; key?: string }>
 }
 
 const DEFAULTS: LocalConfig = {
@@ -222,6 +226,7 @@ export function projectSettings(root: string): ProjectSettings {
     remoteRepos: row?.settings?.remoteRepos ?? PROJECT_DEFAULTS.remoteRepos,
     features: row?.settings?.features ?? PROJECT_DEFAULTS.features,
     repoFeatures: row?.settings?.repoFeatures ?? PROJECT_DEFAULTS.repoFeatures,
+    tickets: row?.settings?.tickets ?? PROJECT_DEFAULTS.tickets,
   }
 }
 
@@ -254,6 +259,21 @@ function cleanRemoteRepos(list: RemoteRepo[] | undefined): RemoteRepo[] {
     })
   }
   return out
+}
+
+/** A tracker with what it needs, or none: a half-named one would read as a tracker nobody can reach. */
+export function cleanTracker(t: TrackerChoice | null | undefined): TrackerChoice | null {
+  if (!t || typeof t !== 'object') return null
+  if (t.provider === 'trello') {
+    const board = String(t.board ?? '').trim()
+    return board ? { provider: 'trello', board } : null
+  }
+  if (t.provider === 'jira') {
+    const baseUrl = String(t.baseUrl ?? '').trim().replace(/\/+$/, '')
+    const project = String(t.project ?? '').trim().toUpperCase()
+    return baseUrl ? { provider: 'jira', baseUrl, ...(project ? { project } : {}) } : null
+  }
+  return null
 }
 
 /** Up to three letters or digits, as typed — case is kept, so "v2" can stay "v2". */
@@ -297,6 +317,7 @@ export function setProjectSettings(root: string, patch: Partial<ProjectSettings>
       if (repo && Object.keys(clean).length) perRepo[repo] = clean
     }
     next.repoFeatures = perRepo
+    next.tickets = cleanTracker(next.tickets)
     row.settings = {
       ...(next.defaultBranch ? { defaultBranch: next.defaultBranch } : {}),
       ...(Object.keys(guarded).length ? { protectedBranches: guarded } : {}),
@@ -310,6 +331,7 @@ export function setProjectSettings(root: string, patch: Partial<ProjectSettings>
       ...(next.remoteRepos.length ? { remoteRepos: next.remoteRepos } : {}),
       ...(Object.keys(next.features).length ? { features: next.features } : {}),
       ...(Object.keys(perRepo).length ? { repoFeatures: perRepo } : {}),
+      ...(next.tickets ? { tickets: next.tickets } : {}),
     }
     if (!Object.keys(row.settings!).length) delete row.settings
     out = next

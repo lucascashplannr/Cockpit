@@ -10,6 +10,7 @@ import { allProjects, getProject } from './registry.js'
 import * as secrets from './secrets.js'
 import * as trackerCredential from './tickets/credential.js'
 import { whoAmI } from './tickets/jira.js'
+import * as trello from './tickets/trello.js'
 
 /**
  * Every account Cockpit works as, in one place.
@@ -27,8 +28,9 @@ import { whoAmI } from './tickets/jira.js'
  * to a repository by its remote: `bitbucket.org/cashplannr` answers for that
  * workspace only, `github.com` for every owner there.
  *
- * **Jira**. The site's account as `tickets/credential.ts` already keeps it;
- * listed here, not moved.
+ * **Jira, Trello**. The tracker's account as `tickets/credential.ts` already
+ * keeps it; listed here, not moved. Trello's is one account for all boards,
+ * kept under `https://trello.com`.
  *
  * Which agent account a conversation starts with: the one picked in the
  * composer, else the topic's, else the project's, else the default.
@@ -258,11 +260,12 @@ export async function state(refresh = false): Promise<AccountsState> {
     })
   }
   for (const [site, t] of Object.entries(loadConfig().trackers ?? {})) {
-    const id = 'jira:' + site
+    const kind = t.provider === 'trello' ? 'trello' : 'jira'
+    const id = kind + ':' + site
     out.push({
       id,
-      kind: 'jira',
-      name: f.names[id] ?? site.replace(/^https?:\/\//, '').replace(/\.atlassian\.net$/, ''),
+      kind,
+      name: f.names[id] ?? (kind === 'trello' ? 'Trello' : site.replace(/^https?:\/\//, '').replace(/\.atlassian\.net$/, '')),
       identity: t.email,
       plan: null,
       host: site,
@@ -348,8 +351,8 @@ export function rename(id: string, name: string): void {
 
 export async function remove(id: string): Promise<{ ok: true } | { ok: false; reason: string }> {
   if (id === 'claude' || id === 'codex') return { ok: false, reason: "This machine's own login stays; sign it out with the engine itself." }
-  if (id.startsWith('jira:')) {
-    await trackerCredential.forget(id.slice(5))
+  if (id.startsWith('jira:') || id.startsWith('trello:')) {
+    await trackerCredential.forget(id.slice(id.indexOf(':') + 1))
   } else {
     const a = load().accounts.find((x) => x.id === id)
     if (!a) return { ok: true }
@@ -396,13 +399,30 @@ export function use(scope: 'default' | 'project' | 'topic', target: string | und
 const tokenKey = (id: string) => 'account:' + id
 
 export async function saveToken(p: {
-  kind: 'github' | 'bitbucket' | 'jira'
+  kind: 'github' | 'bitbucket' | 'jira' | 'trello'
   accountId?: string
   name?: string
   host: string
   user?: string
   token: string
 }): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (p.kind === 'trello') {
+    // One account for every board: the API key (in `user`) and a token made for it.
+    const site = trello.TRELLO
+    const kept = await trackerCredential.read(site, 'trello')
+    const key = (p.user ?? '').trim() || kept?.key || ''
+    if (!key) return { ok: false, reason: 'Trello wants the API key the token was made for.' }
+    const tToken = p.token.trim() || kept?.token || ''
+    if (!tToken) return { ok: false, reason: 'Paste a token.' }
+    try {
+      const me = await trello.whoAmI({ site, api: 'https://api.trello.com', board: '' }, { email: '', key, token: tToken })
+      await trackerCredential.save(site, { email: me.email, key, token: tToken }, 'trello')
+    } catch (e) {
+      return { ok: false, reason: (e as Error).message }
+    }
+    if (p.name?.trim()) rename('trello:' + site, p.name)
+    return { ok: true }
+  }
   if (p.kind === 'jira') {
     const site = jiraSite(p.host)
     if (!site) return { ok: false, reason: 'Name the Jira site, like yourteam.atlassian.net.' }

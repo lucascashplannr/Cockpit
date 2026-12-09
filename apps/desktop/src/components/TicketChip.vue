@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Ticket } from '@lucide/vue'
+import { phaseOfStatus } from '@cockpit/shared'
 import type { Topic } from '@cockpit/shared'
 import TicketCard from './TicketCard.vue'
 
@@ -18,8 +19,7 @@ const props = defineProps<{ topic: Topic }>()
 const t = computed(() => props.topic.ticket!)
 /** Ink by where the ticket stands, read off the word the topic keeps. */
 const phase = computed(() => {
-  const s = t.value.status.toLowerCase()
-  return /done|closed|resolved/.test(s) ? 'done' : /to ?do|open|backlog|new/.test(s) ? 'todo' : 'doing'
+  return phaseOfStatus(t.value.status, t.value.provider)
 })
 
 const open = ref(false)

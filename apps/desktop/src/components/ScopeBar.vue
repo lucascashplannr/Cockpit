@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { GitBranch, Layers, ShieldCheck, StickyNote } from '@lucide/vue'
+import { isTracker } from '@cockpit/shared'
 import BranchMenu from './BranchMenu.vue'
 import LockChip from './LockChip.vue'
 import TicketChip from './TicketChip.vue'
@@ -150,7 +151,7 @@ const topicMark = computed(() => {
  */
 const ticketTopic = computed(() => {
   const t = selectedTopicGroup.value?.topic ?? state.topics.find((x) => x.id === w.value?.topicId)
-  return t?.ticket?.provider === 'jira' ? t : null
+  return isTracker(t?.ticket?.provider) ? t : null
 })
 
 /** Opens under the badge, left edges lined up, rather than at the pointer. */

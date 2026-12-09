@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import {
   CornerDownLeft, FileCode, FileText, Loader, MessageSquare, Sparkles, Square, SquareSlash, SquareTerminal,
   Ticket, UnfoldVertical, X,
@@ -11,9 +11,10 @@ import {
   pickMode, placedHandles, projectOfConversation, saveComposer, state, switchMode,
 } from '../../core/store.js'
 import {
-  AGENT_COMMANDS, ANCHOR_PAD, CLAUDE_MODELS, COMMAND_ENGINES, anchorOf, anchorWritten, commandOff, splitPrompt,
+  AGENT_COMMANDS, ANCHOR_PAD, CLAUDE_MODELS, COMMAND_ENGINES, anchorOf, anchorWritten, commandOff, isTracker, parseTicketRef,
+  splitPrompt, trackerName,
 } from '@cockpit/shared'
-import type { AgentCommand, AgentScope, Conversation, EngineModel, PermissionMode, QuoteSource } from '@cockpit/shared'
+import type { AgentCommand, AgentScope, Conversation, EngineModel, PermissionMode, QuoteSource, TicketSummary } from '@cockpit/shared'
 import type { DraftFile } from '../../core/store.js'
 import { fuzzyFilter } from '../../core/fuzzy.js'
 import Picker from './Picker.vue'
@@ -371,7 +372,10 @@ const chipHandles = computed(() => [...boxFiles.value.map((f) => f.handle), ...s
  * only, like every other choice made here before it starts.
  *
  * And any ticket can be pointed at with `@`, beside files and conversations:
- * the topic's own, its sub-tickets and linked tickets, or a key typed out.
+ * the topic's own, its sub-tickets and linked tickets, the tracker's open
+ * tickets (yours first), a word found in a title, or a key typed out. So a
+ * conversation on the repository itself can start on a ticket without a
+ * topic made for it (Lucas, 2026-12-08).
  */
 const ticketTopic = computed(() => {
   const sc = props.scope
@@ -381,13 +385,17 @@ const ticketTopic = computed(() => {
 /** The ticket the first message goes with, while there is a first message to send. */
 const openingTicket = computed(() => {
   const t = ticketTopic.value?.ticket
-  return props.mode === 'start' && props.scope && t?.provider === 'jira' ? t : null
+  return props.mode === 'start' && props.scope && isTracker(t?.provider) ? t : null
 })
 const ticketOff = computed(() => !!props.scope && !!loadoutChoiceFor(props.scope).ticketOff)
-const ticketsHere = computed(
-  () => !!state.projects.find((p) => p.id === projectId.value)?.capabilities.some((c) => c.id === 'tickets'),
-)
-const TICKET_KEY = /^[a-z][a-z0-9]*-\d+$/i
+/** The project's tracker, as cockpit.yaml names it: `jira`, `trello`, or null. */
+const tracker = computed(() => {
+  const impl = state.projects.find((p) => p.id === projectId.value)?.capabilities.find((c) => c.id === 'tickets')?.impl
+  return isTracker(impl) ? impl : null
+})
+const ticketsHere = computed(() => !!tracker.value)
+/** What a key looks like as it is typed: `CP-12`, or a Trello card's `142` / `#142`. */
+const keyShape = computed(() => (tracker.value === 'trello' ? /^#?\d+$/ : /^[a-z][a-z0-9]*-\d*$/i))
 const ticketRows = computed<Row[]>(() => {
   if (!ticketsHere.value) return []
   const own = ticketTopic.value?.ticket
@@ -399,16 +407,75 @@ const ticketRows = computed<Row[]>(() => {
   const d = ticketDetails[own.key]?.ticket
   add(own.key, d?.title ?? own.title, 'this topic')
   for (const t of d?.subtasks ?? []) add(t.key, t.title, 'sub-ticket · ' + t.status)
-  for (const t of d?.links ?? []) add(t.key, t.title, 'linked · ' + t.status)
+  for (const c of d?.checklists ?? []) for (const i of c.items) if (i.ticket) add(i.ticket.key, i.ticket.title, 'checklist · ' + i.ticket.status)
+  for (const t of d?.links ?? []) add(t.key, t.title, t.relation === 'attached' ? 'attached · ' + t.status : 'linked · ' + t.status)
   if (d?.parent) add(d.parent.key, d.parent.title, 'parent · ' + d.parent.status)
   return out
 })
+/**
+ * What the tracker answers for the word after `@`: its open tickets for none.
+ * Asked a moment after typing stops, and kept per word for the list's life,
+ * so going back a letter asks nothing.
+ */
+const found = ref<{ q: string; tickets: TicketSummary[] } | null>(null)
+// Reactive: the open tickets, once they answer, are what a word is matched against at once.
+const ticketAnswers = reactive(new Map<string, TicketSummary[]>())
+let askTimer: ReturnType<typeof setTimeout> | null = null
+watch(
+  () => (mention.value?.sigil === '@' && ticketsHere.value && projectId.value ? projectId.value + '\n' + mention.value.query.trim() : null),
+  (k) => {
+    if (askTimer) clearTimeout(askTimer)
+    if (k === null) return
+    const [pid, q] = k.split('\n') as [string, string]
+    const hit = ticketAnswers.get(k)
+    if (hit) {
+      found.value = { q, tickets: hit }
+      return
+    }
+    askTimer = setTimeout(async () => {
+      const r = await client.call('tickets.search', { projectId: pid, q }).catch(() => null)
+      if (!r || r.error) return
+      ticketAnswers.set(k, r.tickets)
+      // Only if it is still the word in the box: an answer that comes back late
+      // is for a word already typed past.
+      if (mention.value?.query.trim() === q) found.value = { q, tickets: r.tickets }
+    }, q ? 250 : 0)
+  },
+)
+// A tracker changes under a list that stays open for a while: asked again next time.
+watch(mention, (m) => {
+  if (m === null) ticketAnswers.clear()
+})
+/**
+ * The tracker's answer for the word typed now, less what the topic's rows
+ * already are. While it is on its way, and for what it leaves out, the open
+ * tickets already read are matched on the word here: a title that holds it.
+ */
+const foundRows = computed<Row[]>(() => {
+  const m = mention.value
+  if (!m || !projectId.value) return []
+  const q = m.query.trim()
+  const asked = found.value?.q === q ? found.value.tickets : []
+  const t = q.toLowerCase()
+  // A title with a word that starts with it before one that only holds it: `Ma` is "Make…" before "…main".
+  const starts = (x: TicketSummary) => (x.title.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w) => w.startsWith(t)) ? 1 : 0)
+  const near = q
+    ? (ticketAnswers.get(projectId.value + '\n') ?? [])
+        .filter((x) => (x.key + ' ' + x.title).toLowerCase().includes(t))
+        .sort((x, y) => starts(y) - starts(x))
+    : []
+  return [...near, ...asked.filter((a) => !near.some((n) => n.key === a.key))]
+    .filter((t) => !ticketRows.value.some((r) => r.ticket === t.key))
+    .map((t) => ({ key: 'ticket:' + t.key, label: t.key, title: t.title, hint: t.status, insert: '', ticket: t.key }))
+})
+
 /** A key typed out in full that none of the rows is: read from the tracker when picked. */
 function typedTicket(q: string): Row | null {
-  if (!ticketsHere.value || !TICKET_KEY.test(q)) return null
-  const key = q.toUpperCase()
-  if (ticketRows.value.some((r) => r.ticket === key)) return null
-  return { key: 'ticket:' + key, label: key, title: '', hint: 'from Jira', insert: '', ticket: key }
+  if (!tracker.value) return null
+  const key = parseTicketRef(q, tracker.value)
+  if (!key) return null
+  if (ticketRows.value.some((r) => r.ticket === key) || foundRows.value.some((r) => r.ticket === key)) return null
+  return { key: 'ticket:' + key, label: key, title: '', hint: 'from ' + trackerName(tracker.value), insert: '', ticket: key }
 }
 
 const fileRows = computed<Row[]>(() =>
@@ -508,26 +575,31 @@ const matches = computed<Row[]>(() => {
   }
   // Files, conversations and tickets in one list, with room kept for each: a
   // few of the latest conversations and the topic's tickets lead, so they are
-  // findable before a letter is typed, and no kind can push the others off
-  // the bottom while one is.
+  // findable before a letter is typed. The tracker's open tickets are all
+  // there, the list scrolls: three of them read as "these are all there is"
+  // (Lucas, 2026-12-08). The files follow; a letter finds the one meant.
   const convs = conversationRows.value
   const tix = ticketRows.value
+  const open = foundRows.value
   if (!m.query) {
-    const lead = [...convs.slice(0, tix.length ? 2 : 3), ...tix.slice(0, 2)]
-    return [...lead, ...fileRows.value.slice(0, 8 - lead.length)]
+    // On the repository itself the topic has no ticket: the tracker's open
+    // tickets take its place, so the one to start on is there before a letter.
+    const lead = [...convs.slice(0, tix.length || open.length ? 2 : 3), ...tix.slice(0, 2)]
+    return [...lead, ...open, ...fileRows.value.slice(0, Math.max(3, 8 - lead.length - open.length))]
   }
   const typed = typedTicket(m.query)
   // A word shaped like a key is a ticket being named: tickets lead.
-  if (/^[a-z][a-z0-9]*-\d*$/i.test(m.query)) {
+  if (keyShape.value.test(m.query)) {
     // A typed key that is none of them comes after: `CP-49` is a key too, and
     // more often the start of `CP-490` than the ticket meant.
-    const named = [...fuzzyFilter(tix, m.query, (r) => r.label, 6).map((s) => s.item), ...(typed ? [typed] : [])]
-    const paths = fuzzyFilter(fileRows.value, m.query, (r) => (r.hint ?? '') + '/' + r.label, 8 - named.length)
+    const named = [...fuzzyFilter([...tix, ...open], m.query, (r) => r.label, 20).map((s) => s.item), ...(typed ? [typed] : [])]
+    const paths = fuzzyFilter(fileRows.value, m.query, (r) => (r.hint ?? '') + '/' + r.label, Math.max(3, 8 - named.length))
     return [...named, ...paths.map((s) => s.item)]
   }
   const found = fuzzyFilter(convs, m.query, (r) => r.label, 3).map((s) => s.item)
-  const tickets = fuzzyFilter(tix, m.query, (r) => r.label + ' ' + r.title, 2).map((s) => s.item)
-  const paths = fuzzyFilter(fileRows.value, m.query, (r) => (r.hint ?? '') + '/' + r.label, 8 - found.length - tickets.length)
+  // The tracker already matched its answer on the word: its rows are taken as they come.
+  const tickets = [...fuzzyFilter(tix, m.query, (r) => r.label + ' ' + r.title, 2).map((s) => s.item), ...open]
+  const paths = fuzzyFilter(fileRows.value, m.query, (r) => (r.hint ?? '') + '/' + r.label, Math.max(3, 8 - found.length - tickets.length))
   return [...paths.map((s) => s.item), ...found, ...tickets]
 })
 
@@ -543,6 +615,11 @@ watch(
 const cursor = ref(0)
 watch(matches, (rows) => {
   cursor.value = Math.max(0, rows.findIndex((r) => !r.off))
+})
+// The list scrolls past eight rows: the row the arrows land on is brought into it.
+const mentionList = ref<HTMLElement | null>(null)
+watch(cursor, () => {
+  void nextTick(() => mentionList.value?.querySelector('li.on')?.scrollIntoView({ block: 'nearest' }))
 })
 
 /** The next row that can be taken, `by` one way or the other — past the ones that cannot. */
@@ -1053,7 +1130,7 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
     <div class="well">
       <!-- The files, over the box: the list is what the word being typed could
            mean, so it belongs against the word rather than below the row. -->
-      <ul v-if="picking" class="mentions">
+      <ul v-if="picking" ref="mentionList" class="mentions">
         <li
           v-for="(m, i) in matches"
           :key="m.key"

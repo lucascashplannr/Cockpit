@@ -148,6 +148,8 @@ export interface ManifestV1 {
     repo?: string
     project?: string
     baseUrl?: string
+    /** Trello: the board's link, `https://trello.com/b/<id>/<name>`. */
+    board?: string
     /**
      * §5 — the status a ticket goes to when its topic is created, its pull
      * request opened, its branch merged, by name. `false` leaves it alone.
@@ -410,6 +412,7 @@ export const MANIFEST_TEMPLATE = [
   '',
   '# tickets: { provider: github, repo: owner/name }',
   '#   or { provider: jira, baseUrl: https://you.atlassian.net, project: KEY }',
+  '#   or { provider: trello, board: https://trello.com/b/<id>/<name> }',
   '# docs: { repo: api, folder: docs }   # or a repository of its own: { repo: docs }',
   '',
 ].join('\n')
