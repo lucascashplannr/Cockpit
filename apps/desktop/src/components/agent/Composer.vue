@@ -1,23 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import {
-  CornerDownLeft, FileText, Loader, MessageSquare, Paperclip, Sparkles, Square, SquareSlash, SquareTerminal,
-  Ticket, UnfoldVertical, X,
+  CornerDownLeft, FileText, Loader, MessageSquare, Sparkles, Square, SquareSlash, SquareTerminal,
+  TextQuote, Ticket, UnfoldVertical, X,
 } from '@lucide/vue'
 import FileIcon from '../FileIcon.vue'
 import {
   accountFor, agentAccounts, chooseAccount, setConversationAccount, attachTicket, ticketDetails, toggleTicket, wantTicket,
-  activeDraftKey, attachConversation, attachFiles, attachText, client, dataUrl, detachFile,
+  activeDraftKey, attachConversation, fileChipResolvers, attachFiles, attachText, client, dataUrl, detachFile,
   draftKey, engineName, guard, isLive, isLongPaste, lastActivityAt, loadoutChoiceFor, modeFor, openDraftFiles, skillsKey,
   pickMode, placedHandles, projectOfConversation, saveComposer, state, switchMode,
 } from '../../core/store.js'
 import {
-  AGENT_COMMANDS, ANCHOR_PAD, CLAUDE_MODELS, COMMAND_ENGINES, anchorOf, anchorWritten, commandOff, isTracker, parseTicketRef,
+  AGENT_COMMANDS, ANCHOR_PAD, CLAUDE_MODELS, COMMAND_ENGINES, anchorOf, anchorsIn, anchorWritten, commandOff, isTracker, parseTicketRef,
   splitPrompt, trackerName,
 } from '@cockpit/shared'
 import type { AgentCommand, AgentScope, Conversation, DiffFile, EngineModel, PermissionMode, QuoteSource, TicketSummary } from '@cockpit/shared'
 import type { DraftFile } from '../../core/store.js'
-import { fuzzyFilter } from '../../core/fuzzy.js'
+import { fuzzyFilter, fuzzyMatch, highlight } from '../../core/fuzzy.js'
 import Picker from './Picker.vue'
 import ContextMeter from './ContextMeter.vue'
 import EffortSlider from './EffortSlider.vue'
@@ -278,7 +278,7 @@ const mention = computed(() => {
   if (!m) return null
   const q = m[2] ?? ''
   // A picked path is written with non-breaking hyphens (see `accept`); it is matched with plain ones.
-  return { sigil: '@', query: q.replace(/\u2011/g, '-'), from: upto.length - q.length - 1 }
+  return { sigil: '@', query: q.replace(/\u2011/g, '-').replace(/\u2060/g, ''), from: upto.length - q.length - 1 }
 })
 
 /** What a row of the `@` list is: the list is grouped by it, and ⇥ narrows to one. */
@@ -296,8 +296,6 @@ interface Row {
   key: string
   /** Which group of the `@` list it is in. */
   kind?: Kind
-  /** The last row: the paperclip, for a file that is not attached yet. */
-  add?: boolean
   /** What it is called. */
   label: string
   /** Where it is, or what it answers to — the right-hand column. */
@@ -320,6 +318,12 @@ interface Row {
   title?: string
   /** A file changed on this branch: those lead the Files group. */
   changed?: boolean
+  /** A file row's file. */
+  file?: FileRef
+  /** A file's folder inside its repository, drawn dim after its name. */
+  dir?: string
+  /** A file's repository. */
+  repo?: string
   /** What an attached row stands for, when it is not a picture or a file: its glyph. */
   glyph?: 'ticket' | 'conv' | 'term'
 }
@@ -378,12 +382,13 @@ const skillRows = computed<Row[]>(() =>
     key: 'skill:' + k.full,
     kind: 'skill' as const,
     label: k.token,
-    hint: k.full.includes(':') ? k.full.slice(0, k.full.indexOf(':')) : 'skill',
+    hint: k.full.includes(':') ? k.full.slice(0, k.full.indexOf(':')) : undefined,
     insert: k.token,
     skill: k.full,
     off: undefined,
   })),
 )
+const skillTokens = computed(() => new Set(skillsHere.value.map((k) => k.token)))
 /** What the box draws as a chip: the attachments' handles, and the skills' tokens. */
 const chipHandles = computed(() => [...boxFiles.value.map((f) => f.handle), ...skillsHere.value.map((k) => k.token)])
 
@@ -531,20 +536,73 @@ watch(
 )
 
 /** The files changed lately are in the list whether git tracks them yet or not. */
+const allFiles = computed<FileRef[]>(() => [
+  ...files.value,
+  ...changed.value.filter((c) => !files.value.some((f) => f.abs === c.abs)).map((c) => c.ref),
+])
 const fileRows = computed<Row[]>(() => {
   const lately = new Set(changed.value.map((c) => c.abs))
-  const extra = changed.value.filter((c) => !files.value.some((f) => f.abs === c.abs)).map((c) => c.ref)
-  return [...files.value, ...extra].map((f) => ({
+  return allFiles.value.map((f) => ({
     key: 'file:' + f.abs,
+    file: f,
     kind: 'file' as const,
-    label: f.rel,
-    hint: [multi.value ? f.repo : '', lately.has(f.abs) ? 'changed' : ''].filter(Boolean).join(' · ') || undefined,
+    label: f.rel.slice(f.rel.lastIndexOf('/') + 1),
+    dir: f.rel.includes('/') ? f.rel.slice(0, f.rel.lastIndexOf('/')) : undefined,
+    repo: f.repo,
+    hint: multi.value ? f.repo : undefined,
     insert: f.insert,
     changed: lately.has(f.abs),
   }))
 })
-/** What a picked file writes: `@path`, as it always has, so a pill can be drawn under it. */
-const fileInserts = computed(() => new Set(fileRows.value.map((r) => r.insert)))
+/** Every path a file used to be written as: a draft from before still draws, and sends, as it did. */
+const fileInserts = computed(() => new Set(allFiles.value.map((f) => f.insert)))
+
+/**
+ * A picked file is written by its name, `@CategoriesTest.php`, not its path:
+ * the chip is read in a sentence, and the path made it two lines long. Where
+ * two files share the name, as many folders as tell them apart
+ * (`@Api/CategoriesTest.php`); across repositories, the repository's name.
+ * It becomes the path it was always sent as when the turn goes (`resolveFile`).
+ */
+const byName = computed(() => {
+  const m = new Map<string, FileRef[]>()
+  for (const f of allFiles.value) {
+    const n = f.rel.slice(f.rel.lastIndexOf('/') + 1)
+    const l = m.get(n)
+    if (l) l.push(f)
+    else m.set(n, [f])
+  }
+  return m
+})
+function resolveFile(token: string): string | null {
+  const t = token.replace(/\u2011/g, '-').replace(/\u2060/g, '')
+  if (fileInserts.value.has(t)) return t
+  const hits = (byName.value.get(t.slice(t.lastIndexOf('/') + 1)) ?? []).filter((f) => f.hay === t || f.hay.endsWith('/' + t))
+  return hits.length === 1 ? hits[0]!.insert : null
+}
+function shortName(f: FileRef): string {
+  // A name with a blank in it cannot be one word: it keeps its path, as before.
+  if (/\s/.test(f.hay)) return f.insert
+  const segs = f.hay.split('/')
+  const same = byName.value.get(segs[segs.length - 1]!) ?? [f]
+  for (let k = 1; k <= segs.length; k++) {
+    const t = segs.slice(-k).join('/')
+    if (same.filter((g) => g.hay === t || g.hay.endsWith('/' + t)).length === 1) return t
+  }
+  return f.insert
+}
+// The send reads it from here: what the box writes, the turn spells out.
+watch(
+  boxKey,
+  (k, old) => {
+    if (old) fileChipResolvers.delete(old)
+    fileChipResolvers.set(k, resolveFile)
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  if (fileChipResolvers.get(boxKey.value) === resolveFile) fileChipResolvers.delete(boxKey.value)
+})
 
 /**
  * The attachments, as things the sentence can point at.
@@ -557,8 +615,8 @@ const attachRows = computed<Row[]>(() =>
   boxFiles.value.map((f) => ({
     key: f.id,
     kind: 'att' as const,
-    label: f.name,
-    hint: anchorOf(f.handle),
+    label: f.handle,
+    hint: 'attached',
     insert: f.handle,
     pic: f.mediaType.startsWith('image/') ? dataUrl(f) : undefined,
     glyph: f.quoted === 'ticket' ? 'ticket' as const : f.quoted === 'conversation' ? 'conv' as const : f.quoted === 'terminal' ? 'term' as const : undefined,
@@ -631,18 +689,14 @@ const commandRows = computed<Row[]>(() => {
 
 /* ── the one `@` list ─────────────────────────────────────────────────────
  *
- * Grouped by kind, each under a small header with how many it holds. A word
- * filters every kind at once and the kind with the best match comes first; a
- * word shaped like a ticket key puts Tickets first. ⇥ narrows to one kind and
- * shows all of it, ⇧⇥ steps back towards all (Lucas chose this, 2026-12-09).
+ * One ranked list, each row wearing its kind's icon (Lucas, 2026-12-09: no
+ * headers). With nothing typed: what is attached, the topic's tickets, the
+ * latest conversations, the files changed on this branch, the tracker's open
+ * tickets, then the rest. With a word: the best match first whatever its
+ * kind, what is attached ahead of all, and a word shaped like a ticket key
+ * puts tickets ahead. ⇥ narrows to one kind and shows all of it, ⇧⇥ steps
+ * back; the kind it is narrowed to is the one line said above the rows.
  */
-interface Group {
-  kind: Kind
-  name: string
-  /** How many of this kind match, before the list is cut short. */
-  total: number
-  rows: Row[]
-}
 /** The kind ⇥ narrowed the list to, or null for all of them. */
 const narrow = ref<Kind | null>(null)
 // A new `@` starts from all of them.
@@ -653,98 +707,177 @@ watch(
   },
 )
 
-/** Every kind's rows for the word typed, best first, nothing cut yet. */
-const ranked = computed<(Group & { best: number })[]>(() => {
+/** Each kind's rows for the word typed, best first, each with its score. */
+const perKind = computed<Record<Kind, { item: Row; score: number }[]>>(() => {
   const m = mention.value
-  if (!m) return []
+  const empty = { att: [], ticket: [], conv: [], file: [], skill: [] }
+  if (!m) return empty
   const q = m.query
-  const lead = (rows: Row[]) => [...rows.filter((r) => r.changed), ...rows.filter((r) => !r.changed)]
-  const fuzzy = (rows: Row[], key: (r: Row) => string) => {
-    const hits = fuzzyFilter(rows, q, key, Infinity)
-    return { rows: hits.map((h) => h.item), best: hits[0]?.score ?? -Infinity }
-  }
-  const out: Record<Kind, { rows: Row[]; best: number }> = {
-    att: { rows: attachRows.value, best: 0 },
-    ticket: { rows: [...ticketRows.value, ...foundRows.value], best: 0 },
-    conv: { rows: conversationRows.value, best: 0 },
-    file: { rows: lead(fileRows.value), best: 0 },
-    skill: { rows: skillRows.value, best: 0 },
-  }
-  if (q) {
-    out.att = fuzzy(attachRows.value, (r) => (r.hint ?? '') + '/' + r.label)
-    out.conv = fuzzy(conversationRows.value, (r) => r.label)
-    out.file = fuzzy(fileRows.value, (r) => (r.hint ?? '') + '/' + r.label)
-    out.skill = fuzzy(skillRows.value, (r) => r.label)
-    const typed = typedTicket(q)
-    if (keyShape.value.test(q)) {
-      // A typed key that is none of them comes after: `CP-49` is a key too, and
-      // more often the start of `CP-490` than the ticket meant.
-      const named = fuzzy([...ticketRows.value, ...foundRows.value], (r) => r.label)
-      out.ticket = { rows: [...named.rows, ...(typed ? [typed] : [])], best: Infinity }
-    } else {
-      // The tracker already matched its answer on the word: its rows are taken as they come.
-      const own = fuzzy(ticketRows.value, (r) => r.label + ' ' + r.title)
-      const theirs = fuzzy(foundRows.value, (r) => r.label + ' ' + r.title)
-      out.ticket = {
-        rows: [...own.rows, ...foundRows.value, ...(typed ? [typed] : [])],
-        best: Math.max(own.best, theirs.best, foundRows.value.length ? 0 : -Infinity),
-      }
+  const all = (rows: Row[]) => rows.map((item) => ({ item, score: 0 }))
+  if (!q) {
+    const files = fileRows.value
+    return {
+      att: all(attachRows.value),
+      ticket: all([...ticketRows.value, ...foundRows.value]),
+      conv: all(conversationRows.value),
+      file: all([...files.filter((r) => r.changed), ...files.filter((r) => !r.changed)]),
+      skill: all(skillRows.value),
     }
   }
-  const groups = KINDS.map((k, i) => ({ ...k, total: out[k.kind].rows.length, rows: out[k.kind].rows, best: out[k.kind].best, i }))
-    .filter((g) => g.rows.length)
-  // No word: the order of the kinds. A word: the kind that matches it best,
-  // except that what is on this message leads whenever it matches at all: it
-  // is a handful of things, and the one most likely meant.
-  if (q) groups.sort((a, b) => Number(b.kind === 'att') - Number(a.kind === 'att') || b.best - a.best || a.i - b.i)
-  return groups
+  const fuzzy = (rows: Row[], key: (r: Row) => string) => fuzzyFilter(rows, q, key, Infinity)
+  // A title is prose: its letters scattered over five words are not what was
+  // typed. A path is matched loosely, the way ⌘P does (`agtab` finds AgentTab).
+  const close = (rows: Row[], key: (r: Row) => string) => fuzzy(rows, key).filter((h) => tight(h.positions))
+  const typed = typedTicket(q)
+  let ticket: { item: Row; score: number }[]
+  if (keyShape.value.test(q)) {
+    // A typed key that is none of them comes after: `CP-49` is a key too, and
+    // more often the start of `CP-490` than the ticket meant.
+    ticket = fuzzy([...ticketRows.value, ...foundRows.value], (r) => r.label).map((s) => ({ item: s.item, score: s.score + 1e6 }))
+    if (typed) ticket.push({ item: typed, score: 1e6 - 1 })
+  } else {
+    // The tracker already matched its answer on the word (in a description,
+    // say): what the word does not find in a key or a title is kept, last.
+    const pool = [...ticketRows.value, ...foundRows.value]
+    const hit = close(pool, (r) => r.label + ' ' + r.title)
+    ticket = [
+      ...hit,
+      ...foundRows.value.filter((r) => !hit.some((h) => h.item === r)).map((item) => ({ item, score: -1e6 })),
+      ...(typed ? [{ item: typed, score: -1e6 }] : []),
+    ]
+  }
+  return {
+    // What is on this message leads whenever it matches at all: a handful of
+    // things, and the one most likely meant.
+    att: fuzzy(attachRows.value, (r) => r.label + ' ' + (r.hint ?? '')).map((s) => ({ item: s.item, score: s.score + 2e6 })),
+    ticket,
+    conv: close(conversationRows.value, (r) => r.label),
+    file: fileRows.value
+      .flatMap((item) => {
+        const score = fileScore(item, q)
+        return score === null ? [] : [{ item, score }]
+      })
+      .sort((a, b) => b.score - a.score),
+    skill: fuzzy(skillRows.value, (r) => r.label).filter((h) => named(h.item.label, h.positions)),
+  }
 })
 
-/** How many of each kind show while the list holds all of them. */
-const CAP: Record<Kind, number> = { att: 12, ticket: 3, conv: 3, file: 5, skill: 3 }
+/** How many of a kind the whole list shows; ⇥ shows the rest. */
+const CAP: Record<Kind, number> = { att: 12, ticket: 4, conv: 3, file: 6, skill: 2 }
 
-const groups = computed<Group[]>(() => {
-  const all = ranked.value
-  if (narrow.value) return all.filter((g) => g.kind === narrow.value).map((g) => ({ ...g, rows: g.rows.slice(0, 60) }))
-  return all.map((g) => ({ ...g, rows: g.rows.slice(0, CAP[g.kind]) }))
+const mentionRows = computed<Row[]>(() => {
+  const k = perKind.value
+  if (narrow.value) return k[narrow.value].slice(0, 60).map((s) => s.item)
+  const q = mention.value?.query ?? ''
+  if (!q) {
+    const own = k.ticket.filter((s) => ticketRows.value.includes(s.item))
+    const open = k.ticket.filter((s) => !ticketRows.value.includes(s.item))
+    const changedFiles = k.file.filter((s) => s.item.changed)
+    return [
+      ...k.att,
+      ...own.slice(0, 2),
+      ...k.conv.slice(0, 3),
+      ...changedFiles.slice(0, 3),
+      ...open.slice(0, own.length ? 2 : 4),
+      ...k.file.filter((s) => !s.item.changed).slice(0, Math.max(2, 5 - changedFiles.length)),
+      ...k.skill.slice(0, 2),
+    ].map((s) => s.item)
+  }
+  return (Object.keys(k) as Kind[])
+    .flatMap((kind) => k[kind].slice(0, CAP[kind]))
+    .sort((a, b) => b.score - a.score)
+    .map((s) => s.item)
 })
-
-/** The paperclip, last, while nothing has been typed: the one way in that is not a list. */
-const addRow = computed<Row | null>(() =>
-  mention.value && !mention.value.query && (narrow.value === null || narrow.value === 'att')
-    ? { key: 'add', label: 'Attach a file…', insert: '', add: true }
-    : null,
-)
 
 const matches = computed<Row[]>(() => {
   const q = slash.value
   if (q !== null) return commandRows.value.filter((r) => r.insert.startsWith(q))
   if (mention.value === null) return []
-  const rows = groups.value.flatMap((g) => g.rows)
-  return addRow.value && rows.length ? [...rows, addRow.value] : rows
-})
-
-/** What the list draws: a header before each kind's rows, and each row's place among `matches`. */
-const listed = computed(() => {
-  const out: ({ head: Group } | { row: Row; i: number })[] = []
-  if (slash.value !== null) {
-    matches.value.forEach((row, i) => out.push({ row, i }))
-    return out
-  }
-  let i = 0
-  for (const g of groups.value) {
-    out.push({ head: g })
-    for (const row of g.rows) out.push({ row, i: i++ })
-  }
-  if (addRow.value && i) out.push({ row: addRow.value, i })
-  return out
+  return mentionRows.value
 })
 
 /** ⇥ to the next kind, ⇧⇥ back; all of them sits at both ends. */
 function narrowBy(by: 1 | -1): void {
-  const ring: (Kind | null)[] = [null, ...ranked.value.map((g) => g.kind)]
+  const ring: (Kind | null)[] = [null, ...KINDS.map((k) => k.kind).filter((k) => perKind.value[k].length)]
   const at = Math.max(0, ring.indexOf(narrow.value))
   narrow.value = ring[(at + by + ring.length) % ring.length] ?? null
+}
+const narrowName = computed(() => KINDS.find((k) => k.kind === narrow.value)?.name ?? '')
+
+/**
+ * A file is found by its name the way ⌘P finds it, loosely (`agtab` is
+ * AgentTab). Its folder and repository only count where the word sits in them
+ * as typed: letters picked over a whole path (the `l` of a repository, the `u`
+ * of a folder, the `ch` of a name) found files nobody meant, and nothing in
+ * the row could show why. Each word of several has to be somewhere.
+ */
+function fileScore(r: Row, q: string): number | null {
+  const words = q.trim().split(/\s+/).filter(Boolean)
+  if (words.length > 1) {
+    const hay = [r.repo ?? '', r.dir ?? '', r.label].join('/').toLowerCase()
+    if (!words.every((w) => hay.includes(w.toLowerCase()))) return null
+    return words.reduce((n, w) => n + (r.label.toLowerCase().includes(w.toLowerCase()) ? 1200 : 800), 0) / words.length
+  }
+  // Where a word starts weighs more than where it falls inside one: `unit`
+  // is tests/Unit before it is community.
+  // Scored on the scale the other kinds are, so the whole list sorts as one.
+  const inName = fuzzyMatch(r.label, q)
+  if (inName && named(r.label, inName.positions)) return inName.score - (starts(r.label, inName.positions[0]!) ? 0 : 400)
+  for (const [part, less] of [[r.dir, 300], [r.repo, 900]] as const) {
+    const m = part ? fuzzyMatch(part, q) : null
+    if (m && tight(m.positions)) return m.score - less - (starts(part!, m.positions[0]!) ? 0 : 400)
+  }
+  return null
+}
+
+/**
+ * Letters found in a name read as meant when they sit together, or when each
+ * run of them starts a word (`agtab` in AgentTab, `cft` in CashflowTotals):
+ * the `l`, `u` and `ch` of a long title spread over it are not.
+ */
+function named(text: string, positions: number[]): boolean {
+  return tight(positions) || positions.every((p, i) => (i > 0 && positions[i - 1] === p - 1) || starts(text, p))
+}
+/** A word starts at `p`: the text's start, after a separator, or a capital after a small letter. */
+function starts(text: string, p: number): boolean {
+  const before = text[p - 1] ?? ''
+  return p === 0 || /[\s\-_/.]/.test(before) || (/[a-z0-9]/.test(before) && /[A-Z]/.test(text[p] ?? ''))
+}
+
+/** Which colour a row's tile takes: the kind of thing it points at, attached or not. */
+function tileOf(m: Row): string {
+  if (m.pic) return 'pic'
+  if (m.skill) return 'skill'
+  if (m.conversation || m.glyph === 'conv') return 'conv'
+  if (m.ticket || m.glyph === 'ticket') return 'ticket'
+  return m.kind === 'att' ? 'att' : 'file'
+}
+/** What a row is, in one word, read first on its second line. */
+function kindWord(m: Row): string {
+  if (m.kind === 'att') {
+    if (m.pic) return 'Attached picture'
+    const att: Record<string, string> = { ticket: 'Attached ticket', conv: 'Attached conversation', term: 'Attached terminal output' }
+    return att[m.glyph ?? ''] ?? 'Attached'
+  }
+  const kinds: Record<string, string> = { ticket: 'Ticket', conv: 'Conversation', file: 'File', skill: 'Skill' }
+  return kinds[m.kind ?? ''] ?? ''
+}
+
+/** The letters found sit close together: no more than three strays among them. */
+function tight(positions: number[]): boolean {
+  return !positions.length || positions[positions.length - 1]! - positions[0]! + 1 <= positions.length + 3
+}
+
+/** A row's words, with the letters the typed word found in them marked, when they sit together. */
+function marked(text: string | undefined, loose = false): { text: string; hit: boolean }[] {
+  const q = mention.value?.query ?? ''
+  if (!text) return []
+  if (!q || slash.value !== null) return [{ text, hit: false }]
+  const at = text.toLowerCase().indexOf(q.toLowerCase())
+  if (at >= 0) return highlight(text, [...Array(q.length).keys()].map((k) => at + k))
+  const m = fuzzyMatch(text, q)
+  if (m && (loose ? named(text, m.positions) : tight(m.positions))) return highlight(text, m.positions)
+  return [{ text, hit: false }]
 }
 
 // The topic's sub-tickets and linked tickets are only in the whole ticket:
@@ -809,20 +942,13 @@ function accept(r: Row | undefined, run = false): void {
   const m = mention.value
   if (!m || !r) return
   const after = boxDraft.value.slice(caret.value)
-  // The paperclip: the `@` gives way, and what is picked is named where it stood.
-  if (r.add) {
-    boxDraft.value = boxDraft.value.slice(0, m.from) + after
-    caret.value = m.from
-    pick()
-    return
-  }
   // A conversation is tagged, not named: the `@word` typed to find it gives way
   // to the chip of what was attached, as a pasted screenshot's does.
   if (r.conversation) {
     boxDraft.value = boxDraft.value.slice(0, m.from) + after
     caret.value = m.from
     const f = attachConversation(r.conversation)
-    if (f) insertAtCaret(anchorWritten(f.handle))
+    if (f) insertAtCaret(chip(f.handle))
     return
   }
   // A ticket too: the `@CP-12` typed to find it gives way to its chip.
@@ -830,7 +956,7 @@ function accept(r: Row | undefined, run = false): void {
     boxDraft.value = boxDraft.value.slice(0, m.from) + after
     caret.value = m.from
     const f = attachTicket(projectId.value, r.ticket)
-    if (f) insertAtCaret(anchorWritten(f.handle))
+    if (f) insertAtCaret(chip(f.handle))
     return
   }
   // A chip is written with the blank it is drawn on around it: an attachment's
@@ -838,7 +964,16 @@ function accept(r: Row | undefined, run = false): void {
   // `@path` it always was, its room taken out again when it is sent.
   // Its dashes are non-breaking, as an anchor's are, so the chip is never cut
   // in two at the end of a line; the plain ones go back when it is sent.
-  const token = r.kind === 'file' ? ANCHOR_PAD + '@' + r.insert.replace(/-/g, '\u2011') + ANCHOR_PAD : anchorWritten(r.insert)
+  // A file's `@` is wider than a `#`, so one blank less in front evens the icons out.
+  // Dashes that do not break, and a word joiner after the `@` and each `/`:
+  // a chip is one piece, never split over two lines. Both go at send.
+  const glue = (f: FileRef) => '@\u2060' + shortName(f).replace(/-/g, '\u2011').replace(/\//g, '/\u2060')
+  // A plugin's skill, `#plugin:skill`, is glued after its `#` and colon the same way.
+  const token = r.file
+    ? '\u00a0' + ANCHOR_PAD + glue(r.file) + ANCHOR_PAD
+    : r.skill && r.insert.includes(':')
+      ? CHIP_LEAD + ANCHOR_PAD + '#\u2060' + r.insert.replace(/-/g, '\u2011').replace(/:/g, ':\u2060') + ANCHOR_PAD
+      : chip(r.insert)
   boxDraft.value = boxDraft.value.slice(0, m.from) + token + ' ' + after
   nextTick(() => {
     const pos = m.from + token.length + 1
@@ -855,6 +990,16 @@ function accept(r: Row | undefined, run = false): void {
  * lands at the point in the sentence the person had reached, which is exactly
  * the point they were talking about when they pressed ⌘V.
  */
+/**
+ * A chip as written into the box: an anchor, with two blanks more in front of
+ * it than `anchorWritten` gives, for the icon drawn there in place of its `#`.
+ * They are taken out again when the turn is sent.
+ */
+const CHIP_LEAD = '\u00a0\u00a0'
+function chip(handle: string): string {
+  return CHIP_LEAD + anchorWritten(handle)
+}
+
 function insertAtCaret(text: string): void {
   const at = Math.min(caret.value, boxDraft.value.length)
   const before = boxDraft.value.slice(0, at)
@@ -895,24 +1040,22 @@ function walkHistory(step: number, ev: KeyboardEvent): void {
 }
 
 /**
- * Backspace at the edge of a finished chip takes the whole chip.
+ * Backspace at the edge of a finished chip takes the whole chip, and so does
+ * Delete just before one.
  *
  * A chip is read as one thing, so it has to delete as one thing. Character by
  * character it came apart in a way nothing on screen explained: the first press
- * cropped the chip's right side — that was its padding going, but the padding
- * is invisible, so the chip simply got narrower for no reason — the next made
- * the chip vanish and the syntax underneath appear, and only then did the
- * letters start to go, five presses later than expected.
+ * cropped the chip's right side (its invisible padding going), the next made
+ * the syntax underneath appear, and only then did the letters start to go.
  *
- * What is left behind is the `@`, not nothing. Deleting a chip is nearly
- * always the beginning of naming something else, and the `@` is both the thing
- * that says so and the thing that opens the list — so the gesture ends where
- * choosing starts. Deleting *that* is one more press.
+ * Nothing is left behind: a chip taken out is gone, its `@` with it, and the
+ * attachment it named leaves the strip (`unplaced`). Deleted through the
+ * textarea's own editing, so ⌘Z puts the chip back, and the attachment with it.
  *
  * Only a chip that is actually drawn. With the caret inside the token it is
  * open as text, and then Backspace is Backspace: what you see is what goes.
  */
-function eatAnchor(ev: KeyboardEvent): boolean {
+function eatAnchor(ev: KeyboardEvent, forward = false): boolean {
   const el = box.value
   if (!el || el.selectionStart !== el.selectionEnd) return false
   const at = el.selectionStart
@@ -923,23 +1066,77 @@ function eatAnchor(ev: KeyboardEvent): boolean {
     const end = start + part.text.length
     i = end
     if (part.kind !== 'anchor') continue
-    // Inside it, or at the end of it: it is being written, not read.
-    if (at > start && at <= end) return false
-    // Past its right edge, with nothing in between but the chip's own room.
-    if (at <= end || at > end + ANCHOR_PAD.length) continue
-    if (/[^\u00a0]/.test(draft.slice(end, at))) continue
     const lead = /\u00a0*$/.exec(draft.slice(0, start))![0].length
-    const from = start - Math.min(lead, ANCHOR_PAD.length)
+    const from = start - Math.min(lead, CHIP_LEAD.length + ANCHOR_PAD.length)
+    const trail = Math.min(/^\u00a0*/.exec(draft.slice(end))![0].length, ANCHOR_PAD.length)
+    if (forward) {
+      // Before its left edge, with nothing in between but the chip's own room.
+      if (at < from || at > start) continue
+    } else {
+      // Inside it, or at the end of it: it is being written, not read.
+      if (at > start && at <= end) return false
+      // Past its right edge, with nothing in between but the chip's own room.
+      if (at <= end || at > end + trail) continue
+    }
+    let to = end + trail
+    // One blank where the chip stood between two words, not two.
+    if (/[ \t]/.test(draft[to] ?? '') && (from === 0 || /\s/.test(draft[from - 1] ?? ''))) to++
     ev.preventDefault()
-    boxDraft.value = draft.slice(0, from) + '@' + draft.slice(at)
+    el.setSelectionRange(from, to)
+    // The textarea's own delete keeps ⌘Z; setting the value would not.
+    if (!document.execCommand('delete')) boxDraft.value = draft.slice(0, from) + draft.slice(to)
     nextTick(() => {
-      el.setSelectionRange(from + 1, from + 1)
-      caret.value = from + 1
+      el.setSelectionRange(from, from)
+      caret.value = from
     })
     return true
   }
   return false
 }
+
+/**
+ * An attachment goes with its chip. Taken out of the text, by Backspace,
+ * Delete, a selection, a cut or an undo, the chip takes what it named off the
+ * strip; brought back by an undo, it brings it back. Kept here meanwhile, per
+ * draft. Something attached without a chip (the paperclip, "about the whole
+ * message") was never placed, so nothing here touches it.
+ */
+const unplaced = new Map<string, DraftFile>()
+
+/**
+ * The strip shows what came from outside: a picture, an uploaded or dropped
+ * file, a pasted block of text. What `@` or a quote points at inside Cockpit
+ * (a conversation, a ticket, a passage of the thread) is its chip and nothing
+ * more, as a file or a skill is; it still goes with the turn as it always did.
+ * Without a chip in the text it keeps its tile, so nothing attached is unseen.
+ */
+const placedHere = computed(() => new Set(anchorsIn(boxDraft.value, boxFiles.value.map((f) => f.handle))))
+const stripFiles = computed(() => boxFiles.value.filter((f) => !(f.quoted && placedHere.value.has(f.handle))))
+let placedBefore: { key: string; set: Set<string> } | null = null
+watch(
+  () => [boxKey.value, boxDraft.value, boxFiles.value] as const,
+  ([key, draft, files]) => {
+    const mine = (h: string) => key + '\n' + h
+    const kept = [...unplaced.entries()].filter(([k]) => k.startsWith(key + '\n')).map(([, f]) => f)
+    const now = new Set(anchorsIn(draft, [...files, ...kept].map((f) => f.handle)))
+    let next = files
+    for (const f of kept) {
+      if (files.some((g) => g.handle === f.handle)) unplaced.delete(mine(f.handle))
+      else if (now.has(f.handle)) {
+        next = [...next, f]
+        unplaced.delete(mine(f.handle))
+      }
+    }
+    if (placedBefore?.key === key) {
+      const gone = next.filter((f) => placedBefore!.set.has(f.handle) && !now.has(f.handle))
+      for (const f of gone) unplaced.set(mine(f.handle), f)
+      if (gone.length) next = next.filter((f) => !gone.includes(f))
+    }
+    placedBefore = { key, set: now }
+    if (next !== files) boxFiles.value = next
+  },
+  { immediate: true },
+)
 
 /**
  * The draft cut into words and chips, every character kept: an attachment's or
@@ -960,12 +1157,16 @@ function chipParts(draft: string): { kind: 'text' | 'anchor'; text: string }[] {
       continue
     }
     let at = 0
-    for (const m of text.matchAll(/(^|\s)@(\S+)/g)) {
-      if (!fileInserts.value.has(m[2]!.replace(/\u2011/g, '-'))) continue
+    // A picked file, `@name`; and a plugin's skill, `#plugin:skill`, whose
+    // colon the attachments' handle grammar has no room for (the core reads it).
+    for (const m of text.matchAll(/(^|\s)([@#])(\S+)/g)) {
+      const token = m[3]!
+      const plain = token.replace(/\u2011/g, '-').replace(/\u2060/g, '')
+      if (m[2] === '@' ? resolveFile(token) === null : !skillTokens.value.has(plain)) continue
       const from = m.index! + m[1]!.length
       if (from > at) out.push({ kind: 'text', text: text.slice(at, from) })
-      out.push({ kind: 'anchor', text: text.slice(from, from + 1 + m[2]!.length) })
-      at = from + 1 + m[2]!.length
+      out.push({ kind: 'anchor', text: text.slice(from, from + 1 + token.length) })
+      at = from + 1 + token.length
     }
     if (at < text.length) out.push({ kind: 'text', text: text.slice(at) })
   }
@@ -974,6 +1175,7 @@ function chipParts(draft: string): { kind: 'text' | 'anchor'; text: string }[] {
 
 function onKey(ev: KeyboardEvent): void {
   if (ev.key === 'Backspace' && !ev.metaKey && !ev.altKey && eatAnchor(ev)) return
+  if (ev.key === 'Delete' && !ev.metaKey && !ev.altKey && eatAnchor(ev, true)) return
   if (picking.value) {
     if (ev.key === 'ArrowDown') {
       ev.preventDefault()
@@ -1095,7 +1297,7 @@ function pick(): void {
  */
 async function take(list: Iterable<File>): Promise<void> {
   const added = await attachFiles(list)
-  if (added.length) insertAtCaret(added.map((f) => anchorWritten(f.handle)).join(' '))
+  if (added.length) insertAtCaret(added.map((f) => chip(f.handle)).join(' '))
 }
 
 function picked(ev: Event): void {
@@ -1134,7 +1336,7 @@ function onPaste(ev: ClipboardEvent): void {
     caret.value = from
   }
   const f = attachText(text.replace(/\r\n?/g, '\n'))
-  if (f) insertAtCaret(anchorWritten(f.handle))
+  if (f) insertAtCaret(chip(f.handle))
 }
 
 /**
@@ -1148,7 +1350,7 @@ function onPaste(ev: ClipboardEvent): void {
  */
 function quote(text: string, from: QuoteSource): void {
   const f = attachText(text.replace(/\r\n?/g, '\n'), from)
-  if (f) insertAtCaret(anchorWritten(f.handle))
+  if (f) insertAtCaret(chip(f.handle))
 }
 
 /**
@@ -1245,10 +1447,56 @@ interface Written {
   text: string
   /** The caret is in it, so it is being written rather than read. */
   live: boolean
+  /** A finished chip, cut into what is drawn: its sigil hides under an icon. */
+  chip?: Chip
+}
+interface Chip {
+  lead: string
+  sigil: string
+  name: string
+  trail: string
+  /** An attached picture: the chip's icon is the picture itself. */
+  pic?: string
+  /** A file: its icon is the file's own, by name. */
+  file?: string
+  icon?: 'ticket' | 'conv' | 'term' | 'paste' | 'quote' | 'skill' | 'doc' | 'wait'
+}
+
+/** What a chip of this token stands for, read off the attachments and skills. */
+function chipOf(text: string): Chip {
+  const lead = /^\u00a0*/.exec(text)![0]
+  const trail = /\u00a0*$/.exec(text.slice(lead.length))![0]
+  const core = text.slice(lead.length, text.length - trail.length)
+  const c: Chip = { lead, sigil: core.slice(0, 1), name: core.slice(1), trail }
+  const plain = c.name.replace(/\u2011/g, '-').replace(/\u2060/g, '')
+  if (c.sigil === '@') return { ...c, file: plain.slice(plain.lastIndexOf('/') + 1) }
+  const f = boxFiles.value.find((x) => x.handle === plain)
+  if (!f) return { ...c, icon: 'skill' }
+  if (f.mediaType.startsWith('image/')) return { ...c, pic: dataUrl(f) }
+  // A conversation still being summarised: its chip is where that shows now.
+  if (f.pending) return { ...c, icon: 'wait' }
+  const icon =
+    f.quoted === 'ticket' ? 'ticket' : f.quoted === 'conversation' ? 'conv' : f.quoted === 'terminal' ? 'term'
+      : f.quoted ? 'quote' : f.pasted ? 'paste' : 'doc'
+  return { ...c, icon }
+}
+
+/**
+ * What the box holds, keystroke by keystroke. The mirror draws the text now,
+ * so it cannot wait for `v-model`, which holds back while an input method is
+ * composing: an accent being typed would be invisible until it was finished.
+ */
+const shown = ref(boxDraft.value)
+watch(boxDraft, (v) => {
+  shown.value = v
+})
+function onInput(): void {
+  if (box.value) shown.value = box.value.value
+  track()
 }
 
 const written = computed<Written[]>(() => {
-  const draft = boxDraft.value
+  const draft = shown.value
   const at = caret.value
   const out: Written[] = []
   let i = 0
@@ -1276,7 +1524,7 @@ const written = computed<Written[]>(() => {
     const after = out[k + 1]
     if (before?.kind === 'text') {
       const room = /\u00a0*$/.exec(before.text)![0].length
-      const n = Math.min(room, ANCHOR_PAD.length)
+      const n = Math.min(room, CHIP_LEAD.length + ANCHOR_PAD.length)
       before.text = before.text.slice(0, before.text.length - n)
       w.text = '\u00a0'.repeat(n) + w.text
     }
@@ -1286,6 +1534,7 @@ const written = computed<Written[]>(() => {
       after.text = after.text.slice(n)
       w.text = w.text + '\u00a0'.repeat(n)
     }
+    w.chip = chipOf(w.text)
   }
   // A trailing newline collapses in a div but not in a textarea, so the mirror
   // would come up one line short and every pill below it would sit high.
@@ -1317,45 +1566,74 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
       <!-- The files, over the box: the list is what the word being typed could
            mean, so it belongs against the word rather than below the row. -->
       <ul v-if="picking" ref="mentionList" class="mentions">
-        <template v-for="x in listed" :key="'head' in x ? 'head:' + x.head.kind : x.row.key">
-          <!-- One header per kind, with how many there are: ⇥ narrows to it. -->
-          <li
-            v-if="'head' in x"
-            class="head"
-            :title="narrow ? '⇧⇥ for every kind' : '⇥ for only ' + x.head.name.toLowerCase()"
-          >
-            {{ x.head.name }}<span class="n">{{ x.head.total }}</span>
-          </li>
-          <li
-            v-else
-            :class="{ on: x.i === cursor, off: x.row.off, add: x.row.add }"
-            :title="x.row.off"
-            @mousedown.prevent="accept(x.row, true)"
-          >
-            <!-- An attached picture shows itself: it is answered by looking. -->
-            <img v-if="x.row.pic" class="tiny" :src="x.row.pic" alt="" />
-            <SquareSlash v-else-if="x.row.command" class="xs" />
-            <Paperclip v-else-if="x.row.add" class="xs" />
-            <Sparkles v-else-if="x.row.skill" class="xs" />
-            <MessageSquare v-else-if="x.row.conversation || x.row.glyph === 'conv'" class="xs" />
-            <Ticket v-else-if="x.row.ticket || x.row.glyph === 'ticket'" class="xs" />
-            <SquareTerminal v-else-if="x.row.glyph === 'term'" class="xs" />
-            <FileIcon v-else-if="x.row.kind === 'file'" :name="x.row.label" :plain="x.i === cursor" />
-            <FileText v-else class="xs" />
-            <span class="path" :class="{ cmd: x.row.command || x.row.ticket, key: x.row.ticket }">{{ x.row.label }}</span>
-            <span v-if="x.row.title" class="path">{{ x.row.title }}</span>
-            <span v-if="x.row.command?.args" class="args">{{ x.row.command.args }}</span>
-            <!-- Which repository the file is in, or what the row answers to.
-                 Only when there is something to say. -->
-            <span v-if="x.row.hint" class="from">{{ x.row.hint }}</span>
-          </li>
-        </template>
+        <!-- Only while ⇥ has narrowed it: which kind this is, and the way back. -->
+        <li v-if="narrow && slash === null" class="scope" title="⇧⇥ for every kind">{{ narrowName }}</li>
+        <li
+          v-for="(m, i) in matches"
+          :key="m.key"
+          :class="{ on: i === cursor, off: m.off }"
+          :title="m.off"
+          @mousedown.prevent="accept(m, true)"
+        >
+          <!-- A command: one line, as it always was. -->
+          <template v-if="m.command">
+            <SquareSlash class="xs" />
+            <span class="name cmd">{{ m.label }}</span>
+            <span v-if="m.command?.args" class="args">{{ m.command.args }}</span>
+            <span v-if="m.hint" class="from">{{ m.hint }}</span>
+          </template>
+          <!-- Anything `@` points at: a tile in its kind's colour, the name, and
+               under it the kind in a word, then what places it. Told apart at a
+               glance, without headers between them. -->
+          <template v-else>
+            <span class="tile" :class="'k-' + tileOf(m)">
+              <img v-if="m.pic" :src="m.pic" alt="" />
+              <Sparkles v-else-if="m.skill" class="xs" />
+              <MessageSquare v-else-if="m.conversation || m.glyph === 'conv'" class="xs" />
+              <Ticket v-else-if="m.ticket || m.glyph === 'ticket'" class="xs" />
+              <SquareTerminal v-else-if="m.glyph === 'term'" class="xs" />
+              <FileIcon v-else-if="m.kind === 'file'" :name="m.label" />
+              <FileText v-else class="xs" />
+            </span>
+            <span class="lines">
+              <span class="line">
+                <span class="name" :class="{ cmd: m.ticket || m.glyph === 'ticket' }"
+                  ><span v-for="(p, j) in marked(m.label, m.kind === 'file')" :key="j" :class="{ hit: p.hit }">{{ p.text }}</span></span
+                >
+                <span v-if="m.title" class="sub grow"
+                  ><span v-for="(p, j) in marked(m.title)" :key="j" :class="{ hit: p.hit }">{{ p.text }}</span></span
+                >
+              </span>
+              <span class="line meta">
+                <span class="kw">{{ kindWord(m) }}</span>
+                <template v-if="m.changed"><span class="sep">·</span><span class="changed">changed</span></template>
+                <!-- A long folder keeps its end, the part that tells two names apart. -->
+                <template v-if="m.dir"
+                  ><span class="sep">·</span
+                  ><span class="dir" :title="m.dir"
+                    ><span class="ltr"
+                      ><span v-for="(p, j) in marked(m.dir)" :key="j" :class="{ hit: p.hit }">{{ p.text }}</span></span
+                    ></span
+                  ></template
+                >
+                <template v-if="m.kind === 'file' ? m.hint : m.kind !== 'att' && m.hint"
+                  ><span class="sep">·</span
+                  ><span class="more"
+                    ><span v-for="(p, j) in m.kind === 'file' ? marked(m.hint) : [{ text: m.hint!, hit: false }]" :key="j" :class="{ hit: p.hit }">{{
+                      p.text
+                    }}</span></span
+                  ></template
+                >
+              </span>
+            </span>
+          </template>
+        </li>
       </ul>
 
       <!-- What is attached, over the box and under the mentions: it is part of
            the question being written, so it reads before the words rather than
            under the row of settings that shape the answer. -->
-      <ul v-if="boxFiles.length || openingTicket" class="files">
+      <ul v-if="stripFiles.length || openingTicket" class="files">
         <!-- §5 — the topic's ticket, which the conversation opens with. -->
         <li
           v-if="openingTicket"
@@ -1376,7 +1654,7 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
           </button>
         </li>
         <li
-          v-for="f in boxFiles"
+          v-for="f in stripFiles"
           :key="f.id"
           :class="{
             pic: f.mediaType.startsWith('image/'),
@@ -1459,11 +1737,13 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
              them: that is the only way the pill can be exactly as wide as the
              word it is behind, at every wrap and every window width. -->
         <div ref="mirror" class="mirror" aria-hidden="true">
+          <!-- On one line each: a blank between these tags would be a blank in
+               the text, and this layer may not hold one the box does not. -->
           <span
             v-for="(w, i) in written"
             :key="i"
-            :class="{ pill: w.kind === 'anchor' && !w.live }"
-          >{{ w.text }}</span>
+            :class="{ pill: w.chip }"
+          ><template v-if="w.chip">{{ w.chip.lead }}<span class="sig">{{ w.chip.sigil }}<span class="ico"><img v-if="w.chip.pic" :src="w.chip.pic" alt="" /><FileIcon v-else-if="w.chip.file" :name="w.chip.file" /><Loader v-else-if="w.chip.icon === 'wait'" class="spin" /><Ticket v-else-if="w.chip.icon === 'ticket'" /><MessageSquare v-else-if="w.chip.icon === 'conv'" /><SquareTerminal v-else-if="w.chip.icon === 'term'" /><Sparkles v-else-if="w.chip.icon === 'skill'" /><TextQuote v-else-if="w.chip.icon === 'quote'" /><FileText v-else /></span></span>{{ w.chip.name }}{{ w.chip.trail }}</template><template v-else>{{ w.text }}</template></span>
         </div>
 
         <textarea
@@ -1476,7 +1756,7 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
           @keydown="onKey"
           @keyup="track"
           @click="track"
-          @input="track"
+          @input="onInput"
           @paste="onPaste"
           @scroll="syncScroll"
           @focus="focused = true"
@@ -1664,17 +1944,39 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
    way in a page that mounts this component alone and the other way in the
    app, where the textarea painted solid white over the mirror the moment it
    took focus. The chips were there the whole time, underneath it. */
-.prompt:focus { box-shadow: none; border-color: transparent; background: transparent; }
+.prompt:focus { box-shadow: none; border-color: transparent; background: transparent; color: transparent; }
+/* The box's own characters are not drawn: the mirror under it draws them, so
+   a chip can show an icon and a name where its `#` or `@` is. The box keeps
+   the caret, the selection and everything typing does. */
+.prompt { color: transparent; caret-color: var(--text); }
+.prompt::placeholder { color: var(--text-dim); }
+.prompt::selection { color: transparent; background: color-mix(in srgb, var(--accent) 28%, transparent); }
 
 .mirror {
   position: absolute;
   inset: 0;
   z-index: 0;
   overflow: hidden;
-  /* The characters are only here to be measured against. */
-  color: transparent;
+  /* What is read: the box above draws no characters of its own. */
+  color: var(--text);
   user-select: none;
 }
+/* A chip's `#` or `@` is still there, as wide as ever, and not drawn: its
+   icon is, over it and the blank before it. */
+.mirror .sig { position: relative; color: transparent; }
+.mirror .ico {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  color: var(--text-muted);
+}
+.mirror .ico :deep(svg) { width: 11px; height: 11px; }
+.mirror .ico img { width: 12px; height: 12px; border-radius: 3px; object-fit: cover; display: block; }
 
 /* A finished anchor, wearing the same clothes as the chips in the row below —
    `.opt`, the Plan and Model buttons — a shade smaller, because this one sits
@@ -1948,13 +2250,13 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
   box-shadow: var(--shadow-sm);
   /* About eleven rows and three kinds' headers; past that it scrolls, and the
      row the arrows land on is brought into view. */
-  max-height: 340px;
+  max-height: min(440px, 60vh);
   overflow-y: auto;
 }
 .mentions li {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   padding: 5px 8px;
   border-radius: 5px;
   font-size: var(--fs-xs);
@@ -1972,23 +2274,48 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
   color: var(--text-dim);
 }
 .mentions .lucide { flex: none; color: var(--text-dim); }
-.mentions .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mentions .path.cmd { flex: none; font-family: var(--mono); color: var(--text); }
-/* A ticket's title, after its key: the part that gives way when the row is short. */
-.mentions .path.key + .path { flex: 1 1 auto; }
-/* A kind's header: small and dim, the count at the far end. Not a row the
-   arrows stop on. */
-.mentions li.head {
-  padding: 7px 8px 2px;
+/* Narrowed by ⇥: the kind, as the list's one line of text above its rows. */
+.mentions li.scope {
+  padding: 3px 8px 4px;
   font-size: 10.5px;
   font-weight: 560;
-  color: var(--text-dim);
+  color: var(--accent);
   cursor: default;
 }
-.mentions li.head:first-child { padding-top: 3px; }
-.mentions li.head .n { margin-left: auto; font-weight: 400; }
-.mentions li.add { color: var(--text-dim); }
-.mentions li.add.on { color: var(--text); }
+/* What it is called reads first; where it is, after it and quieter. */
+.mentions .name { flex: none; max-width: 70%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; }
+.mentions .name.cmd { font-family: var(--mono); }
+.mentions .sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+.mentions .sub.grow { flex: 1 1 auto; }
+/* The kind's tile: its colour says ticket, conversation, file, before a word is read. */
+.mentions .tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--text-muted);
+  overflow: hidden;
+}
+.mentions .tile .lucide { color: inherit; width: 14px; height: 14px; }
+.mentions .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mentions .tile.k-ticket { background: var(--info-soft); color: var(--info); }
+.mentions .tile.k-conv { background: var(--agent-soft); color: var(--agent); }
+.mentions .tile.k-skill { background: var(--ok-soft); color: var(--ok); }
+.mentions .tile.k-att { background: var(--accent-soft); color: var(--accent); }
+.mentions .lines { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.mentions .line { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.mentions .meta { gap: 5px; font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+.mentions .meta .kw { flex: none; color: var(--text-muted); font-weight: 500; }
+.mentions .meta .sep { flex: none; }
+.mentions .meta .changed { flex: none; color: var(--warn); }
+.mentions .meta .more { flex: none; }
+.mentions .meta .dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.mentions .meta .ltr { direction: ltr; unicode-bidi: isolate; }
+/* The letters the word typed found. */
+.mentions .hit { color: var(--accent); font-weight: 600; }
 .mentions :deep(svg.sm) { flex: none; width: 12px; height: 12px; }
 
 /* §5 — the ticket the conversation opens with. Left out, it stays, dimmed,
@@ -1998,12 +2325,4 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
 .mentions .args { flex: none; font-family: var(--mono); color: var(--text-dim); }
 .mentions .args::before { content: '['; }
 .mentions .args::after { content: ']'; }
-.mentions .tiny {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
-  object-fit: cover;
-  display: block;
-}
 </style>

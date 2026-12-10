@@ -1732,16 +1732,32 @@ export function alongsideChosen(scope: AgentScope | null): boolean {
 }
 
 /**
- * A file picked from `@` is drawn as a chip, so it is written with the chip's
- * room around it (`ANCHOR_PAD`) and non-breaking dashes. The agent is sent the
- * `@path` it always was: the room goes, a plain space stands where no space
- * was typed, and the dashes are plain again.
+ * Each box's way of turning a file chip's name back into the path it stands
+ * for, set by the composer showing that box: only it knows the scope's files.
  */
-export function plainFileChips(prompt: string): string {
-  // Its dashes were written non-breaking, so the chip is never cut in two at a line's end.
-  return prompt.replace(/@\S+/g, (t) => t.replace(/\u2011/g, '-')).replace(/( ?)\u00a0\u00a0(@\S+)\u00a0\u00a0( ?)/g, (_m, a: string, path: string, b: string, at: number) =>
-    (a || (at === 0 ? '' : ' ')) + path + (b || ' '),
-  )
+export const fileChipResolvers = new Map<string, (token: string) => string | null>()
+
+/**
+ * The chips as the agent has always read them. A file picked from `@` is
+ * written by its name (`@CategoriesTest.php`), with a chip's room around it
+ * and non-breaking dashes; the agent is sent the `@path` it always was: the
+ * path, plain dashes, and a plain space where no space was typed. An anchor
+ * loses the two blanks the composer adds in front of it for its icon.
+ */
+export function plainFileChips(prompt: string, key?: string): string {
+  const resolve = key ? fileChipResolvers.get(key) : undefined
+  return prompt
+    .replace(/\u00a0{3,4}(?=#)/g, '\u00a0\u00a0')
+    // The word joiners that keep a chip on one line: nothing the agent reads.
+    .replace(/#\u2060/g, '#')
+    .replace(/:\u2060/g, ':')
+    .replace(/(^|\s)@(\S+)/g, (_m, sp: string, t: string) => {
+      const plain = t.replace(/\u2011/g, '-').replace(/\u2060/g, '')
+      return sp + '@' + (resolve?.(plain) ?? plain)
+    })
+    .replace(/( ?)\u00a0{2,4}(@\S+)\u00a0\u00a0( ?)/g, (_m, a: string, path: string, b: string, at: number) =>
+      (a || (at === 0 ? '' : ' ')) + path + (b || ' '),
+    )
 }
 
 export async function startAgentIn(
@@ -1752,7 +1768,7 @@ export async function startAgentIn(
   /** The box it was asked in — a thread's own, when that thread cannot go on. */
   key = draftKey(scope, null),
 ): Promise<boolean> {
-  prompt = plainFileChips(prompt)
+  prompt = plainFileChips(prompt, key)
   if (stopAgentOnProtected(scopeCheckouts(scope), key)) return false
   const res = await guard(() =>
     client.call('agent.start', {
@@ -3740,7 +3756,8 @@ export function attachConversation(c: Conversation): DraftFile | null {
   }
   const key = activeDraftKey.value
   const title = c.title || 'untitled'
-  const handle = handleFor(title, agentFiles.value.map((f) => f.handle))
+  // Its first three words: the chip is read inside a sentence, and the tile says the whole title.
+  const handle = handleFor(title.split(/\s+/).slice(0, 3).join(' '), agentFiles.value.map((f) => f.handle))
   const id = 'df_' + Math.random().toString(36).slice(2, 10)
   agentFiles.value = [
     ...agentFiles.value,
@@ -8576,9 +8593,9 @@ export async function sendTurn(
   prompt: string,
   files: DraftFile[] = [],
 ): Promise<boolean> {
-  prompt = plainFileChips(prompt)
-  const c = state.agents.find((x) => x.id === sessionId)
   const key = draftKey(null, sessionId)
+  prompt = plainFileChips(prompt, key)
+  const c = state.agents.find((x) => x.id === sessionId)
   if (c && stopAgentOnProtected(state.workspaces.filter((w) => c.workspaceIds.includes(w.id)), key)) return false
   rememberPrompt(prompt)
   if (c && isLive(c)) {
