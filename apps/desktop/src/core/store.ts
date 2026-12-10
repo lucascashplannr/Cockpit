@@ -8672,6 +8672,14 @@ function filesSentence(plan: RevertPreviewEntry[], redo: boolean): string {
  * toast would be louder than the loss.
  */
 async function restoreFiles(key: string, sent: Attachment[]): Promise<void> {
+  const back = await readSentFiles(sent)
+  // Only into a box that is still as it was left: something typed or dropped
+  // in the meantime is theirs, and this does not get to reorder it.
+  if (back.length && !state.attachments[key]?.length) state.attachments[key] = back
+}
+
+/** A sent turn's files, read back from the core's copy; one whose copy is gone is left out. */
+async function readSentFiles(sent: Attachment[]): Promise<DraftFile[]> {
   const back: DraftFile[] = []
   for (const a of sent) {
     const data = await guard(() => client.call('agent.attachment', { path: a.path }))
@@ -8687,9 +8695,23 @@ async function restoreFiles(key: string, sent: Attachment[]): Promise<void> {
       ...(a.pasted && a.quoted ? { quoted: a.quoted } : {}),
     })
   }
-  // Only into a box that is still as it was left: something typed or dropped
-  // in the meantime is theirs, and this does not get to reorder it.
-  if (back.length && !state.attachments[key]?.length) state.attachments[key] = back
+  return back
+}
+
+/**
+ * What a message recalled with ↑ went with: its pictures, files, pasted text,
+ * tickets and conversations, from the latest turn that sent those words, in
+ * any conversation. Read from the core's saved copies, the paths the turn
+ * keeps, so the history itself holds only words. A copy that is gone (its
+ * conversation deleted for good) is left out; the words still come back.
+ */
+export async function recalledFiles(prompt: string): Promise<DraftFile[]> {
+  const t = prompt.trim()
+  let best: AgentTurn | null = null
+  for (const c of state.agents)
+    for (const turn of c.history)
+      if (turn.attachments?.length && turn.prompt.trim() === t && (!best || turn.startedAt > best.startedAt)) best = turn
+  return best ? readSentFiles(best.attachments) : []
 }
 
 /**

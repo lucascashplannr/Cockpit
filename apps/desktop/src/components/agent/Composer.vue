@@ -8,7 +8,7 @@ import FileIcon from '../FileIcon.vue'
 import {
   accountFor, agentAccounts, chooseAccount, setConversationAccount, attachTicket, ticketDetails, toggleTicket, wantTicket,
   activeDraftKey, attachConversation, fileChipResolvers, attachFiles, attachText, client, dataUrl, detachFile,
-  draftKey, engineName, guard, isLive, isLongPaste, lastActivityAt, loadoutChoiceFor, modeFor, openDraftFiles, skillsKey,
+  draftKey, engineName, guard, isLive, recalledFiles, isLongPaste, lastActivityAt, loadoutChoiceFor, modeFor, openDraftFiles, skillsKey,
   pickMode, placedHandles, projectOfConversation, saveComposer, state, switchMode,
 } from '../../core/store.js'
 import {
@@ -577,6 +577,8 @@ const byName = computed(() => {
 function resolveFile(token: string): string | null {
   const t = token.replace(/\u2011/g, '-').replace(/\u2060/g, '')
   if (fileInserts.value.has(t)) return t
+  const away = elsewhere.get(boxKey.value + '\n' + t)
+  if (away) return away
   const hits = (byName.value.get(t.slice(t.lastIndexOf('/') + 1)) ?? []).filter((f) => f.hay === t || f.hay.endsWith('/' + t))
   return hits.length === 1 ? hits[0]!.insert : null
 }
@@ -967,7 +969,6 @@ function accept(r: Row | undefined, run = false): void {
   // A file's `@` is wider than a `#`, so one blank less in front evens the icons out.
   // Dashes that do not break, and a word joiner after the `@` and each `/`:
   // a chip is one piece, never split over two lines. Both go at send.
-  const glue = (f: FileRef) => '@\u2060' + shortName(f).replace(/-/g, '\u2011').replace(/\//g, '/\u2060')
   // A plugin's skill, `#plugin:skill`, is glued after its `#` and colon the same way.
   const token = r.file
     ? '\u00a0' + ANCHOR_PAD + glue(r.file) + ANCHOR_PAD
@@ -1020,6 +1021,17 @@ function insertAtCaret(text: string): void {
   })
 }
 
+/**
+ * Files a recalled message named that this box's repositories do not hold,
+ * by box and the name their chip shows: `@Name.vue` goes as the path it went as.
+ */
+const elsewhere = new Map<string, string>()
+
+/** A picked file as the box writes it: its short name, glued so it never splits over two lines. */
+function glue(f: FileRef): string {
+  return '@\u2060' + shortName(f).replace(/-/g, '\u2011').replace(/\//g, '/\u2060')
+}
+
 /* ── prompt history ───────────────────────────────────────────────────── */
 
 const histAt = ref(-1)
@@ -1036,7 +1048,54 @@ function walkHistory(step: number, ev: KeyboardEvent): void {
   if (next < -1 || next >= state.promptHistory.length) return
   ev.preventDefault()
   histAt.value = next
-  boxDraft.value = next === -1 ? '' : (state.promptHistory[next] ?? '')
+  const sent = next === -1 ? '' : (state.promptHistory[next] ?? '')
+  boxDraft.value = asWritten(sent)
+  void recallFiles(sent, next)
+}
+
+/**
+ * A sent message comes back as it was written: a file the scope still has is
+ * its chip again (`@Name.vue`), not the path it was sent as. One the scope
+ * does not have stays the path it was, which still says where to look.
+ */
+function asWritten(sent: string): string {
+  // Sending took the room in front of each `#` chip down to the anchor's own;
+  // the icon drawn there wants it back.
+  const room = sent.replace(/(^|[^\u00a0])\u00a0\u00a0(?=#)/g, '$1' + CHIP_LEAD + ANCHOR_PAD)
+  return room.replace(/(^|\s)@(\S+)/g, (m, sp: string, t: string) => {
+    const f = allFiles.value.find((x) => x.insert === t)
+    if (f) return sp + '\u00a0' + ANCHOR_PAD + glue(f) + ANCHOR_PAD
+    // A file of another repository, sent by its whole path: still a chip, by
+    // its name, unless that name already means a file here.
+    if (!t.startsWith('/') || t.endsWith('/')) return m
+    const name = t.slice(t.lastIndexOf('/') + 1)
+    const k = boxKey.value + '\n' + name
+    if (byName.value.has(name) || (elsewhere.has(k) && elsewhere.get(k) !== t)) return m
+    elsewhere.set(k, t)
+    return sp + '\u00a0' + ANCHOR_PAD + '@\u2060' + name.replace(/-/g, '\u2011') + ANCHOR_PAD
+  })
+}
+
+/**
+ * And what it went with: the pictures and files on the strip, the tickets and
+ * conversations behind its chips. Each step of ↑ or ↓ swaps the ones it
+ * brought for the next message's; anything attached before the walk stays.
+ */
+let fromHistory: string[] = []
+// Another conversation's box starts its own walk, from the newest message.
+watch(boxKey, () => {
+  histAt.value = -1
+  fromHistory = []
+})
+async function recallFiles(sent: string, at: number): Promise<void> {
+  const key = boxKey.value
+  const back = sent ? await recalledFiles(sent) : []
+  // Walked on while the core answered: that message's files are not this one's.
+  if (histAt.value !== at || boxKey.value !== key) return
+  const keep = boxFiles.value.filter((f) => !fromHistory.includes(f.id))
+  const fresh = back.filter((f) => !keep.some((k) => k.handle === f.handle))
+  fromHistory = fresh.map((f) => f.id)
+  boxFiles.value = [...keep, ...fresh]
 }
 
 /**
