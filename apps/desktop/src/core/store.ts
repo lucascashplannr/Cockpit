@@ -8679,7 +8679,7 @@ async function restoreFiles(key: string, sent: Attachment[]): Promise<void> {
 }
 
 /** A sent turn's files, read back from the core's copy; one whose copy is gone is left out. */
-async function readSentFiles(sent: Attachment[]): Promise<DraftFile[]> {
+export async function readSentFiles(sent: Attachment[]): Promise<DraftFile[]> {
   const back: DraftFile[] = []
   for (const a of sent) {
     const data = await guard(() => client.call('agent.attachment', { path: a.path }))
@@ -8696,6 +8696,32 @@ async function readSentFiles(sent: Attachment[]): Promise<DraftFile[]> {
     })
   }
   return back
+}
+
+/**
+ * A sent message on the clipboard, beside its plain words: what it said as
+ * sent and the saved copies of what it went with, by path. Only a Cockpit
+ * composer asks for this type; every other app reads the words.
+ */
+export const MESSAGE_MIME = 'application/x-cockpit-message'
+export interface CopiedMessage {
+  prompt: string
+  attachments: Attachment[]
+}
+
+/** The words for everyone, the message for a composer: one copy, both kinds. */
+export function copyMessage(plain: string, message: CopiedMessage): boolean {
+  const put = (e: ClipboardEvent): void => {
+    e.preventDefault()
+    e.clipboardData?.setData('text/plain', plain)
+    e.clipboardData?.setData(MESSAGE_MIME, JSON.stringify(message))
+  }
+  document.addEventListener('copy', put)
+  try {
+    return document.execCommand('copy')
+  } finally {
+    document.removeEventListener('copy', put)
+  }
 }
 
 /**

@@ -8,12 +8,12 @@ import FileIcon from '../FileIcon.vue'
 import {
   accountFor, agentAccounts, chooseAccount, setConversationAccount, attachTicket, ticketDetails, toggleTicket, wantTicket,
   activeDraftKey, attachConversation, fileChipResolvers, attachFiles, attachText, client, dataUrl, detachFile,
-  draftKey, engineName, guard, isLive, recalledFiles, isLongPaste, lastActivityAt, loadoutChoiceFor, modeFor, openDraftFiles, skillsKey,
+  draftKey, engineName, guard, isLive, recalledFiles, readSentFiles, MESSAGE_MIME, type CopiedMessage, isLongPaste, lastActivityAt, loadoutChoiceFor, modeFor, openDraftFiles, skillsKey,
   pickMode, placedHandles, projectOfConversation, saveComposer, state, switchMode,
 } from '../../core/store.js'
 import {
   AGENT_COMMANDS, ANCHOR_PAD, CLAUDE_MODELS, COMMAND_ENGINES, anchorOf, anchorsIn, anchorWritten, commandOff, isTracker, parseTicketRef,
-  splitPrompt, trackerName,
+  handleFor, splitPrompt, trackerName,
 } from '@cockpit/shared'
 import type { AgentCommand, AgentScope, Conversation, DiffFile, EngineModel, PermissionMode, QuoteSource, TicketSummary } from '@cockpit/shared'
 import type { DraftFile } from '../../core/store.js'
@@ -1059,10 +1059,7 @@ function walkHistory(step: number, ev: KeyboardEvent): void {
  * does not have stays the path it was, which still says where to look.
  */
 function asWritten(sent: string): string {
-  // Sending took the room in front of each `#` chip down to the anchor's own;
-  // the icon drawn there wants it back.
-  const room = sent.replace(/(^|[^\u00a0])\u00a0\u00a0(?=#)/g, '$1' + CHIP_LEAD + ANCHOR_PAD)
-  return room.replace(/(^|\s)@(\S+)/g, (m, sp: string, t: string) => {
+  return withRoom(sent, chipHandles.value).replace(/(^|\s)@(\S+)/g, (m, sp: string, t: string) => {
     const f = allFiles.value.find((x) => x.insert === t)
     if (f) return sp + '\u00a0' + ANCHOR_PAD + glue(f) + ANCHOR_PAD
     // A file of another repository, sent by its whole path: still a chip, by
@@ -1087,6 +1084,34 @@ watch(boxKey, () => {
   histAt.value = -1
   fromHistory = []
 })
+/**
+ * Each `#` chip with the blank it is drawn on: its icon's room in front, its
+ * padding behind. Sending takes the room in front down to the anchor's own,
+ * and a message is trimmed, which takes all of it from a chip at either end:
+ * the icon was drawn outside its chip. Given back here, and only topped up.
+ */
+function withRoom(text: string, handles: Iterable<string>): string {
+  const need = CHIP_LEAD.length + ANCHOR_PAD.length
+  let out = ''
+  let i = 0
+  let after = 0
+  for (const part of splitPrompt(text, handles)) {
+    const len = part.kind === 'text' ? part.text.length : anchorOf(part.handle).length
+    let piece = text.slice(i, i + len)
+    i += len
+    if (part.kind === 'text') {
+      if (after) piece = '\u00a0'.repeat(Math.max(0, after - /^\u00a0*/.exec(piece)![0].length)) + piece
+      after = 0
+      out += piece
+      continue
+    }
+    if (after) out += '\u00a0'.repeat(after)
+    out += '\u00a0'.repeat(Math.max(0, need - /\u00a0*$/.exec(out)![0].length)) + piece
+    after = ANCHOR_PAD.length
+  }
+  return out + (after ? '\u00a0'.repeat(after) : '')
+}
+
 async function recallFiles(sent: string, at: number): Promise<void> {
   const key = boxKey.value
   const back = sent ? await recalledFiles(sent) : []
@@ -1096,6 +1121,15 @@ async function recallFiles(sent: string, at: number): Promise<void> {
   const fresh = back.filter((f) => !keep.some((k) => k.handle === f.handle))
   fromHistory = fresh.map((f) => f.id)
   boxFiles.value = [...keep, ...fresh]
+  // Its chips are chips now that what they name is here: their room with them.
+  const roomy = withRoom(boxDraft.value, chipHandles.value)
+  if (roomy !== boxDraft.value) {
+    boxDraft.value = roomy
+    nextTick(() => {
+      box.value?.setSelectionRange(roomy.length, roomy.length)
+      caret.value = roomy.length
+    })
+  }
 }
 
 /**
@@ -1377,6 +1411,18 @@ function picked(ev: Event): void {
  */
 function onPaste(ev: ClipboardEvent): void {
   track()
+  // A sent message copied from a thread: the words and what they went with.
+  const copied = ev.clipboardData?.getData(MESSAGE_MIME)
+  if (copied) {
+    try {
+      const m = JSON.parse(copied) as CopiedMessage
+      ev.preventDefault()
+      void pasteMessage(m)
+      return
+    } catch {
+      /* not one of ours after all: the words below, as any paste */
+    }
+  }
   const files = [...(ev.clipboardData?.files ?? [])]
   if (files.length) {
     ev.preventDefault()
@@ -1395,6 +1441,38 @@ function onPaste(ev: ClipboardEvent): void {
   }
   const f = attachText(text.replace(/\r\n?/g, '\n'))
   if (f) insertAtCaret(chip(f.handle))
+}
+
+/**
+ * A copied message, at the caret, as ↑ would bring it back: the words as they
+ * were written (`asWritten`), and its pictures, files, tickets and
+ * conversations read back from their saved copies (`readSentFiles`). One the
+ * box already holds, byte for byte, is that one again; one whose name is
+ * taken here by something else is renamed, in the words too.
+ */
+async function pasteMessage(m: CopiedMessage): Promise<void> {
+  const files = await readSentFiles(m.attachments ?? [])
+  const have = boxFiles.value
+  const taken = new Set(have.map((f) => f.handle))
+  const renamed = new Map<string, string>()
+  const add: DraftFile[] = []
+  for (const f of files) {
+    const same = have.find((x) => x.mediaType === f.mediaType && x.data === f.data)
+    let handle = same?.handle ?? f.handle
+    if (!same) {
+      if (taken.has(handle)) handle = handleFor(f.handle, taken)
+      taken.add(handle)
+      add.push({ ...f, handle })
+    }
+    if (handle !== f.handle) renamed.set(f.handle, handle)
+  }
+  let text = m.prompt
+  if (renamed.size)
+    text = splitPrompt(text, renamed.keys())
+      .map((p) => (p.kind === 'text' ? p.text : '#' + renamed.get(p.handle)!.replace(/-/g, '\u2011')))
+      .join('')
+  if (add.length) boxFiles.value = [...have, ...add]
+  insertAtCaret(asWritten(withRoom(text.trim(), [...chipHandles.value, ...files.map((f) => renamed.get(f.handle) ?? f.handle)])))
 }
 
 /**

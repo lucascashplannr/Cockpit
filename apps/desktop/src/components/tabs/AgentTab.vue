@@ -32,7 +32,7 @@ import {
   saveThreadScroll, sendTurn, sessionsForScope, startAgentIn, startFresh, state, stopConversation, documentConversation,
   chooseMemory, deleteConversation, forgetMemoryChoice, memoryLabel, renameConversation, restoreConversation,
   threadScrollOf, toast, transcriptOf, pickThread, type ThreadScroll, answerPeers, openConversation, peerTitle,
-  MARK_WORDS, openMarkMenu, runAgentGit, gitOff
+  MARK_WORDS, openMarkMenu, runAgentGit, gitOff, copyMessage, type CopiedMessage
 } from '../../core/store.js'
 import {
   AGENT_GIT_EVENT, COMMAND_ENGINES, QUESTION_TOOL, anchorOf, anchorsIn, canonicalSection, commandIn, commandOff, conversationRef, isDocument, isHandoff, isMemorize,
@@ -1226,10 +1226,12 @@ function bubble(turn: Said): ({ text: string } | { file: AttachedFile })[] {
 /** The last thing copied, so the button can say so where it was pressed. */
 const copied = ref<string | null>(null)
 
-async function copy(id: string, text: string): Promise<void> {
+async function copy(id: string, text: string, message?: CopiedMessage): Promise<void> {
   if (!text) return
   try {
-    await navigator.clipboard.writeText(text)
+    // A question goes with what it went with: pasted into a composer, its
+    // pictures, files and chips come back as well as the words.
+    if (!(message && copyMessage(text, message))) await navigator.clipboard.writeText(text)
     copied.value = id
     window.setTimeout(() => {
       if (copied.value === id) copied.value = null
@@ -2102,7 +2104,7 @@ function ago(ts: number): string {
                   :class="{ done: copied === 'q' + x.turn.id }"
                   title="Copy what you asked"
                   aria-label="Copy what you asked"
-                  @click="copy('q' + x.turn.id, asked(x.turn))"
+                  @click="copy('q' + x.turn.id, asked(x.turn), { prompt: x.turn.prompt, attachments: x.turn.attachments ?? [] })"
                 >
                   <Check v-if="copied === 'q' + x.turn.id" class="sm" />
                   <Copy v-else class="sm cp" />
