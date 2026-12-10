@@ -1291,9 +1291,8 @@ function pick(): void {
  *
  * The anchor is inserted rather than merely offered, because the moment of
  * attaching *is* the moment of meaning it: you paste the screenshot after the
- * sentence it illustrates. Deleting the token is how you say "no, this one is
- * about the whole message" — the file stays attached either way, which is the
- * property that makes the token safe to delete.
+ * sentence it illustrates. The same picture pasted again is the one already
+ * attached, named once more; deleting its last chip takes it off (`unplaced`).
  */
 async function take(list: Iterable<File>): Promise<void> {
   const added = await attachFiles(list)

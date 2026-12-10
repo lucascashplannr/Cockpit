@@ -154,6 +154,12 @@ export function turnSegments(
       continue
     }
     const file = byHandle.get(part.handle)!
+    // Named again further on: one picture or file, pointed at twice. It goes
+    // once, where it was first named; after that only its name, like a word.
+    if (placed.has(file.id)) {
+      text(' [' + file.name + ', the same one as above] ')
+      continue
+    }
     placed.add(file.id)
     // Folded text goes back where its tag stands. It was only folded so the
     // box stayed legible; to the engine it is part of the sentence.

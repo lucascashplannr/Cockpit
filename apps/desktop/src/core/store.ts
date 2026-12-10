@@ -3875,26 +3875,40 @@ const MAX_FILES = 12
 export async function attachFiles(list: Iterable<File>): Promise<DraftFile[]> {
   const incoming = [...list]
   if (!incoming.length) return []
-  const room = MAX_FILES - agentFiles.value.length
-  if (room <= 0) {
-    toast('error', MAX_FILES + ' files is the limit for one turn')
-    return []
-  }
   // Sequential rather than `Promise.all`: each handle has to see the ones
   // chosen before it, or pasting two screenshots at once names them both
   // `shot` and the prompt can only point at one of them.
   const taken = new Set(agentFiles.value.map((f) => f.handle))
+  const out: DraftFile[] = []
   const kept: DraftFile[] = []
   let failed = 0
-  for (const file of incoming.slice(0, room)) {
+  let over = 0
+  for (const file of incoming) {
     const f = await readFile(file, taken)
-    if (f) kept.push(f)
-    else failed++
+    if (!f) {
+      failed++
+      continue
+    }
+    // The same picture or file again, byte for byte, is the one already
+    // attached, pointed at once more: one attachment, as many chips as the
+    // sentence wants. It leaves only when the last of its chips does.
+    const same = [...agentFiles.value, ...kept].find((x) => x.mediaType === f.mediaType && x.data === f.data && !x.pasted)
+    if (same) {
+      taken.delete(f.handle)
+      out.push(same)
+      continue
+    }
+    if (agentFiles.value.length + kept.length >= MAX_FILES) {
+      over++
+      continue
+    }
+    kept.push(f)
+    out.push(f)
   }
   if (failed) toast('warn', 'some of those could not be read')
-  if (incoming.length > room) toast('warn', 'only the first ' + room + ' were attached')
+  if (over) toast(kept.length ? 'warn' : 'error', MAX_FILES + ' files is the limit for one turn')
   if (kept.length) agentFiles.value = [...agentFiles.value, ...kept]
-  return kept
+  return out
 }
 
 /**
