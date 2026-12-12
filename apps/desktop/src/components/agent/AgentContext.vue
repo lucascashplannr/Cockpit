@@ -388,7 +388,8 @@ const title = computed(
 <template>
   <div ref="root" class="ctx">
     <!-- Two controls: the clip on its own, then the context drawn as one of
-         the row's pickers (Opus 5.5, Effort…), chevron and all. -->
+         the row's pickers, chevron and all: two values, each after an icon
+         that says what it is, the repositories and the memory. -->
     <div class="pair">
       <button class="clip" title="Attach images or files" aria-label="Attach images or files" @click="emit('attach')">
         <Paperclip />
@@ -396,7 +397,7 @@ const title = computed(
       <button class="what" :class="{ open, narrowed }" :title="title" aria-label="What the agent gets" @click="toggle">
         <Layers class="lead" />
         <span class="v">{{ reposValue }}</span>
-        <span class="div" />
+        <BookMarked class="lead mem-ic" />
         <span class="v mem">{{ memoryShown }}</span>
         <ChevronDown class="chev-d" />
       </button>
@@ -627,16 +628,17 @@ const title = computed(
 .clip .lucide { width: 13px; height: 13px; }
 .what { gap: 5px; padding: 0 6px 0 8px; color: var(--text); font-weight: 550; }
 .clip:hover, .what:hover, .what.open { background: var(--hover); color: var(--text); }
-.what .lead { flex: none; width: 13px; height: 13px; color: var(--text-dim); }
 .chev-d { flex: none; width: 11px; height: 11px; color: var(--text-dim); }
+.what .lead { flex: none; width: 12px; height: 12px; color: var(--text-dim); }
+/* Both values give way when the row runs out, the memory's name first and
+   never to nothing. */
 .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.v:not(.mem) { flex: none; }
-/* ServerSwitch's divider between the two answers, in the picker's own ink. */
-.div { flex: none; width: 1px; height: 12px; margin: 0 2px; background: currentColor; opacity: 0.22; }
+.v.mem { flex-shrink: 4; min-width: 3ch; }
+/* The second fact starts a little further off than a value from its icon. */
+.what .mem-ic { margin-left: 5px; }
 /* Narrowed changes what Start does, so the picker that says it is lit. */
 .what.narrowed, .what.narrowed:hover { background: var(--agent-soft); color: var(--agent); }
-.what.narrowed .lead { color: var(--agent); }
-.what.narrowed .div { opacity: 0.35; }
+.what.narrowed .lead { color: inherit; }
 
 /* ── the menu: upward, from the group's left edge ── */
 .menu {
