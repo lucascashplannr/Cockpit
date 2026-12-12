@@ -20,7 +20,6 @@ import type { DraftFile } from '../../core/store.js'
 import { fuzzyFilter, fuzzyMatch, highlight } from '../../core/fuzzy.js'
 import Picker from './Picker.vue'
 import ContextMeter from './ContextMeter.vue'
-import EffortSlider from './EffortSlider.vue'
 import ModelPicker from './ModelPicker.vue'
 import AgentContext from './AgentContext.vue'
 import { useAgentContext } from './agentContext.js'
@@ -120,13 +119,13 @@ const box = ref<HTMLTextAreaElement | null>(null)
  */
 const models = computed(() => props.engines?.find((e) => e.id === 'claude')?.models ?? CLAUDE_MODELS)
 const EFFORTS = [
-  { id: 'low', label: 'Low', hint: 'quick passes' },
+  { id: 'low', label: 'Low' },
   { id: 'medium', label: 'Medium' },
-  { id: 'high', label: 'High', hint: 'the default' },
+  { id: 'high', label: 'High' },
   { id: 'xhigh', label: 'X-high' },
-  { id: 'max', label: 'Max', hint: 'when correctness beats cost' },
+  { id: 'max', label: 'Max' },
   // Not an engine flag: the core runs it at Max and says the word in each turn.
-  { id: 'ultracode', label: 'Ultracode', hint: 'fans the work out across agents' },
+  { id: 'ultracode', label: 'Ultracode' },
 ]
 
 function pickModel(id: string): void {
@@ -1954,11 +1953,13 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
         :model-value="engine"
         @update:model-value="emit('update:engine', $event)"
       />
-      <ModelPicker :models="models" :model-value="state.engineOptions.model" @update:model-value="pickModel" />
-      <EffortSlider
-        :options="EFFORTS"
-        :model-value="state.engineOptions.effort"
-        @update:model-value="pickEffort"
+      <ModelPicker
+        :models="models"
+        :model-value="state.engineOptions.model"
+        :efforts="EFFORTS"
+        :effort="state.engineOptions.effort"
+        @update:model-value="pickModel"
+        @update:effort="pickEffort"
       />
 
       <!-- Who approves a tool call. Plan is one of the four — §3.7, the plan
@@ -2171,8 +2172,8 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
 /* The steps are set by measure: the full row is ~520px, the first step brings
    it to ~430, the second to ~315, the third to ~290. */
 
-/* Narrow: what repeats the value goes first — the chevrons (the hover already
-   says it opens) and the "Effort" prefix (the tooltip keeps it). */
+/* Narrow: what repeats the value goes first: the chevrons (the hover already
+   says it opens) and a picker's label prefix (the tooltip keeps it). */
 @container (max-width: 530px) {
   .row :deep(.trigger .chev),
   .row :deep(.trigger .lbl) { display: none; }
