@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ChevronDown, ChevronUp, Copy, Eraser, History, RotateCcw, Search, X } from '@lucide/vue'
 import { Terminal, type IMarker } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
+import OverflowMenu from '../OverflowMenu.vue'
 import type { TerminalCommand, Workspace } from '@cockpit/shared'
-import { client, guard, onTermData, onTermExit, openLink, state, terminalRan, toast } from '../../core/store.js'
+import { client, guard, onTermData, onTermExit, openLink, setTerminalShell, state, terminalRan, toast } from '../../core/store.js'
 
 /**
  * §2 — "Il en embarque un, indispensable comme porte de sortie."
@@ -15,8 +16,22 @@ import { client, guard, onTermData, onTermExit, openLink, state, terminalRan, to
  * replace it.
  */
 
-/** `wholeProject`: the shell opens at the project's root folder, not in this checkout. */
-const props = defineProps<{ workspace: Workspace; wholeProject?: boolean }>()
+/**
+ * `wholeProject`: the shell opens at the project's root folder, not in this checkout.
+ * `place` and `tab`: which of the place's terminals this is (`terminalsAt`), so
+ * it finds the shell it drew before. `active`: the one in front, which takes
+ * the focus and the commands sent from the conversation. `bar`: where its
+ * tools go (a selector), in the row its tabs are in, so the tool is one band
+ * and not three; only the one in front puts them there.
+ */
+const props = defineProps<{
+  workspace: Workspace
+  wholeProject?: boolean
+  place: string
+  tab: string
+  active: boolean
+  bar?: string
+}>()
 
 const host = ref<HTMLElement | null>(null)
 const findInput = ref<HTMLInputElement | null>(null)
@@ -34,6 +49,8 @@ const listening = ref(false)
  * and has the key that runs a line as it was written.
  */
 let integrated = false
+/** At its prompt (the integration's `D;`) rather than running something (`C;`). */
+let atPrompt = false
 let patience: number | undefined
 /** Bound by the integration to accept the line without history expansion. */
 const RUN_KEY = '\x1b[7717~'
@@ -44,6 +61,9 @@ const RUN_KEY = '\x1b[7717~'
  */
 let follow: { command: string; replyTo: string; start: IMarker | null } | null = null
 const q = ref('')
+/** In the row beside the tabs Find is an icon until it is asked for (⌘F, or the icon). */
+const findOpen = ref(false)
+const findShown = computed(() => !props.bar || findOpen.value || !!q.value)
 const hits = ref<{ index: number; count: number } | null>(null)
 let unsubscribe: (() => void) | null = null
 let unsubscribeExit: (() => void) | null = null
@@ -174,20 +194,26 @@ function onKey(e: KeyboardEvent): boolean {
 function send(d: string) {
   if (exited.value) {
     // Enter on a dead shell is the one keystroke that means anything.
-    if (d === '\r') void boot()
+    if (d === '\r') void boot(true)
     return
   }
   if (termId.value) void client.call('terminal.write', { termId: termId.value, data: d })
 }
 
-async function boot() {
-  await teardown()
+/**
+ * Draws this tab's shell: the one it drew before, if the core still has it,
+ * with everything it printed since; else a new one. `fresh` ends the old one
+ * first — Restart, or Enter after it exited.
+ */
+async function boot(fresh = false) {
+  await teardown(fresh)
   const el = host.value
   if (!el) return
   error.value = null
   exited.value = false
   listening.value = false
   integrated = false
+  atPrompt = false
 
   const t = new Terminal({
     fontFamily: readVar('--mono', 'monospace'),
@@ -221,6 +247,8 @@ async function boot() {
   // never asks for it) opens.
   let marked = false
   t.parser.registerOscHandler(7717, (data) => {
+    if (data.startsWith('C;')) atPrompt = false
+    if (data.startsWith('D;')) atPrompt = true
     if (data.startsWith('C;') && follow && !follow.start) {
       follow.start = t.registerMarker(0) ?? null
     }
@@ -237,25 +265,45 @@ async function boot() {
     if (marked && t.modes.bracketedPasteMode) listening.value = true
   })
   t.open(el)
-  f.fit()
+  if (el.clientWidth && el.clientHeight) f.fit()
   term.value = t
   fit.value = f
   search.value = s
 
-  const res = await guard(() =>
-    client.call('terminal.open', {
-      ...(props.wholeProject ? { projectId: props.workspace.projectId } : { workspaceId: props.workspace.id }),
-      cols: t.cols,
-      rows: t.rows,
-    }),
-  )
-  if (!res) {
-    error.value = 'Could not open a terminal (node-pty unavailable in the core).'
-    return
+  const before = fresh ? null : (state.terminals[props.place]?.tabs.find((x) => x.id === props.tab)?.termId ?? null)
+  let res: { termId: string; integrated?: boolean } | null = null
+  if (before) {
+    const back = await client
+      .call('terminal.attach', { termId: before, cols: t.cols, rows: t.rows })
+      .catch(() => null)
+    if (term.value !== t) return
+    if (back) {
+      res = { termId: before, integrated: back.integrated }
+      if (back.scrollback) t.write(back.scrollback)
+      // It was at its prompt, or busy, long before this window looked again.
+      listening.value = true
+    }
   }
-  termId.value = res.termId
+  if (!res) {
+    res = await guard(() =>
+      client.call('terminal.open', {
+        ...(props.wholeProject ? { projectId: props.workspace.projectId } : { workspaceId: props.workspace.id }),
+        cols: t.cols,
+        rows: t.rows,
+      }),
+    )
+    if (!res) {
+      error.value = 'Could not open a terminal (node-pty unavailable in the core).'
+      return
+    }
+    // Kept even if this tab went away meanwhile: the next look attaches to it.
+    setTerminalShell(props.place, props.tab, res.termId)
+    if (term.value !== t) return
+  }
+  const id = res.termId
+  termId.value = id
   integrated = !!res.integrated
-  unsubscribe = onTermData(res.termId, (d) => {
+  unsubscribe = onTermData(id, (d) => {
     t.write(d)
     // A shell without the integration never says its prompt is up. Typed
     // before it, a line can be swallowed with the rc files' own output, so
@@ -265,15 +313,19 @@ async function boot() {
       patience = window.setTimeout(() => { listening.value = true }, integrated ? 5000 : 800)
     }
   })
-  unsubscribeExit = onTermExit(res.termId, () => {
+  unsubscribeExit = onTermExit(id, () => {
     termId.value = null
     exited.value = true
+    setTerminalShell(props.place, props.tab, null)
     t.write('\r\n\x1b[2m[process exited — press Enter to start a new shell]\x1b[0m\r\n')
   })
 
   t.onData(send)
 
   ro = new ResizeObserver(() => {
+    // Behind another terminal's tab it is `display: none`, and a fit at
+    // nothing would tell the shell it is one column wide.
+    if (!el.clientWidth || !el.clientHeight) return
     try {
       f.fit()
       if (termId.value) {
@@ -284,10 +336,14 @@ async function boot() {
     }
   })
   ro.observe(el)
-  t.focus()
+  if (props.active) t.focus()
 }
 
-async function teardown() {
+/**
+ * Lets go of the shell. It goes on running in the core — the panel closing,
+ * another place, another tab — unless `kill`: Restart, or Enter after it exited.
+ */
+async function teardown(kill = false) {
   window.clearTimeout(patience)
   patience = undefined
   follow = null
@@ -297,9 +353,10 @@ async function teardown() {
   unsubscribe = null
   unsubscribeExit?.()
   unsubscribeExit = null
-  if (termId.value) {
-    const id = termId.value
-    termId.value = null
+  const id = termId.value
+  termId.value = null
+  if (kill && id) {
+    setTerminalShell(props.place, props.tab, null)
     await client.call('terminal.close', { termId: id }).catch(() => undefined)
   }
   term.value?.dispose()
@@ -314,14 +371,19 @@ async function teardown() {
 function clear() {
   const t = term.value
   if (!t) return
+  // xterm keeps the cursor's row and nothing else, so a prompt wrapped over
+  // two rows lost its first. At a prompt the shell redraws it whole (^L, what
+  // `clear-screen` is bound to, with whatever was being typed); with a program
+  // running, ^L would be that program's keystroke, so only the pane clears.
   t.clear()
+  if (atPrompt && !exited.value) send('\x0c')
   search.value?.clearDecorations()
   hits.value = null
   t.focus()
 }
 
 async function restart() {
-  await boot()
+  await boot(true)
 }
 
 /** The selection if there is one, else everything the buffer still holds. */
@@ -347,6 +409,7 @@ async function copy() {
 }
 
 function openFind() {
+  findOpen.value = true
   const sel = term.value?.getSelection()
   if (sel && !sel.includes('\n')) q.value = sel
   void nextTick(() => {
@@ -370,6 +433,7 @@ function find(dir: 1 | -1, incremental = false) {
 }
 
 function closeFind() {
+  findOpen.value = false
   q.value = ''
   find(1)
   term.value?.focus()
@@ -490,7 +554,7 @@ watch(hq, () => void loadHistory())
 function takeSent() {
   const c = state.terminalSend
   const t = term.value
-  if (!c || !t || !termId.value || !listening.value) return
+  if (!props.active || !c || !t || !termId.value || !listening.value) return
   state.terminalSend = null
   // Only a shell that reports its commands can say where this one's output
   // starts and stops; anywhere else it is run and left at that.
@@ -533,10 +597,10 @@ function finish(t: Terminal, f: NonNullable<typeof follow>, code: number) {
   })
 }
 
-watch([() => state.terminalSend, listening], takeSent)
+watch([() => state.terminalSend, listening, () => props.active], takeSent)
 
 /** Where a run was, when the history spans more than the checkout in front of you. */
-function place(c: TerminalCommand): string {
+function ranAt(c: TerminalCommand): string {
   if (!c.workspaceId || (!props.wholeProject && c.workspaceId === props.workspace.id)) return ''
   return state.workspaces.find((w) => w.id === c.workspaceId)?.name ?? ''
 }
@@ -566,15 +630,30 @@ function repaint() {
 }
 scheme.addEventListener('change', repaint)
 
-onMounted(boot)
+onMounted(() => void boot())
 onBeforeUnmount(() => {
   scheme.removeEventListener('change', repaint)
   void teardown()
 })
-watch(() => (props.wholeProject ? 'project:' + props.workspace.projectId : props.workspace.id), () => {
-  historyOpen.value = false
-  void boot()
-})
+// Brought to the front: sized to the pane it was hidden from, and typed into.
+watch(
+  () => props.active,
+  (on) => {
+    if (!on) return
+    void nextTick(() => {
+      const t = term.value
+      const el = host.value
+      if (!t || !el?.clientWidth || !el.clientHeight) return
+      try {
+        fit.value?.fit()
+        if (termId.value) void client.call('terminal.resize', { termId: termId.value, cols: t.cols, rows: t.rows })
+      } catch {
+        /* element detached */
+      }
+      t.focus()
+    })
+  },
+)
 // After the attribute lands on the root, not with it: `palette()` reads the
 // scheme in force, and reading it in the same tick as the change gets the old
 // one back.
@@ -583,8 +662,9 @@ watch(() => state.theme, () => void nextTick(repaint))
 
 <template>
   <div class="terminal">
-    <div class="bar">
-      <label class="find">
+    <Teleport defer :to="bar || 'body'" :disabled="!bar">
+    <div v-if="active || !bar" class="bar" :class="{ inline: !!bar, finding: !!bar && findShown }">
+      <label v-if="findShown" class="find">
         <Search class="sm" />
         <input
           ref="findInput"
@@ -592,6 +672,7 @@ watch(() => state.theme, () => void nextTick(repaint))
           :placeholder="isMac ? 'Find  ⌘F' : 'Find'"
           spellcheck="false"
           @keydown="onFindKey"
+          @blur="!q && (findOpen = false)"
         />
         <template v-if="q">
           <span class="count num">{{
@@ -604,26 +685,22 @@ watch(() => state.theme, () => void nextTick(repaint))
           </span>
         </template>
       </label>
-      <span class="tools">
-        <button
-          class="icon-btn"
-          :class="{ on: historyOpen }"
-          :title="isMac ? 'History  ⌘Y' : 'History'"
-          @click="toggleHistory"
-        >
-          <History class="sm" />
-        </button>
-        <button class="icon-btn" title="Copy the selection, or everything" :disabled="!term" @click="copy">
-          <Copy class="sm" />
-        </button>
-        <button class="icon-btn" title="Clear the scrollback" :disabled="!term" @click="clear">
-          <Eraser class="sm" />
-        </button>
-        <button class="icon-btn" title="Restart the shell" @click="restart">
-          <RotateCcw class="sm" />
-        </button>
-      </span>
+      <!-- One ⋯ rather than five bare icons: the row it sits in already holds
+           the tabs and their +, and five glyphs at one weight are read by
+           hovering each of them. -->
+      <!-- Clear stays out: it is the one reached for many times a session. -->
+      <button class="icon-btn clear" title="Clear the scrollback" :disabled="!term" @click="clear">
+        <Eraser class="sm" />
+      </button>
+      <OverflowMenu label="Terminal">
+        <button @click="openFind"><Search /> Find <span v-if="isMac" class="kb">⌘F</span></button>
+        <button @click="toggleHistory"><History /> History <span v-if="isMac" class="kb">⌘Y</span></button>
+        <button :disabled="!term" @click="copy"><Copy /> Copy <span class="kb">{{ term?.hasSelection() ? 'selection' : 'all' }}</span></button>
+        <span class="rule" />
+        <button @click="restart"><RotateCcw /> Restart</button>
+      </OverflowMenu>
     </div>
+    </Teleport>
     <div class="wrap">
       <div v-if="error" class="empty"><strong>Terminal unavailable</strong><span>{{ error }}</span></div>
       <div ref="host" class="term" />
@@ -651,7 +728,7 @@ watch(() => state.theme, () => void nextTick(repaint))
             @click="use(c, $event.metaKey || $event.ctrlKey)"
           >
             <span class="line">{{ c.command.replace(/\s*\n\s*/g, ' ⏎ ') }}</span>
-            <span v-if="place(c)" class="meta place">{{ place(c) }}</span>
+            <span v-if="ranAt(c)" class="meta place">{{ ranAt(c) }}</span>
             <span v-if="c.exitCode" class="meta code num" :title="'Last run ended with ' + c.exitCode">{{ c.exitCode }}</span>
             <span v-if="c.count > 1" class="meta num" :title="'Run ' + c.count + ' times'">×{{ c.count }}</span>
             <span class="meta num when">{{ ago(c.ts) }}</span>
@@ -740,7 +817,11 @@ watch(() => state.theme, () => void nextTick(repaint))
 .wipe:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .wipe:disabled { opacity: 0.4; }
 .wipe .lucide { width: 12px; height: 12px; }
-.tools { display: flex; gap: 2px; flex: none; margin-left: auto; }
+.bar > .clear { margin-left: auto; width: 26px; height: 26px; }
+/* Beside the tabs: the row is the band, so no band of its own. */
+.bar.inline { padding: 0; border-bottom: 0; gap: 6px; flex: none; }
+.bar.inline .find { flex: 0 1 200px; width: 200px; min-width: 120px; }
+.bar.inline.finding { flex: 1; min-width: 0; }
 
 .wrap { position: relative; flex: 1; min-height: 0; padding: 14px 8px 8px 16px; }
 

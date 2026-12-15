@@ -9,9 +9,9 @@ import DocsTab from './tabs/DocsTab.vue'
 import DiffTab from './tabs/DiffTab.vue'
 import CommitsTab from './tabs/CommitsTab.vue'
 import OutputTab from './tabs/OutputTab.vue'
-import TerminalTab from './tabs/TerminalTab.vue'
+import TerminalTabs from './tabs/TerminalTabs.vue'
 import ProjectRepoMenu from './ProjectRepoMenu.vue'
-import { changeCount, goTo, onProject, reviewSpan, reviewTools, shownReviewTool, spanCode, spanDiffAll, spanDiffRepo, spanTerminal, state } from '../core/store.js'
+import { changeCount, goTo, onProject, reviewSpan, reviewTools, shownReviewTool, spanCode, spanDiffAll, spanDiffRepo, spanTerminal, state, termPlaceKey } from '../core/store.js'
 import type { ReviewTool } from '../core/store.js'
 
 /**
@@ -167,7 +167,7 @@ watch(shownReviewTool, () => nextTick(fit))
       <DocsTab v-else-if="shownReviewTool === 'docs'" :workspace="workspace" />
       <CodeTab v-else-if="shownReviewTool === 'code'" :workspace="codeRepo" />
       <OutputTab v-else-if="shownReviewTool === 'output'" :workspace="workspace" :whole-project="onProject" />
-      <TerminalTab v-else-if="shownReviewTool === 'terminal'" :workspace="termRepo" />
+      <TerminalTabs v-else-if="shownReviewTool === 'terminal'" :key="termPlaceKey(termRepo)" :workspace="termRepo" />
     </div>
   </div>
 </template>

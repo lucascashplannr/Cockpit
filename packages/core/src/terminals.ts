@@ -55,12 +55,20 @@ interface Session {
   pty: IPty
   /** Null for a shell at a project's root: it is in no one checkout. */
   workspaceId: string | null
-  /** Replayed on reconnect, so closing the window does not lose scrollback. */
+  /** The shell reports its prompts and commands (`terminalHistory.ts`). */
+  integrated: boolean
+  /**
+   * Replayed when a window attaches again: the shell outlives the panel, the
+   * window and the app, and what it printed meanwhile is still there to read.
+   */
   scrollback: string[]
+  /** Characters held in `scrollback`. */
+  held: number
 }
 
 const sessions = new Map<string, Session>()
-const SCROLLBACK_MAX = 400
+/** Of output, in characters: a long build log, not a day of a dev server's. */
+const SCROLLBACK_CHARS = 2_000_000
 
 function defaultShell(): string {
   const cfg = loadConfig()
@@ -133,13 +141,17 @@ export function open(
   })
   const history = recorder(projectId, workspaceId)
 
-  const session: Session = { id, pty: p, workspaceId, scrollback: [] }
+  const integrated = 'ZDOTDIR' in integration
+  const session: Session = { id, pty: p, workspaceId, integrated, scrollback: [], held: 0 }
   sessions.set(id, session)
 
   p.onData((data) => {
     scan(history, data)
     session.scrollback.push(data)
-    if (session.scrollback.length > SCROLLBACK_MAX) session.scrollback.shift()
+    session.held += data.length
+    while (session.held > SCROLLBACK_CHARS && session.scrollback.length > 1) {
+      session.held -= session.scrollback.shift()!.length
+    }
     termBus.emit('data', { termId: id, data })
   })
   p.onExit(({ exitCode }) => {
@@ -149,7 +161,19 @@ export function open(
   })
 
   append({ type: 'terminal.opened', workspaceId, payload: { termId: id, shell: file, cwd: ws.path } })
-  return { termId: id, integrated: 'ZDOTDIR' in integration }
+  return { termId: id, integrated }
+}
+
+/**
+ * A window coming back to a shell it opened earlier: everything it printed,
+ * to draw again, and the window's size. Throws for one that is gone (it
+ * exited, or the core restarted), so the window opens another in its place.
+ */
+export function attach(termId: string, cols: number, rows: number): { scrollback: string; integrated: boolean } {
+  const s = sessions.get(termId)
+  if (!s) throw new Error('terminal gone: ' + termId)
+  resize(termId, cols, rows)
+  return { scrollback: s.scrollback.join(''), integrated: s.integrated }
 }
 
 export function write(termId: string, data: string): void {

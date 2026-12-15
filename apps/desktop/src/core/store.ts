@@ -310,6 +310,8 @@ export const state = reactive({
   reviewTool: 'diff' as ReviewTool,
   /** A command on its way to the Terminal, typed and run there once its shell is up — see `runInTerminal`. */
   terminalSend: null as TerminalSend | null,
+  /** Each place's open terminals, in tab order, and the one in front — see `terminalsAt`. */
+  terminals: loadTerminals(),
   /**
    * §2 — the Diff is two readings of one repository: what is not committed
    * yet, and what was committed and pushed. The second is reached from the
@@ -1058,6 +1060,112 @@ export function runInTerminal(command: string): void {
   state.terminalSend = { command, replyTo: activeDraftKey.value }
   goTo('terminal')
 }
+
+/**
+ * The terminals open in one place — a checkout, or a span's folder — as tabs.
+ * Each names the shell it drew last (`termId`): the shell lives in the core
+ * and outlives the panel, the window and the app, so the Terminal closing is
+ * the window looking away, and coming back to it attaches again. Only closing
+ * the tab, or Restart, ends a shell.
+ *
+ * `n` is the number in its name, kept for as long as the tab is open: the
+ * lowest one free when it was made, so closing Terminal 2 of three does not
+ * rename the third.
+ */
+export interface TermTab {
+  id: string
+  n: number
+  termId: string | null
+}
+export interface TermPlace {
+  tabs: TermTab[]
+  active: string
+}
+
+// A literal, not a const: `state` reads this before the module gets this far.
+function terminalsKey(): string {
+  return 'cockpit.terminals'
+}
+
+function loadTerminals(): Record<string, TermPlace> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(terminalsKey()) ?? '{}') as Record<string, TermPlace>
+    const out: Record<string, TermPlace> = {}
+    for (const [k, v] of Object.entries(raw)) {
+      const tabs = (v?.tabs ?? []).filter((t) => t && typeof t.id === 'string' && typeof t.n === 'number')
+      if (!tabs.length) continue
+      out[k] = { tabs, active: tabs.some((t) => t.id === v.active) ? v.active : tabs[0]!.id }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+/** Where a Terminal's shells are kept: its checkout, or the project's root. */
+export function termPlaceKey(w: Workspace, wholeProject = false): string {
+  return wholeProject ? 'project:' + w.projectId : w.id
+}
+
+/** A place's terminals, with one made the first time it is asked for. */
+export function terminalsAt(key: string): TermPlace {
+  let p = state.terminals[key]
+  if (!p) {
+    p = { tabs: [{ id: 't1', n: 1, termId: null }], active: 't1' }
+    state.terminals[key] = p
+    p = state.terminals[key]!
+  }
+  return p
+}
+
+/** Another shell in this place, in front. */
+export function newTerminal(key: string): void {
+  const p = terminalsAt(key)
+  const used = new Set(p.tabs.map((t) => t.n))
+  let n = 1
+  while (used.has(n)) n++
+  let i = n
+  while (p.tabs.some((t) => t.id === 't' + i)) i++
+  const tab: TermTab = { id: 't' + i, n, termId: null }
+  const at = p.tabs.findIndex((t) => t.id === p.active)
+  p.tabs.splice(at < 0 ? p.tabs.length : at + 1, 0, tab)
+  p.active = tab.id
+}
+
+export function showTerminal(key: string, id: string): void {
+  const p = terminalsAt(key)
+  if (p.tabs.some((t) => t.id === id)) p.active = id
+}
+
+/** The tab and its shell. The last one is never closed: Restart is how that one starts over. */
+export function closeTerminal(key: string, id: string): void {
+  const p = terminalsAt(key)
+  const at = p.tabs.findIndex((t) => t.id === id)
+  if (at < 0 || p.tabs.length < 2) return
+  const [gone] = p.tabs.splice(at, 1)
+  if (gone?.termId) void client.call('terminal.close', { termId: gone.termId }).catch(() => undefined)
+  if (p.active === id) p.active = (p.tabs[at] ?? p.tabs[at - 1])!.id
+}
+
+export function moveTerminal(key: string, id: string, to: number): void {
+  const p = terminalsAt(key)
+  const at = p.tabs.findIndex((t) => t.id === id)
+  if (at < 0) return
+  const [tab] = p.tabs.splice(at, 1)
+  p.tabs.splice(Math.max(0, Math.min(to, p.tabs.length)), 0, tab!)
+}
+
+/** The shell a tab draws, as it opens one or loses it. */
+export function setTerminalShell(key: string, id: string, termId: string | null): void {
+  const tab = state.terminals[key]?.tabs.find((t) => t.id === id)
+  if (tab) tab.termId = termId
+}
+
+watch(
+  () => state.terminals,
+  (v) => localStorage.setItem(terminalsKey(), JSON.stringify(v)),
+  { deep: true },
+)
 
 /** Kept from the end of a long output: the end is where a command says how it went. */
 const OUTPUT_MAX_LINES = 400

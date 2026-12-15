@@ -1432,6 +1432,11 @@ export interface Rpc {
     /** `integrated`: the shell marks its prompts (OSC 7717) and binds the key a sent command is run with. */
     result: { termId: string; integrated?: boolean }
   }
+  /** Back to a shell opened earlier, with what it printed since. Fails for one that is gone. */
+  'terminal.attach': {
+    params: { termId: string; cols: number; rows: number }
+    result: { scrollback: string; integrated: boolean }
+  }
   'terminal.write': { params: { termId: string; data: string }; result: { ok: true } }
   'terminal.resize': { params: { termId: string; cols: number; rows: number }; result: { ok: true } }
   'terminal.close': { params: { termId: string }; result: { ok: true } }

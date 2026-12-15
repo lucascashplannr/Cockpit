@@ -1642,6 +1642,7 @@ const handlers: Record<string, Handler> = {
 
   'terminal.open': (p: { workspaceId?: string; projectId?: string; cols: number; rows: number; shell?: string }) =>
     terminals.open({ workspaceId: p.workspaceId, projectId: p.projectId }, p.cols, p.rows, p.shell),
+  'terminal.attach': (p: { termId: string; cols: number; rows: number }) => terminals.attach(p.termId, p.cols, p.rows),
   'terminal.write': (p: { termId: string; data: string }) => {
     terminals.write(p.termId, p.data)
     return { ok: true }
