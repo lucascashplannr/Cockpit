@@ -42,6 +42,8 @@ const TITLES: Record<string, string> = {
   'topic.open': 'Create topic',
   'topic.close': 'Close topic',
   'topic.delete': 'Delete topic',
+  'topic.add': 'Add to topic',
+  'topic.remove': 'Remove from topic',
   sync: 'Sync',
 }
 const title = computed(() => {

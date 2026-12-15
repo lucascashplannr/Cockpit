@@ -752,6 +752,10 @@ const handlers: Record<string, Handler> = {
     pushAll()
     return res
   },
+  'topic.addable': (p: { topicId: string }) =>
+    topics.addableRepos(p.topicId).map((w) => ({ id: w.id, name: w.name })),
+  'topic.addRepos': (p: Parameters<typeof topics.addReposPlan>[0]) => topics.addReposPlan(p),
+  'topic.removeRepo': (p: Parameters<typeof topics.removeRepoPlan>[0]) => topics.removeRepoPlan(p),
   'topic.delete': async (p: Parameters<typeof topics.deletePlan>[0]) => {
     const res = await topics.deletePlan(p)
     if (!res.plan) pushAll()

@@ -6174,6 +6174,8 @@ const BUSY_WORDS: Record<string, string> = {
   open: 'Creating the topic',
   close: 'Closing the topic',
   delete: 'Deleting the topic',
+  add: 'Adding the repository',
+  remove: 'Removing the repository',
 }
 /** A topic's plans are named `topic.<verb>`; the verb is the same act. */
 export function busyVerb(op: string | undefined): string | undefined {
@@ -7995,6 +7997,102 @@ async function askDeletePlan(f: Topic, deleteBranches: boolean, force: boolean):
   }
 
   await refreshTopics()
+  return true
+}
+
+/** The project's repositories a topic could still take in. */
+export async function topicAddable(topicId: string): Promise<{ id: string; name: string }[]> {
+  try {
+    return await client.call('topic.addable', { topicId })
+  } catch {
+    return []
+  }
+}
+
+/** A repository into a topic that already exists: a plan, asked like Create. */
+export async function addReposToTopic(topicId: string, repoWorkspaceIds: string[]): Promise<void> {
+  const f = state.topics.find((x) => x.id === topicId)
+  if (!f || !repoWorkspaceIds.length) return
+  const res = await guard(() => client.call('topic.addRepos', { topicId, repoWorkspaceIds }))
+  if (!res) return
+  const names = res.plan.repos ?? []
+  state.pendingConfirm = {
+    title: 'Add ' + names.join(', ') + ' to "' + f.name + '"?',
+    body: [
+      (names.length === 1 ? 'It gets' : 'Each gets') + ' the branch ' + f.slug +
+        ', checked out beside the others. The repository itself is not touched.',
+      ...res.plan.warnings,
+      ...(res.plan.after?.length
+        ? ['Then ' + res.plan.after.length + ' setup command' + (res.plan.after.length === 1 ? '' : 's') + ' from cockpit.yaml.']
+        : []),
+    ],
+    verb: 'Add',
+    done: 'Added to “' + f.name + '”',
+    doneLines: names,
+    danger: false,
+    plan: res.plan,
+  }
+}
+
+/**
+ * One repository out of a topic. The branch question is the same checkbox
+ * Delete asks, unticked here: the topic goes on, and the branch usually with it.
+ */
+export function askRemoveRepoFromTopic(topicId: string, workspaceId: string): void {
+  const f = state.topics.find((x) => x.id === topicId)
+  const w = state.workspaces.find((x) => x.id === workspaceId)
+  if (!f || !w) return
+  const body = ['Its checkout goes to the Trash. The rest of the topic stays as it is.']
+  const n = (w.git?.staged ?? 0) + (w.git?.unstaged ?? 0)
+  if (n) body.push(n + ' uncommitted change(s), discarded with the checkout.')
+  if (w.git?.hasUnpushedWork) body.push('Commits that no remote has a copy of.')
+  state.pendingConfirm = {
+    title: 'Remove ' + w.name + ' from "' + f.name + '"?',
+    body,
+    option: {
+      label: 'Delete the branch ' + f.slug + ' in ' + w.name + ' too',
+      hint: 'Left alone, the branch stays and every commit on it is still reachable.',
+      value: false,
+      danger: true,
+    },
+    verb: 'Remove…',
+    done: 'Removed ' + w.name + ' from “' + f.name + '”',
+    danger: false,
+    run: (deleteBranch) => askRemoveRepoPlan(f, w, deleteBranch, false),
+  }
+}
+
+async function askRemoveRepoPlan(f: Topic, w: Workspace, deleteBranch: boolean, force: boolean): Promise<boolean> {
+  const res = await guard(() =>
+    client.call('topic.removeRepo', { topicId: f.id, workspaceId: w.id, deleteBranch, force }),
+  )
+  if (!res) return false
+  if (!res.ok) {
+    if (!res.forceable) {
+      toast('error', res.detail)
+      return false
+    }
+    state.pendingConfirm = {
+      title: 'Remove ' + w.name + ' and lose its commits?',
+      body: [res.detail],
+      verb: 'Discard',
+      done: 'Removed ' + w.name + ' from “' + f.name + '”',
+      danger: true,
+      run: () => askRemoveRepoPlan(f, w, deleteBranch, true),
+    }
+    return false
+  }
+  if (res.plan) {
+    state.pendingConfirm = {
+      title: 'Remove ' + w.name + ' from "' + f.name + '"?',
+      body: res.warnings,
+      verb: 'Remove',
+      done: 'Removed ' + w.name + ' from “' + f.name + '”',
+      danger: true,
+      plan: res.plan,
+    }
+    return false
+  }
   return true
 }
 

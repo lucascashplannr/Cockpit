@@ -13,6 +13,7 @@ import DeclarationsDialog from './components/DeclarationsDialog.vue'
 import ContextMenu from './components/ContextMenu.vue'
 import MarkMenu from './components/agent/MarkMenu.vue'
 import DetailsDialog from './components/DetailsDialog.vue'
+import TopicEditDialog from './components/TopicEditDialog.vue'
 import AttachmentViewer from './components/AttachmentViewer.vue'
 import DiagramViewer from './components/DiagramViewer.vue'
 import PlanDialog from './components/PlanDialog.vue'
@@ -420,6 +421,7 @@ onUnmounted(() => {
     <DeclarationsDialog v-if="state.declareOpen" />
     <ProjectDialog />
     <DetailsDialog />
+    <TopicEditDialog />
     <ContextMenu />
     <MarkMenu />
     <NewProjectDialog />

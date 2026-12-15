@@ -1397,6 +1397,295 @@ export async function adopt(topicId: string): Promise<{ ok: boolean; detail: str
   }
 }
 
+/* ── its repositories, after it exists ──────────────────────────────────────
+ * A topic's members are probed, never stored (registry.deriveTopics): the
+ * checkouts in its folder. So widening one is a checkout added there, and
+ * narrowing one is a checkout taken out of it. The record does not change.
+ */
+
+/** The topic's own checkouts, by the repository folder they are named after. */
+function memberNames(topicId: string): Set<string> {
+  return new Set(workspacesOf(topicId).filter((w) => w.kind === 'worktree').map((w) => basename(w.path)))
+}
+
+/** The repositories of the project a topic could still take in. */
+export function addableRepos(topicId: string): Workspace[] {
+  const f = store.get(topicId)
+  if (!f || !f.rootPath) return []
+  const have = memberNames(topicId)
+  return mains(f.projectId).filter((r) => !have.has(basename(r.path)))
+}
+
+/** The CONTEXT.md line for one repository, as `scaffold` writes it. */
+function contextLine(name: string): string {
+  return '- `' + name + '/` — _(what it is, what it owns)_'
+}
+
+function contextAdd(rootPath: string, names: string[]): void {
+  const file = join(rootPath, 'CONTEXT.md')
+  const text = readIfPresent(file)
+  if (!text) return
+  const missing = names.filter((n) => !text.includes('- `' + n + '/`'))
+  if (!missing.length) return
+  const lines = text.split('\n')
+  // After the last repository line of the list, or under its heading.
+  let at = -1
+  for (let i = 0; i < lines.length; i++) if (/^- `[^`]+\/`/.test(lines[i]!)) at = i
+  if (at < 0) at = lines.findIndex((l) => l.startsWith('## Repositories in this topic')) + 1
+  if (at <= 0) return
+  lines.splice(at + 1, 0, ...missing.map(contextLine))
+  writeFileSync(file, lines.join('\n') + '\n', 'utf8')
+}
+
+/** Only the untouched template line goes: a line someone filled in is theirs. */
+function contextRemove(rootPath: string, name: string): void {
+  const file = join(rootPath, 'CONTEXT.md')
+  const text = readIfPresent(file)
+  if (!text) return
+  const next = text.split('\n').filter((l) => l !== contextLine(name))
+  if (next.join('\n') !== text) writeFileSync(file, next.join('\n') + '\n', 'utf8')
+}
+
+export interface AddReposInput {
+  topicId: string
+  repoWorkspaceIds: string[]
+  /** The base for every new branch; each repository's own otherwise. */
+  base?: string
+  bases?: Record<string, string>
+}
+
+/**
+ * A repository taken into a topic that already exists: the topic's branch,
+ * checked out in the topic's folder beside the others. The same steps as
+ * `openPlan`, for the repositories named, and the branch is reused where it
+ * is already there or on origin, as opening on an existing branch does.
+ */
+export async function addReposPlan(input: AddReposInput): Promise<{ plan: PlanPreview }> {
+  const f = store.get(input.topicId)
+  if (!f) throw new Error('unknown topic: ' + input.topicId)
+  if (f.state === 'closed') throw new Error('this topic is closed; reopen it first')
+  if (!f.rootPath) {
+    throw new Error('this topic switched its repositories in place, so it has no folder to add one to')
+  }
+  const slug = f.slug
+  const have = memberNames(f.id)
+  const repos = mains(f.projectId, input.repoWorkspaceIds).filter((r) => !have.has(basename(r.path)))
+  if (!repos.length) throw new Error('every repository named is already in this topic')
+
+  const steps: PlanStep[] = []
+  const warnings: string[] = []
+
+  for (const repo of repos) {
+    const base = input.bases?.[repo.id] || input.base || (await baseFor(repo.path))
+    const branchTaken = await hasBranch(repo.path, slug)
+    const onRemote = !branchTaken && (await hasRemoteBranch(repo.path, slug))
+    const remote = repo.git?.hasRemote !== false
+
+    if (branchTaken) {
+      warnings.push(repo.name + ': the branch ' + slug + ' is already here and is used as it stands.')
+      const held = (await listWorktrees(repo.path)).find((w) => w.branch === slug)
+      if (held) {
+        warnings.push(
+          repo.name + ': ' + slug + ' is checked out at ' + held.path +
+            '. Git allows a branch in one folder at a time, so the plan will stop there.',
+        )
+      }
+    }
+
+    const fetched = branchTaken ? null : onRemote ? slug : base
+    if (fetched && remote) {
+      steps.push({
+        title: repo.name + ': fetch ' + fetched,
+        command: 'git fetch origin ' + fetched,
+        cwd: repo.path,
+        destructive: false,
+      })
+    }
+
+    const target = join(f.rootPath, basename(repo.path))
+    if (existsSync(target)) {
+      warnings.push(repo.name + ': ' + target + ' already exists; the plan will stop there.')
+    }
+    if (!branchTaken) {
+      steps.push({
+        title: repo.name + (onRemote ? ': track origin/' : ': create branch ') + slug,
+        command: onRemote
+          ? 'git branch --track ' + slug + ' origin/' + slug
+          : 'git branch ' + slug + ' ' + plans.baseRef(base, remote),
+        cwd: repo.path,
+        destructive: false,
+        undo: [{ title: repo.name + ': delete branch ' + slug, command: 'git branch -D ' + slug, cwd: repo.path }],
+      })
+    }
+    steps.push({
+      title: repo.name + ': check out into ' + target,
+      command: 'git worktree add ' + target + ' ' + slug,
+      cwd: repo.path,
+      destructive: false,
+      undo: [
+        { title: repo.name + ': remove the branch folder', command: 'git worktree remove --force ' + target, cwd: repo.path },
+        { title: repo.name + ': prune', command: 'git worktree prune', cwd: repo.path },
+      ],
+    })
+  }
+
+  const setupLines = setupRunner.declared(f.projectId)
+    ? await setupRunner.resolve(
+        f.projectId,
+        slug,
+        repos.map((r) => ({ repoName: r.repoName, cwd: join(f.rootPath!, basename(r.path)), mainPath: r.path })),
+      )
+    : { lines: [], warnings: [], contexts: [] }
+  warnings.push(...setupLines.warnings)
+
+  const preview: PlanPreview = {
+    planId: newId('plan_'),
+    operation: 'topic.add',
+    steps,
+    warnings,
+    capturesRestorePoint: false,
+    repos: repos.map((r) => r.name),
+    ...(setupLines.lines.length ? { after: setupRunner.asSteps(setupLines.lines) } : {}),
+  }
+
+  plans.register(preview, {
+    workspaceIds: repos.map((r) => r.id),
+    async onApplied() {
+      contextAdd(f.rootPath!, repos.map((r) => basename(r.path)))
+      // Only what the manifest declares: nobody was shown a detected seed here.
+      await runSeed({ projectId: f.projectId, name: f.name, setup: 'isolated' }, repos, slug, f.projectId)
+      for (const ctx of setupLines.contexts) await seed.claimPorts(f.projectId, ctx)
+      store.patch(f.id, () => {})
+      append({
+        type: 'topic.repos_added',
+        projectId: f.projectId,
+        payload: { topicId: f.id, repos: repos.map((r) => r.name) },
+      })
+      await registry.reconcile(f.projectId)
+      void setupRunner.begin(f.id, f.projectId, f.rootPath, setupLines.lines)
+    },
+  })
+
+  return { plan: preview }
+}
+
+export interface RemoveRepoInput {
+  topicId: string
+  /** The topic's checkout to take out. */
+  workspaceId: string
+  /** Delete the topic's branch in that repository too. */
+  deleteBranch: boolean
+  /** Proceed over commits that would be lost with the branch. */
+  force?: boolean
+}
+
+/**
+ * One repository out of a topic: its checkout goes, the rest of the topic
+ * stays. The branch stays unless asked, so its commits stay reachable. Like
+ * `deletePlan` it discards what stands in the folder rather than refusing,
+ * and says so first; only losing commits needs `force`.
+ */
+export async function removeRepoPlan(
+  input: RemoveRepoInput,
+): Promise<{ ok: boolean; detail: string; warnings: string[]; forceable: boolean; plan: PlanPreview | null }> {
+  const f = store.get(input.topicId)
+  if (!f) throw new Error('unknown topic: ' + input.topicId)
+  const all = workspacesOf(f.id).filter((w) => w.kind === 'worktree')
+  const w = all.find((x) => x.id === input.workspaceId)
+  if (!w) throw new Error('that checkout is not one of this topic\'s')
+  const no = (detail: string, forceable = false) => ({ ok: false, detail, warnings: [], forceable, plan: null })
+  if (all.length < 2) return no('it is the only repository left in this topic. Delete the topic instead.')
+
+  const owner = registry
+    .allWorkspaces(f.projectId)
+    .find((m) => m.kind === 'main' && m.repo && basename(m.path) === basename(w.path)) ?? null
+  const cwd = owner?.path ?? w.path
+  const warnings: string[] = []
+
+  if (input.deleteBranch && w.git?.hasUnpushedWork && !input.force) {
+    return no(
+      'these commits exist nowhere but this machine: ' + (await unpushedSubjects(w.path)).join(', ') +
+        '. Push them first, or remove it and lose them.',
+      true,
+    )
+  }
+
+  const steps: PlanStep[] = [...(await removeCheckoutSteps(w.name, w.path, cwd))]
+
+  if (input.deleteBranch && owner) {
+    const merged = await isMerged(owner.path, f.slug, await baseFor(owner.path))
+    if (merged !== null) {
+      if (!merged && !input.force) {
+        return no(
+          'the branch ' + f.slug + ' in ' + w.name + ' holds commits not merged into the base. ' +
+            'Deleting it loses them for good.',
+          true,
+        )
+      }
+      if (!merged) warnings.push(w.name + ': UNMERGED commits will be lost. Nothing can bring them back.')
+      steps.push({
+        title: w.name + ': delete branch ' + f.slug + (merged ? '' : ' (UNMERGED)'),
+        command: 'git branch -D ' + f.slug,
+        cwd: owner.path,
+        destructive: true,
+      })
+    }
+  }
+
+  const changes = (w.git?.staged ?? 0) + (w.git?.unstaged ?? 0)
+  if (changes) {
+    warnings.push(w.name + ': ' + changes + ' uncommitted change(s) go with the checkout. Nothing keeps a copy.')
+  }
+  const sessions = [...w.agentSessions]
+  if (sessions.length) warnings.push(w.name + ': its conversation is stopped first. The journal keeps what was said.')
+  const up = w.runtime?.status === 'up' || w.runtime?.status === 'starting'
+  if (up) warnings.push(w.name + ': its servers are brought down first.')
+  if (!input.deleteBranch) {
+    warnings.push(
+      'The branch ' + f.slug + ' stays in ' + w.name + (w.git?.hasUnpushedWork ? ', with commits no remote has.' : '.'),
+    )
+  }
+
+  const preview: PlanPreview = {
+    planId: newId('plan_'),
+    operation: 'topic.remove',
+    steps,
+    warnings,
+    capturesRestorePoint: input.deleteBranch && !!w.git?.hasUnpushedWork,
+    repos: [w.name],
+  }
+  plans.register(preview, {
+    workspaceIds: [w.id, ...(owner ? [owner.id] : [])],
+    async onBefore() {
+      for (const id of sessions) agents.stop(id)
+      for (let i = 0; i < 30 && sessions.some((id) => {
+        const c = agents.get(id)
+        return !!c && c.status !== 'ended' && c.status !== 'failed'
+      }); i++) {
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      if (up) {
+        try {
+          await runtime.down(w)
+        } catch {
+          // Best effort; `git worktree remove --force` does not need it.
+        }
+      }
+    },
+    async onApplied() {
+      contextRemove(f.rootPath ?? '', basename(w.path))
+      store.patch(f.id, () => {})
+      append({
+        type: 'topic.repo_removed',
+        projectId: f.projectId,
+        payload: { topicId: f.id, repo: w.name, deletedBranch: input.deleteBranch },
+      })
+      await registry.reconcile(f.projectId)
+    },
+  })
+  return { ok: true, detail: 'plan ready', warnings, forceable: false, plan: preview }
+}
+
 export function rename(topicId: string, name: string): void {
   const trimmed = name.trim()
   if (!trimmed) throw new Error('a topic needs a name')

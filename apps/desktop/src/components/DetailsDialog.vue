@@ -18,9 +18,10 @@ const ws = computed(() =>
     ? (state.workspaces.find((w) => w.id === target.value!.id) ?? null)
     : null,
 )
+/** Only an inferred one: a topic Cockpit holds a record of is edited in TopicEditDialog. */
 const topic = computed(() =>
   target.value?.kind === 'topic'
-    ? (state.topics.find((f) => f.id === target.value!.id) ?? null)
+    ? (state.topics.find((f) => f.id === target.value!.id && f.derived) ?? null)
     : null,
 )
 

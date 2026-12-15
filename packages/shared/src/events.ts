@@ -72,6 +72,9 @@ export type EventType =
   | 'topic.started'
   | 'topic.stopped'
   | 'topic.renamed'
+  /** A repository taken into a topic that already existed, or taken out of one. */
+  | 'topic.repos_added'
+  | 'topic.repo_removed'
   | 'topic.closed'
   | 'topic.deleted'
   // git

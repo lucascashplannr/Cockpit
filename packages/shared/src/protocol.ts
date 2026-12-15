@@ -695,6 +695,21 @@ export interface Rpc {
     }
   }
 
+  /**
+   * A topic's repositories after it exists. The ones of the project it could
+   * still take in; then a plan that checks the topic's branch out beside the
+   * others; and one that takes a checkout out (the branch stays unless asked).
+   */
+  'topic.addable': { params: { topicId: string }; result: { id: string; name: string }[] }
+  'topic.addRepos': {
+    params: { topicId: string; repoWorkspaceIds: string[]; base?: string; bases?: Record<string, string> }
+    result: { plan: PlanPreview }
+  }
+  'topic.removeRepo': {
+    params: { topicId: string; workspaceId: string; deleteBranch: boolean; force?: boolean }
+    result: { ok: boolean; detail: string; warnings: string[]; forceable: boolean; plan: PlanPreview | null }
+  }
+
   'fs.list': { params: { workspaceId: string; rel: string }; result: FileEntry[] }
   'fs.read': {
     params: { workspaceId: string; rel: string }
