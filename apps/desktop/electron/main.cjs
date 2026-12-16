@@ -559,7 +559,9 @@ ipcMain.handle('dialog:pickFolder', async (event, opts) => {
     message: str(o.message, 'Pick the folder Cockpit should watch'),
     buttonLabel: str(o.buttonLabel, 'Add'),
     ...(typeof o.defaultPath === 'string' && o.defaultPath ? { defaultPath: o.defaultPath } : {}),
-    properties: ['openDirectory', 'createDirectory'],
+    // A skill also comes as a .zip: a folder or that file, nothing else.
+    ...(o.zip === true ? { filters: [{ name: 'Skill', extensions: ['zip', 'skill'] }] } : {}),
+    properties: o.zip === true ? ['openFile', 'openDirectory'] : ['openDirectory', 'createDirectory'],
   })
   return res.canceled ? null : (res.filePaths[0] ?? null)
 })

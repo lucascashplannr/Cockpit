@@ -251,17 +251,29 @@ function move(by: number): void {
 /* ── Claude's own lists ───────────────────────────────────────────────── */
 
 /** `anthropic-skills:pdf` → `pdf` under `anthropic-skills`; the ungrouped first. */
-function grouped(names: string[]): { from: string; items: { full: string; short: string }[] }[] {
-  const out: { from: string; items: { full: string; short: string }[] }[] = []
+type SkillItem = { full: string; short: string; positions: number[] }
+function grouped(names: string[], hits?: Map<string, number[]>): { from: string; items: SkillItem[] }[] {
+  const out: { from: string; items: SkillItem[] }[] = []
   for (const full of names) {
     const at = full.indexOf(':')
     const from = at < 0 ? '' : full.slice(0, at)
     let g = out.find((x) => x.from === from)
     if (!g) out.push((g = { from, items: [] }))
-    g.items.push({ full, short: at < 0 ? full : full.slice(at + 1) })
+    // The letters found, moved onto the short name that is drawn.
+    const positions = (hits?.get(full) ?? []).map((i) => i - (at + 1)).filter((i) => i >= 0)
+    g.items.push({ full, short: at < 0 ? full : full.slice(at + 1), positions })
   }
   return out.sort((a, b) => (a.from ? 1 : 0) - (b.from ? 1 : 0))
 }
+
+/* Skills: found by name, the plugin's included; "All on/off" acts on what is shown. */
+const skillHits = computed(() => {
+  const term = query.value.trim()
+  if (!term) return null
+  return new Map(fuzzyFilter(skillCatalog.value, term, (n) => n, 500).map((s) => [s.item, s.positions] as [string, number[]]))
+})
+const skillsShown = computed(() => (skillHits.value ? skillCatalog.value.filter((n) => skillHits.value!.has(n)) : skillCatalog.value))
+const skillsSwitchable = computed(() => skillsShown.value.filter((n) => !fromPlugin(n)))
 const mcpRows = computed(() =>
   (loadout.value?.mcp ?? []).map((m) => {
     const tools = loadout.value!.tools.filter((t) => t.startsWith('mcp__' + m.name + '__')).length
@@ -332,7 +344,7 @@ function show(key: Key): void {
   query.value = ''
   sub.value = key
   void place(key).then(() => {
-    if (key === 'memory') root.value?.querySelector<HTMLInputElement>('.fly .find input')?.focus()
+    if (key === 'memory' || key === 'skills') root.value?.querySelector<HTMLInputElement>('.fly .find input')?.focus()
   })
 }
 /** A short wait on hover, so crossing a row on the way into a flyout keeps it. */
@@ -543,13 +555,18 @@ const title = computed(
         <!-- Skills: switched per conversation, saved for the project. -->
         <template v-else-if="sub === 'skills'">
           <template v-if="editable && scope">
+            <label v-if="skillCatalog.length > 8" class="find">
+              <Search />
+              <input v-model="query" type="text" spellcheck="false" autocomplete="off" placeholder="Find a skill…">
+            </label>
             <div v-if="skillCatalog.length" class="bar">
-              <span class="cnt">{{ skillsOn.length }} of {{ skillCatalog.length }} on</span>
-              <button class="lk" @click="setSkills(scope, skillCatalog.filter((n) => !fromPlugin(n)), true)">All on</button>
-              <button class="lk" @click="setSkills(scope, skillCatalog.filter((n) => !fromPlugin(n)), false)">All off</button>
+              <span class="cnt">{{ skillHits ? skillsShown.length + ' found' : skillsOn.length + ' of ' + skillCatalog.length + ' on' }}</span>
+              <button class="lk" :disabled="!skillsSwitchable.length" @click="setSkills(scope, skillsSwitchable, true)">All on</button>
+              <button class="lk" :disabled="!skillsSwitchable.length" @click="setSkills(scope, skillsSwitchable, false)">All off</button>
             </div>
             <div class="scroll skl">
-              <template v-for="g in grouped(skillCatalog)" :key="g.from">
+              <p v-if="skillHits && !skillsShown.length" class="none">No skill matches “{{ query.trim() }}”</p>
+              <template v-for="g in grouped(skillsShown, skillHits ?? undefined)" :key="g.from">
                 <p v-if="g.from" class="grp">{{ g.from }}</p>
                 <button
                   v-for="it in g.items"
@@ -560,7 +577,7 @@ const title = computed(
                   @click="toggleSkill(scope, it.full)"
                 >
                   <span class="box" :class="{ on: !choice.skillsOff.includes(it.full) }"><Check v-if="!choice.skillsOff.includes(it.full)" /></span>
-                  <span class="nm">{{ it.short }}</span>
+                  <span class="nm"><span v-for="(part, j) in highlight(it.short, it.positions)" :key="j" :class="{ hit: part.hit }">{{ part.text }}</span></span>
                 </button>
               </template>
             </div>
@@ -763,8 +780,9 @@ button.it:hover, .it.cur { background: var(--hover); }
   align-items: center;
   gap: 8px;
   height: 30px;
-  margin: 2px 2px 4px;
-  padding: 0 9px;
+  /* Flush with the rows' hover, its icon on their checkbox's edge (8 + the 1px border = their 9). */
+  margin: 2px 0 4px;
+  padding: 0 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--panel);
@@ -795,7 +813,8 @@ button.it:disabled:hover { background: transparent; }
 .it.act:hover .nm { color: var(--text); }
 
 /* Skills: a count and the two shortcuts, then the list in its own scroll. */
-.bar { display: flex; align-items: center; gap: 2px; padding: 4px 6px 4px 10px; }
+/* One left edge with the rows (their 9px), the shortcuts' words on the rows' right inset. */
+.bar { display: flex; align-items: center; gap: 2px; min-height: 28px; padding: 0 2px 0 9px; }
 .bar .cnt { flex: 1; font-size: var(--fs-xs); color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .bar .lk {
   height: 22px;
@@ -808,9 +827,10 @@ button.it:disabled:hover { background: transparent; }
   color: var(--text-muted);
 }
 .bar .lk:hover { background: var(--hover); color: var(--text); }
+.bar .lk:disabled { opacity: 0.45; background: transparent; }
 .fly.k-skills { display: flex; flex-direction: column; overflow: hidden; }
 .fly.k-skills .scroll.skl { flex: 1 1 auto; max-height: 320px; }
-.grp { margin: 8px 10px 2px; font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-dim); }
+.grp { margin: 8px 9px 2px; font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-dim); }
 
 /* Many short names: chips, under the plugin they come from. */
 .pad { padding: 6px 7px; }

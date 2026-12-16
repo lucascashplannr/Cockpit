@@ -1,9 +1,10 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import type { SkillInfo, SkillWhere, Workspace } from '@cockpit/shared'
-import { getWorkspace } from './registry.js'
+import { allWorkspaces, getWorkspace } from './registry.js'
+import { run } from './exec.js'
 
 /**
  * §6 — skills as files: where the engine finds them, and how one is added.
@@ -21,6 +22,12 @@ import { getWorkspace } from './registry.js'
  */
 
 export const USER_SKILLS = join(homedir(), '.claude', 'skills')
+/**
+ * The claude.ai library, synced down by Claude itself: one bucket per
+ * organisation and account (`<org>_<account>/`), each with a `manifest.json`
+ * and a folder per skill. Read only here: what is in it is decided on claude.ai.
+ */
+const LIBRARY = join(USER_SKILLS, 'synced')
 const REPO_SKILLS = join('.claude', 'skills')
 
 /** The engine's own rule for a skill's name: lowercase, digits and hyphens. */
@@ -77,6 +84,79 @@ export function list(workspaceIds: string[]): SkillInfo[] {
   return out.sort((a, b) => a.name.localeCompare(b.name))
 }
 
+/**
+ * The claude.ai library, one row per skill. The same skill sits in every
+ * bucket of an account that has it, so a name is listed once, from the bucket
+ * synced most recently.
+ */
+export function library(): SkillInfo[] {
+  let buckets: string[]
+  try {
+    buckets = readdirSync(LIBRARY).filter((b) => !b.startsWith('.'))
+  } catch {
+    return []
+  }
+  const best = new Map<string, { at: number; info: SkillInfo }>()
+  for (const b of buckets) {
+    const dir = join(LIBRARY, b)
+    let at = 0
+    let listed: { name?: unknown; description?: unknown }[] = []
+    try {
+      const m = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')) as { lastUpdated?: number; skills?: unknown[] }
+      at = typeof m.lastUpdated === 'number' ? m.lastUpdated : 0
+      listed = Array.isArray(m.skills) ? (m.skills as typeof listed) : []
+    } catch {
+      continue
+    }
+    for (const x of listed) {
+      if (typeof x?.name !== 'string' || !existsSync(join(dir, x.name, 'SKILL.md'))) continue
+      const had = best.get(x.name)
+      if (had && had.at >= at) continue
+      best.set(x.name, {
+        at,
+        info: { name: x.name, description: typeof x.description === 'string' ? x.description : '', where: 'library', path: join(dir, x.name) },
+      })
+    }
+  }
+  return [...best.values()].map((v) => v.info)
+}
+
+/** Every skill on this machine: yours, the library's, then each repository's own checkout. */
+export function everything(): SkillInfo[] {
+  const repos = allWorkspaces().filter((w) => w.kind === 'main' && !w.remote)
+  const local = list(repos.map((w) => w.id))
+  return [...local, ...library().sort((a, b) => a.name.localeCompare(b.name))]
+}
+
+/** The skill whose folder this is, among those this machine knows, or null. */
+export function known(path: string): SkillInfo | null {
+  return everything().find((x) => x.path === path) ?? null
+}
+
+/**
+ * One of yours or a repository's, moved to the Trash rather than deleted: a
+ * skill is someone's writing. The library's come back on the next sync, so
+ * they are refused here and managed on claude.ai.
+ */
+export function remove(path: string): { name: string; trashedTo: string } {
+  const skill = known(path)
+  if (!skill) throw new Error('Not a skill Cockpit knows: ' + path)
+  if (skill.where === 'library') throw new Error('“' + skill.name + '” is in your claude.ai library: remove it there')
+  const macTrash = join(homedir(), '.Trash')
+  const bin = process.platform === 'darwin' && existsSync(macTrash) ? macTrash : join(USER_SKILLS, '.trash')
+  mkdirSync(bin, { recursive: true })
+  let dest = join(bin, basename(path))
+  if (existsSync(dest)) dest = join(bin, basename(path) + ' ' + new Date().toISOString().replace(/[:.]/g, '-'))
+  try {
+    renameSync(path, dest)
+  } catch {
+    // Another volume (a repository on an external disk): copy, then remove.
+    cpSync(path, dest, { recursive: true })
+    rmSync(path, { recursive: true, force: true })
+  }
+  return { name: skill.name, trashedTo: dest }
+}
+
 /** Why a name or a description would not work, or null when both would. */
 export function problemWith(name: string, description: string): string | null {
   if (!NAME.test(name)) return 'A skill’s name is lowercase letters, digits and hyphens — at most 64'
@@ -114,12 +194,32 @@ export function create(input: { name: string; description: string; body: string;
  * Claude would never pick is not imported — and nothing already there is
  * overwritten.
  */
-export function importFrom(input: { from: string; where: SkillWhere }): {
+export async function importFrom(input: { from: string; where: SkillWhere }): Promise<{
+  imported: string[]
+  skipped: { name: string; reason: string }[]
+}> {
+  if (/\.(zip|skill)$/i.test(input.from) && existsSync(input.from) && statSync(input.from).isFile()) {
+    // What claude.ai hands out and takes in: a .zip holding the skill's folder.
+    const tmp = mkdtempSync(join(tmpdir(), 'cockpit-skill-'))
+    try {
+      const r = await run('unzip', ['-q', input.from, '-d', tmp], { timeoutMs: 30_000 })
+      if (!r.ok) throw new Error('Could not open ' + basename(input.from) + (r.stderr ? ': ' + r.stderr.trim() : ''))
+      // Zipped by macOS: a __MACOSX folder of resource forks beside the skill.
+      rmSync(join(tmp, '__MACOSX'), { recursive: true, force: true })
+      return importDir({ from: tmp, where: input.where })
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  }
+  return importDir(input)
+}
+
+function importDir(input: { from: string; where: SkillWhere }): {
   imported: string[]
   skipped: { name: string; reason: string }[]
 } {
   const from = input.from
-  if (!existsSync(from) || !statSync(from).isDirectory()) throw new Error('Not a folder: ' + from)
+  if (!existsSync(from) || !statSync(from).isDirectory()) throw new Error('Not a folder or a .zip: ' + from)
   const sources = existsSync(join(from, 'SKILL.md'))
     ? [from]
     : readdirSync(from)

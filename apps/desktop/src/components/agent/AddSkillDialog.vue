@@ -15,21 +15,24 @@ import { createSkill, importSkills, pickFolder } from '../../core/store.js'
 const props = defineProps<{
   sources?: { workspaceId: string; name: string; path: string }[]
   mode?: 'write' | 'import'
+  /** Settings' library: everywhere is the usual place, a repository the exception. */
+  everywhereFirst?: boolean
 }>()
 const emit = defineEmits<{ close: [] }>()
 
 const mode = ref<'write' | 'import'>(props.mode ?? 'write')
 
 /* Where it goes: a repository of this scope, or everywhere. */
-const places = computed(() => [
-  ...(props.sources ?? []).map((s) => ({
+const places = computed(() => {
+  const user = { key: 'user', label: 'Everywhere (yours)', title: '~/.claude/skills — every project, and Claude Code itself', where: { kind: 'user' } as SkillWhere }
+  const repos = (props.sources ?? []).map((s) => ({
     key: s.workspaceId,
     label: s.name,
     title: s.path.replace(/^\/Users\/[^/]+/, '~') + '/.claude/skills — shared with the repository',
     where: { kind: 'repo', workspaceId: s.workspaceId } as SkillWhere,
-  })),
-  { key: 'user', label: 'Everywhere (yours)', title: '~/.claude/skills — every project, and Claude Code itself', where: { kind: 'user' } as SkillWhere },
-])
+  }))
+  return props.everywhereFirst ? [user, ...repos] : [...repos, user]
+})
 const place = ref(places.value[0]!.key)
 const where = computed(() => places.value.find((p) => p.key === place.value)!.where)
 
@@ -53,8 +56,9 @@ const from = ref<string | null>(null)
 async function choose(): Promise<void> {
   const picked = await pickFolder({
     title: 'Import skills',
-    message: 'A skill’s folder (it holds a SKILL.md), or a folder of skills',
+    message: 'A skill’s folder (it holds a SKILL.md), a folder of skills, or a .zip of one',
     buttonLabel: 'Choose',
+    zip: true,
   })
   if (picked) from.value = picked
 }
@@ -84,7 +88,7 @@ onMounted(() => void nextTick(() => nameField.value?.focus()))
   <DialogShell title="Add a skill" :width="560" @close="emit('close')">
     <div class="seg modes">
       <button :class="{ on: mode === 'write' }" @click="mode = 'write'">Write one</button>
-      <button :class="{ on: mode === 'import' }" @click="mode = 'import'">Import a folder</button>
+      <button :class="{ on: mode === 'import' }" @click="mode = 'import'">Import</button>
     </div>
 
     <template v-if="mode === 'write'">
@@ -122,9 +126,9 @@ onMounted(() => void nextTick(() => nameField.value?.focus()))
     </template>
 
     <label v-else class="field">
-      <span class="lbl">Folder</span>
+      <span class="lbl">Folder or .zip</span>
       <span class="pickrow">
-        <span class="input path" :class="{ empty: !from }" :title="from ?? undefined">{{ from ? from.replace(/^\/Users\/[^/]+/, '~') : 'A skill’s folder, or a folder of skills' }}</span>
+        <span class="input path" :class="{ empty: !from }" :title="from ?? undefined">{{ from ? from.replace(/^\/Users\/[^/]+/, '~') : 'A skill’s folder, a folder of skills, or a .zip' }}</span>
         <button class="btn" @click="choose"><FolderOpen class="sm" />Choose…</button>
       </span>
     </label>
@@ -142,7 +146,7 @@ onMounted(() => void nextTick(() => nameField.value?.focus()))
       <button
         class="btn primary"
         :disabled="busy || (mode === 'write' ? !!writeProblem : !from)"
-        :title="mode === 'write' ? writeProblem ?? undefined : from ? undefined : 'Choose a folder first'"
+        :title="mode === 'write' ? writeProblem ?? undefined : from ? undefined : 'Choose a folder or a .zip first'"
         @click="go"
       >
         {{ mode === 'write' ? 'Add' : 'Import' }}

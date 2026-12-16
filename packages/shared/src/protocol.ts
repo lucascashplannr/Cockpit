@@ -1004,7 +1004,13 @@ export interface Rpc {
     params: { name: string; description: string; body: string; where: SkillWhere }
     result: SkillInfo
   }
-  /** §6 — skills copied in from a folder: one, or a folder of them. */
+  /** §6 — every skill on this machine: yours, the claude.ai library, every repository's. */
+  'skills.all': { params: undefined; result: SkillInfo[] }
+  /** §6 — a skill's folder in the editor, or its SKILL.md shown in the file manager. */
+  'skills.open': { params: { path: string; target: 'ide' | 'finder' }; result: { ok: boolean; detail?: string } }
+  /** §6 — one of yours or a repository's, moved to the Trash. The library's are managed on claude.ai. */
+  'skills.remove': { params: { path: string }; result: { name: string; trashedTo: string } }
+  /** §6 — skills copied in from a folder or a .zip: one, or a folder of them. */
   'skills.import': {
     params: { from: string; where: SkillWhere }
     result: { imported: string[]; skipped: { name: string; reason: string }[] }

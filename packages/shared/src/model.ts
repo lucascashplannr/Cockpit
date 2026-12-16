@@ -1728,7 +1728,8 @@ export interface SkillInfo {
   name: string
   /** What the model reads to decide whether to use it. */
   description: string
-  where: SkillWhere['kind']
+  /** `library`: synced from claude.ai, read-only here; the engine calls it `anthropic-skills:<name>`. */
+  where: SkillWhere['kind'] | 'library'
   workspaceId?: string
   repo?: string
   /** Its folder. */

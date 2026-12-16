@@ -1082,9 +1082,33 @@ const handlers: Record<string, Handler> = {
     append({ type: 'skills.added', actor: { kind: 'human' }, payload: { names: [made.name], path: made.path } })
     return made
   },
-  'skills.import': (p: { from: string; where: SkillWhere }) => {
-    const res = skills.importFrom({ ...p, from: absolutePath(p.from, 'the folder to import from') })
+  'skills.import': async (p: { from: string; where: SkillWhere }) => {
+    const res = await skills.importFrom({ ...p, from: absolutePath(p.from, 'the folder or .zip to import from') })
     if (res.imported.length) append({ type: 'skills.added', actor: { kind: 'human' }, payload: { names: res.imported, from: p.from } })
+    return res
+  },
+  'skills.all': () => skills.everything(),
+  'skills.open': async (p: { path: string; target: 'ide' | 'finder' }) => {
+    // Only a folder this machine lists as a skill: the window does not get to name a path.
+    const skill = skills.known(p.path)
+    if (!skill) return { ok: false, detail: 'Not a skill Cockpit knows' }
+    const file = p.path + '/SKILL.md'
+    if (p.target === 'finder') {
+      const r = process.platform === 'darwin' ? await run('open', ['-R', file], { timeoutMs: 10_000 }) : await openWithOs(p.path)
+      return { ok: r.ok, detail: 'stderr' in r ? r.stderr : '' }
+    }
+    const ide = loadConfig().ide
+    const r = await run(ide, [p.path, file], { timeoutMs: 10_000 })
+    if (r.ok) return { ok: true }
+    if (process.platform === 'darwin') {
+      const fallback = await run('open', ['-t', file], { timeoutMs: 10_000 })
+      return { ok: fallback.ok, detail: fallback.ok ? '' : 'editor "' + ide + '" not found on PATH' }
+    }
+    return { ok: false, detail: 'editor "' + ide + '" not found on PATH' }
+  },
+  'skills.remove': (p: { path: string }) => {
+    const res = skills.remove(p.path)
+    append({ type: 'skills.removed', actor: { kind: 'human' }, payload: { name: res.name, path: p.path, trashedTo: res.trashedTo } })
     return res
   },
   'agent.start': async (p: {

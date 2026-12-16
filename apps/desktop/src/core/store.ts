@@ -29,6 +29,8 @@ export interface PickFolderOptions {
   message?: string
   buttonLabel?: string
   defaultPath?: string
+  /** A .zip (or .skill) may be picked as well as a folder: a skill as claude.ai hands it out. */
+  zip?: boolean
 }
 
 /** What the app knows about itself, as opposed to what the service reports. */
@@ -340,6 +342,8 @@ export const state = reactive({
   accountChoice: {} as Record<string, string>,
   /** §6 — the skills on disk for a set of checkouts, keyed by their ids joined. */
   skillsOnDisk: {} as Record<string, SkillInfo[]>,
+  /** §6 — every skill on this machine, for Settings › Skills; null until that section first opens. */
+  allSkills: null as SkillInfo[] | null,
   /** §6 — what Claude would load in a set of checkouts, asked without a conversation. */
   engineCatalog: {} as Record<string, AgentLoadout | null>,
   /**
@@ -497,7 +501,7 @@ export const state = reactive({
   /** §15 — machine-local settings: the Dev folder, the editor, commit rules. */
   settingsOpen: false,
   /** The section the sheet shows; set before opening it to land somewhere. */
-  settingsSection: 'general' as 'general' | 'agents' | 'accounts' | 'projects' | 'commits' | 'service',
+  settingsSection: 'general' as 'general' | 'agents' | 'accounts' | 'skills' | 'projects' | 'commits' | 'service',
   /** A tracker's form to open in Settings › Accounts: the Tickets picker's Connect row. */
   accountsAdd: null as 'trello' | 'jira' | null,
   settings: null as CockpitSettings | null,
@@ -5807,7 +5811,41 @@ export async function refreshCatalog(workspaceIds: string[], fresh = false): Pro
   if (l !== undefined) state.engineCatalog[skillsKey(workspaceIds)] = l
 }
 
+/** Every skill on this machine: yours, the claude.ai library, each repository's. */
+export async function refreshEverySkill(): Promise<void> {
+  const l = await guard(() => client.call('skills.all', undefined))
+  if (l) state.allSkills = l
+}
+
+/** A skill's folder in the editor, or its SKILL.md shown in Finder. */
+export async function openSkill(skill: SkillInfo, target: 'ide' | 'finder'): Promise<void> {
+  const r = await guard(() => client.call('skills.open', { path: skill.path, target }))
+  if (r && !r.ok) toast('error', 'Couldn’t open “' + skill.name + '”', { lines: [r.detail || skill.path.replace(/^\/Users\/[^/]+/, '~')] })
+}
+
+/** One of yours or a repository's, to the Trash, once asked. */
+export function removeSkill(skill: SkillInfo): void {
+  state.pendingConfirm = {
+    title: 'Remove “' + skill.name + '”?',
+    body: [
+      'It goes to the Trash. New conversations' + (skill.where === 'repo' && skill.repo ? ' in ' + skill.repo : '') + ' won’t have it.',
+      ...(skill.where === 'repo' ? ['The repository shows it as deleted until you commit.'] : []),
+    ],
+    verb: 'Move to Trash',
+    done: 'Removed “' + skill.name + '”',
+    doneLines: [skill.path.replace(/^\/Users\/[^/]+/, '~')],
+    danger: true,
+    run: async () => {
+      const r = await guard(() => client.call('skills.remove', { path: skill.path }))
+      if (!r) return false
+      refreshAllSkills()
+      return true
+    },
+  }
+}
+
 function refreshAllSkills(): void {
+  if (state.allSkills) void refreshEverySkill()
   for (const key of Object.keys(state.skillsOnDisk)) void refreshSkills(key ? key.split(',') : [])
   // A skill written a second ago is one the engine has not been asked about.
   for (const key of Object.keys(state.engineCatalog)) void refreshCatalog(key ? key.split(',') : [], true)

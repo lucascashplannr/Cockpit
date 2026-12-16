@@ -180,6 +180,7 @@ export type EventType =
   | 'docs.flagged'
   /** §6 — skills written or copied into a skills folder from the window. */
   | 'skills.added'
+  | 'skills.removed'
   | 'docs.offered'
   // terminal
   | 'terminal.opened'
