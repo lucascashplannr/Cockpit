@@ -467,7 +467,13 @@ function pressTopicMark(e: MouseEvent): void {
   text-transform: uppercase;
   color: var(--text-dim);
 }
+/* `line-height: 1` makes the box one em tall, but the glyphs hang below it
+   (g, p, y) and `overflow: hidden`, there for the ellipsis, cut them off. The
+   padding gives them their room back; the equal negative margin keeps the box
+   where it was, so the baseline and the bar do not move. */
 .scope .n {
+  padding-block: 0.2em;
+  margin-block: -0.2em;
   line-height: 1;
   font-size: var(--fs-md);
   font-weight: 600;
