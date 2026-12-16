@@ -3623,7 +3623,7 @@ function linesOf(text: string): string {
  * a `.log` dropped from Finder as nothing at all, and a NUL or an invalid
  * UTF-8 sequence says "binary" far more reliably than an extension does.
  */
-function asText(b64: string, bytes: number): string | null {
+export function asText(b64: string, bytes: number): string | null {
   if (bytes > MAX_PREVIEW) return null
   try {
     const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))

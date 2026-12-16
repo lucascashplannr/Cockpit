@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import {
-  Bug, CornerDownLeft, FileText, Loader, MessageSquare, Sparkles, Square, SquareDashedMousePointer, SquareSlash, SquareTerminal,
+  Bug, ClipboardPaste, CornerDownLeft, FileText, Image as ImageIcon, Loader, MessageSquare, Sparkles, Square, SquareDashedMousePointer, SquareSlash, SquareTerminal,
   TextQuote, Ticket, UnfoldVertical, X,
 } from '@lucide/vue'
 import FileIcon from '../FileIcon.vue'
 import {
   accountFor, agentAccounts, chooseAccount, setConversationAccount, attachTicket, ticketDetails, toggleTicket, wantTicket,
-  activeDraftKey, attachConversation, fileChipResolvers, attachFiles, attachText, client, dataUrl, detachFile,
+  activeDraftKey, asText, attachConversation, fileChipResolvers, attachFiles, attachText, client, dataUrl, detachFile,
   draftKey, engineName, guard, isLive, recalledFiles, readSentFiles, MESSAGE_MIME, type CopiedMessage, isLongPaste, lastActivityAt, loadoutChoiceFor, modeFor, openDraftFiles, skillsKey,
   pickMode, placedHandles, projectOfConversation, saveComposer, state, switchMode,
 } from '../../core/store.js'
@@ -1196,14 +1196,13 @@ function eatAnchor(ev: KeyboardEvent, forward = false): boolean {
 const unplaced = new Map<string, DraftFile>()
 
 /**
- * The strip shows what came from outside: a picture, an uploaded or dropped
- * file, a pasted block of text. What `@` or a quote points at inside Cockpit
- * (a conversation, a ticket, a passage of the thread) is its chip and nothing
- * more, as a file or a skill is; it still goes with the turn as it always did.
- * Without a chip in the text it keeps its tile, so nothing attached is unseen.
+ * An attachment is its chip in the text, and the chip's card holds what it
+ * is and what can be done to it (open, unfold, remove). Only one with no chip
+ * anywhere (about the whole message) keeps a tile over the box, so nothing
+ * attached is unseen.
  */
 const placedHere = computed(() => new Set(anchorsIn(boxDraft.value, boxFiles.value.map((f) => f.handle))))
-const stripFiles = computed(() => boxFiles.value.filter((f) => !(f.quoted && placedHere.value.has(f.handle))))
+const stripFiles = computed(() => boxFiles.value.filter((f) => !placedHere.value.has(f.handle)))
 let placedBefore: { key: string; set: Set<string> } | null = null
 watch(
   () => [boxKey.value, boxDraft.value, boxFiles.value] as const,
@@ -1577,6 +1576,137 @@ function open(f: DraftFile): void {
 const mirror = ref<HTMLDivElement | null>(null)
 const focused = ref(false)
 
+/* ── a chip, looked into ───────────────────────────────────────────────────
+ *
+ * The box's text is drawn by the mirror under a transparent textarea, so the
+ * pointer is always over the textarea: which chip it is over is found by the
+ * mirror's own boxes for each pill.
+ */
+const peeked = ref<{ f: DraftFile; x: number; bottom: number } | null>(null)
+let unpeekTimer: number | undefined
+let peekTimer: number | undefined
+/**
+ * A card comes after the pointer rests a moment on a chip, so one crossed on
+ * the way somewhere does not flash one. With a card already open, the next
+ * chip's replaces it at once.
+ */
+const PEEK_DELAY = 140
+function peekAt(e: MouseEvent): void {
+  const pills = mirror.value?.querySelectorAll<HTMLElement>('.pill[data-fid]') ?? []
+  for (const el of pills) {
+    for (const r of el.getClientRects()) {
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue
+      const f = boxFiles.value.find((x) => x.id === el.dataset.fid)
+      if (!f) break
+      keepPeek()
+      if (peeked.value?.f.id === f.id) return
+      const at = { f, x: Math.max(8, Math.min(r.left, window.innerWidth - 448)), bottom: window.innerHeight - r.top + 6 }
+      window.clearTimeout(peekTimer)
+      if (peeked.value) peeked.value = at
+      else peekTimer = window.setTimeout(() => (peeked.value = at), PEEK_DELAY)
+      return
+    }
+  }
+  window.clearTimeout(peekTimer)
+  unpeekSoon()
+}
+function keepPeek(): void {
+  window.clearTimeout(unpeekTimer)
+}
+/** A moment's grace, to cross from the chip to its card. */
+function unpeekSoon(): void {
+  window.clearTimeout(unpeekTimer)
+  window.clearTimeout(peekTimer)
+  if (peeked.value) unpeekTimer = window.setTimeout(() => (peeked.value = null), 220)
+}
+function unpeek(): void {
+  window.clearTimeout(unpeekTimer)
+  window.clearTimeout(peekTimer)
+  peeked.value = null
+}
+function openPeeked(): void {
+  const f = peeked.value?.f
+  if (!f || f.pending) return
+  unpeek()
+  open(f)
+}
+function unfoldPeeked(): void {
+  const f = peeked.value?.f
+  unpeek()
+  if (f) unfold(f)
+}
+function removePeeked(): void {
+  const f = peeked.value?.f
+  unpeek()
+  if (f) removeChips(f)
+}
+const peekPic = computed(() => {
+  const f = peeked.value?.f
+  if (!f) return null
+  return f.mediaType.startsWith('image/') ? dataUrl(f) : f.preview ?? null
+})
+/** What it holds, as the agent reads it; enough to know it, the rest a click away. */
+const peekText = computed(() => {
+  const f = peeked.value?.f
+  if (!f || f.mediaType.startsWith('image/')) return ''
+  if (f.pending) return f.quoted === 'ticket' ? 'Reading the ticket…' : 'Summarising the conversation…'
+  const t = f.text ?? asText(f.data, f.bytes) ?? ''
+  return t.length > 3000 ? t.slice(0, 3000) + '\n…' : t
+})
+/** How much of it there is, said the way its tile used to. */
+const peekMeta = computed(() => {
+  const f = peeked.value?.f
+  if (!f || f.pending) return ''
+  if (f.quoted === 'terminal') return 'exit ' + f.exit
+  if (f.quoted === 'conversation') return words(f.text)
+  if (f.text !== undefined && !f.preview) return lineCount(f.text) + (lineCount(f.text) === 1 ? ' line' : ' lines')
+  return size(f.bytes)
+})
+/** A paste can go back into the message as text; a reference or a file cannot. */
+const peekUnfolds = computed(() => !!peeked.value && peeked.value.f.pasted === true && !peeked.value.f.quoted)
+
+/**
+ * Every chip of `f` out of the text, through the textarea's own editing, so
+ * ⌘Z brings them back, and the attachment with them (`unplaced`). One with no
+ * chip anywhere is simply detached.
+ */
+function removeChips(f: DraftFile): void {
+  const el = box.value
+  const draft = boxDraft.value
+  const ranges: [number, number][] = []
+  let i = 0
+  for (const part of chipParts(draft)) {
+    const start = i
+    const end = start + part.text.length
+    i = end
+    if (part.kind !== 'anchor' || chipOf(part.text).fid !== f.id) continue
+    const lead = / *$/.exec(draft.slice(0, start))![0].length
+    const from = start - Math.min(lead, CHIP_LEAD.length + ANCHOR_PAD.length)
+    let to = end + Math.min(/^ */.exec(draft.slice(end))![0].length, ANCHOR_PAD.length)
+    if (/[ \t]/.test(draft[to] ?? '') && (from === 0 || /\s/.test(draft[from - 1] ?? ''))) to++
+    ranges.push([from, to])
+  }
+  if (!el || !ranges.length) {
+    detachFile(f.id)
+    return
+  }
+  el.focus()
+  // Last first: what comes before keeps its offsets.
+  for (const [from, to] of ranges.reverse()) {
+    el.setSelectionRange(from, to)
+    if (!document.execCommand('delete')) boxDraft.value = boxDraft.value.slice(0, from) + boxDraft.value.slice(to)
+  }
+  const at = ranges[ranges.length - 1]![0]
+  nextTick(() => {
+    el.setSelectionRange(at, at)
+    caret.value = at
+  })
+}
+// A chip taken out of the box takes its card with it.
+watch(boxFiles, (list) => {
+  if (peeked.value && !list.some((x) => x.id === peeked.value!.f.id)) peeked.value = null
+})
+
 interface Written {
   kind: 'text' | 'anchor'
   text: string
@@ -1594,6 +1724,8 @@ interface Chip {
   pic?: string
   /** A file: its icon is the file's own, by name. */
   file?: string
+  /** The attachment it names, for the peek. */
+  fid?: string
   icon?: 'ticket' | 'conv' | 'term' | 'paste' | 'quote' | 'skill' | 'doc' | 'wait' | 'element' | 'devtools'
 }
 
@@ -1605,8 +1737,10 @@ function chipOf(text: string): Chip {
   const c: Chip = { lead, sigil: core.slice(0, 1), name: core.slice(1), trail }
   const plain = c.name.replace(/\u2011/g, '-').replace(/\u2060/g, '')
   if (c.sigil === '@') return { ...c, file: plain.slice(plain.lastIndexOf('/') + 1) }
-  const f = boxFiles.value.find((x) => x.handle === plain)
-  if (!f) return { ...c, icon: 'skill' }
+  const found = boxFiles.value.find((x) => x.handle === plain)
+  if (!found) return { ...c, icon: 'skill' }
+  const f = found
+  c.fid = f.id
   if (f.mediaType.startsWith('image/')) return { ...c, pic: dataUrl(f) }
   // A picked element is shown by its picture, like a screenshot.
   if (f.preview) return { ...c, pic: f.preview }
@@ -1629,6 +1763,8 @@ watch(boxDraft, (v) => {
   shown.value = v
 })
 function onInput(): void {
+  // Typing moves the chips: a card left open would point at the wrong place.
+  peeked.value = null
   if (box.value) shown.value = box.value.value
   track()
 }
@@ -1882,6 +2018,7 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
             v-for="(w, i) in written"
             :key="i"
             :class="{ pill: w.chip }"
+            :data-fid="w.chip?.fid"
           ><template v-if="w.chip">{{ w.chip.lead }}<span class="sig">{{ w.chip.sigil }}<span class="ico"><img v-if="w.chip.pic" :src="w.chip.pic" alt="" /><FileIcon v-else-if="w.chip.file" :name="w.chip.file" /><Loader v-else-if="w.chip.icon === 'wait'" class="spin" /><Ticket v-else-if="w.chip.icon === 'ticket'" /><MessageSquare v-else-if="w.chip.icon === 'conv'" /><SquareTerminal v-else-if="w.chip.icon === 'term'" /><Sparkles v-else-if="w.chip.icon === 'skill'" /><TextQuote v-else-if="w.chip.icon === 'quote'" /><SquareDashedMousePointer v-else-if="w.chip.icon === 'element'" /><Bug v-else-if="w.chip.icon === 'devtools'" /><FileText v-else /></span></span>{{ w.chip.name }}{{ w.chip.trail }}</template><template v-else>{{ w.text }}</template></span>
         </div>
 
@@ -1900,7 +2037,50 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
           @scroll="syncScroll"
           @focus="focused = true"
           @blur="focused = false"
+          @mousemove="peekAt"
+          @mouseleave="unpeekSoon"
         />
+        <!-- What a chip holds, over it: the request, the element, the passage,
+             as the agent will be given it. Click for the whole of it. -->
+        <Teleport to="body">
+          <Transition name="peek">
+          <div
+            v-if="peeked"
+            class="chip-peek"
+            :class="{ opens: !peeked.f.pending }"
+            :style="{ left: peeked.x + 'px', bottom: peeked.bottom + 'px' }"
+            @mouseenter="keepPeek"
+            @mouseleave="unpeekSoon"
+            @mousedown.prevent
+            @click="openPeeked"
+          >
+            <div class="pk-head">
+              <Loader v-if="peeked.f.pending" class="xs spin" />
+              <SquareDashedMousePointer v-else-if="peeked.f.quoted === 'element'" class="xs" />
+              <Bug v-else-if="peeked.f.quoted === 'devtools'" class="xs" />
+              <SquareTerminal v-else-if="peeked.f.quoted === 'terminal'" class="xs" />
+              <Ticket v-else-if="peeked.f.quoted === 'ticket'" class="xs" />
+              <MessageSquare v-else-if="peeked.f.quoted === 'conversation'" class="xs" />
+              <TextQuote v-else-if="peeked.f.quoted" class="xs" />
+              <ImageIcon v-else-if="peeked.f.mediaType.startsWith('image/')" class="xs" />
+              <ClipboardPaste v-else-if="peeked.f.pasted" class="xs" />
+              <FileText v-else class="xs" />
+              <span class="pk-name">{{ peeked.f.name }}</span>
+              <span v-if="peekMeta" class="pk-meta">{{ peekMeta }}</span>
+              <span class="pk-acts">
+                <button v-if="peekUnfolds" class="icon-btn" title="Unfold back into the message as text" @click.stop="unfoldPeeked">
+                  <UnfoldVertical class="xs" />
+                </button>
+                <button class="icon-btn" :title="'Remove ' + peeked.f.name" @click.stop="removePeeked">
+                  <X class="xs" />
+                </button>
+              </span>
+            </div>
+            <img v-if="peekPic" :src="peekPic" alt="" class="pk-pic" />
+            <pre v-if="peekText" class="pk-text">{{ peekText }}</pre>
+          </div>
+          </Transition>
+        </Teleport>
 
       </div>
 
@@ -2105,6 +2285,51 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
 /* A chip's `#` or `@` is still there, as wide as ever, and not drawn: its
    icon is, over it and the blank before it. */
 .mirror .sig { position: relative; color: transparent; }
+.chip-peek {
+  position: fixed;
+  z-index: 60;
+  width: max-content;
+  max-width: 432px;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--overlay);
+  box-shadow: var(--shadow-md);
+}
+.chip-peek .pk-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 6px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  min-width: 0;
+}
+.chip-peek.opens { cursor: pointer; }
+.chip-peek:not(.opens) { cursor: default; }
+.chip-peek .pk-head > svg { flex: none; color: var(--text-muted); }
+.chip-peek .pk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-peek .pk-meta { flex: none; color: var(--text-muted); font-weight: 400; }
+.chip-peek .pk-acts { display: flex; gap: 2px; margin-left: auto; padding-left: 8px; flex: none; }
+.chip-peek .pk-acts .icon-btn { width: 22px; height: 22px; }
+.peek-enter-active, .peek-leave-active { transition: opacity 90ms ease, transform 90ms ease; }
+.peek-enter-from, .peek-leave-to { opacity: 0; transform: translateY(3px); }
+.chip-peek .pk-pic { display: block; max-width: 420px; max-height: 240px; margin: 0 auto 6px; border-radius: 5px; box-shadow: 0 0 0 1px var(--line); }
+.chip-peek .pk-text {
+  margin: 0;
+  max-height: 220px;
+  overflow: hidden;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--bg-sunken);
+  color: var(--text-dim);
+  font: 11px/1.45 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+}
 .mirror .ico {
   position: absolute;
   right: 3px;

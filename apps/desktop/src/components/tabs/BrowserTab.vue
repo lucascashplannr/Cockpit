@@ -140,8 +140,8 @@ function watchKey(k: string | null): void {
 /*
  * Frames come at up to 60 a second while a page scrolls. Each is decoded off
  * the main thread before it is shown, one that is overtaken while decoding is
- * dropped, and it is drawn onto one canvas kept at 2x: the moving frames are
- * 1x, the one sent when the page settles is 2x, and both fill it the same.
+ * dropped, and it is drawn onto one canvas kept at 2x: 2x JPEG while the page
+ * moves, a lossless 2x PNG once it settles.
  */
 let asked = 0
 let drawn = 0
@@ -155,7 +155,8 @@ function clearFrame(): void {
 function show(data: string, width: number, height: number): void {
   const n = ++asked
   const im = new Image()
-  im.src = 'data:image/jpeg;base64,' + data
+  // JPEG while the page moves, PNG once it settles.
+  im.src = (data.startsWith('iVBOR') ? 'data:image/png;base64,' : 'data:image/jpeg;base64,') + data
   im.decode()
     .then(() => {
       if (n < drawn) return

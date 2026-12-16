@@ -7,7 +7,7 @@ import type {
   BrowserHover, BrowserInput, BrowserLogLine, BrowserPicked, BrowserRequest, BrowserRequestDetail, BrowserState,
   BrowserStorage, BrowserStorageArea,
 } from '@cockpit/shared'
-import { COCKPIT_HOME } from './config.js'
+import { COCKPIT_HOME, loadConfig } from './config.js'
 
 /**
  * The agent's browser, and the person's view of it.
@@ -192,7 +192,10 @@ async function ensureContext(): Promise<BrowserContext> {
     // killed (a core stopped hard, a container made anew under another host
     // name) would have Chromium refuse to start, as if another machine had it.
     for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) rmSync(join(PROFILE, f), { force: true })
-    const args: string[] = []
+    // A screen at 2x, not only a page emulating one: headless then paints, and
+    // casts, at 2x, so the live view is sharp while it moves and needs no
+    // second capture when it stops. What the agent is given stays 1x.
+    const args: string[] = ['--force-device-scale-factor=' + SHARP_SCALE]
     // Docker's default seccomp profile refuses the namespaces Chromium's
     // sandbox is made of, and /dev/shm there is 64 MB. The container is the
     // sandbox on a server.
@@ -204,7 +207,7 @@ async function ensureContext(): Promise<BrowserContext> {
       // Drawn at 2x: the window that watches is on a Retina screen, and a 1x
       // frame shown there is visibly soft. What the agent is given stays 1x
       // (`scale: 'css'` on its screenshots), so the model pays nothing for it.
-      deviceScaleFactor: 2,
+      deviceScaleFactor: SHARP_SCALE,
       args,
       // A dev server's self-signed certificate is the common case, not an attack.
       ignoreHTTPSErrors: true,
@@ -502,7 +505,9 @@ function wire(t: Tab): void {
     })()
   })
   p.on('framenavigated', (f) => {
-    if (f === p.mainFrame()) pushState(t)
+    if (f !== p.mainFrame()) return
+    pushState(t)
+    visited(f.url())
   })
   p.on('load', () => {
     t.loading = false
@@ -566,23 +571,29 @@ function pushState(t: Tab, extra: Partial<BrowserState> = {}): void {
   })
 }
 
-/** At rest the window is sent the page at 2x, for a Retina screen. */
+/** The window is sent the page at 2x, for a Retina screen. */
 const SHARP_SCALE = 2
-/** Moving: Chromium's own frames, light enough to keep up with a scroll. */
-const CAST_QUALITY = 60
+/** Chromium's own frames while the page moves: at 2x pixels, 70 keeps up near 150 KB a frame. */
+const CAST_QUALITY = 70
 /** No paint for this long and the page is still: time for the sharp frame. */
 const SETTLE_MS = 120
-/** A window this far behind gets no moving frames; it is sent the sharp one when it catches up. */
-const BEHIND = 600_000
+/** A window this far behind gets no moving frames; it is sent the next one when it catches up. */
+const BEHIND = 1_500_000
 
 /**
  * The live view, the way remote desktops do it.
  *
  * While the page moves, the window gets the screencast's frames as Chromium
  * paints them: no capture cost, and paced by the window (a frame is acked,
- * so the next one is made, only once the window has taken the last). They are
- * 1x, which headless always casts at. When the page settles, one 2x capture
- * replaces the last of them, so what stands still is sharp.
+ * so the next one is made, only once the window has taken the last). The
+ * browser runs on a 2x screen, so they are 2x. But they are JPEG, which keeps
+ * colour at half resolution: coloured text and icons come out smeared even at
+ * quality 95 (25 dB on coloured pixels against 40 on grey).
+ *
+ * So when the page settles, one lossless PNG of it replaces the last JPEG:
+ * what stands still is exact. A plain capture of a 2x screen is a copy of
+ * what was painted, about 20 ms. (A Chromium that ignores the 2x screen casts
+ * at 1x; its settle capture asks for 2x itself, a re-render at 40 to 90 ms.)
  */
 async function startCast(t: Tab): Promise<void> {
   if (t.casting || t.page.isClosed()) return
@@ -609,18 +620,14 @@ function onFrame(t: Tab, cdp: CDPSession, f: CastFrame): void {
   c.lastCast = f.data
   c.seq++
   clearTimeout(c.settle)
+  c.native ??= jpegWidth(f.data) >= f.metadata.deviceWidth * 1.5
   // Pixels seen a moment ago, already taken sharp: a caret blinking in a
   // focused field, a spinner's frames. Sent sharp at once, nothing captured.
   const known = c.sharp.get(f.data)
-  if (known) {
-    for (const w of t.watchers) if (w.backlog() < BEHIND) w.send(known)
-    void ackWhenTaken(t, cdp, f.sessionId)
-    return
-  }
-  const frame = { t: 'browser-frame', key: t.key, data: f.data, width: Math.round(f.metadata.deviceWidth), height: Math.round(f.metadata.deviceHeight) }
+  const frame = known ?? { t: 'browser-frame', key: t.key, data: f.data, width: Math.round(f.metadata.deviceWidth), height: Math.round(f.metadata.deviceHeight) }
   for (const w of t.watchers) if (w.backlog() < BEHIND) w.send(frame)
   void ackWhenTaken(t, cdp, f.sessionId)
-  c.settle = setTimeout(() => sharpen(t), SETTLE_MS)
+  if (!known) c.settle = setTimeout(() => sharpen(t), SETTLE_MS)
 }
 
 /** The next frame is made once the window has the last: a slow link gets fewer, never older, frames. */
@@ -639,6 +646,20 @@ interface Cast {
   lastCast?: string
   /** The last few sharp frames, by the screencast frame they stand for. */
   sharp: Map<string, Record<string, unknown>>
+  /** The cast is 2x itself; known from its first frame. */
+  native?: boolean
+}
+
+/** A JPEG's width in pixels, read from its frame header near the start; 0 if not found. */
+export function jpegWidth(b64: string): number {
+  const b = Buffer.from(b64.slice(0, 8192), 'base64')
+  let i = 2
+  while (i + 8 < b.length && b[i] === 0xff) {
+    const mk = b[i + 1]!
+    if (mk >= 0xc0 && mk <= 0xcf && mk !== 0xc4 && mk !== 0xc8 && mk !== 0xcc) return b.readUInt16BE(i + 7)
+    i += 2 + b.readUInt16BE(i + 2)
+  }
+  return 0
 }
 const SHARP_KEPT = 3
 const casts = new WeakMap<Tab, Cast>()
@@ -648,9 +669,11 @@ function castOf(t: Tab): Cast {
   return c
 }
 
-/** The page as it stands, at 2x. Dropped if the page moved while it was taken. */
+/** The page as it stands, lossless at 2x. Dropped if the page moved while it was taken. */
 function sharpen(t: Tab): void {
   const c = castOf(t)
+  // A cast just started sends its first frame by itself, and its settling brings this back.
+  if (c.native === undefined) return
   if (c.busy) {
     c.again = true
     return
@@ -663,13 +686,18 @@ function sharpen(t: Tab): void {
       const seq = c.seq
       const of = c.lastCast
       const v = t.page.viewportSize() ?? DEFAULT_VIEWPORT
-      const m = (await t.cdp.send('Page.getLayoutMetrics')) as { cssVisualViewport: { pageX: number; pageY: number } }
-      const shot = (await t.cdp.send('Page.captureScreenshot', {
-        format: 'jpeg',
-        quality: 80,
-        optimizeForSpeed: true,
-        clip: { x: m.cssVisualViewport.pageX, y: m.cssVisualViewport.pageY, width: v.width, height: v.height, scale: SHARP_SCALE },
-      })) as { data: string }
+      let shot: { data: string }
+      if (c.native) {
+        shot = (await t.cdp.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true })) as { data: string }
+      } else {
+        const m = (await t.cdp.send('Page.getLayoutMetrics')) as { cssVisualViewport: { pageX: number; pageY: number } }
+        shot = (await t.cdp.send('Page.captureScreenshot', {
+          format: 'jpeg',
+          quality: 80,
+          optimizeForSpeed: true,
+          clip: { x: m.cssVisualViewport.pageX, y: m.cssVisualViewport.pageY, width: v.width, height: v.height, scale: SHARP_SCALE },
+        })) as { data: string }
+      }
       if (seq !== c.seq) return
       const frame = { t: 'browser-frame', key: t.key, data: shot.data, width: v.width, height: v.height }
       for (const w of t.watchers) if (w.backlog() < 4_000_000) w.send(frame)
@@ -694,7 +722,10 @@ function sleep(ms: number): Promise<void> {
 async function stopCast(t: Tab): Promise<void> {
   if (!t.casting) return
   t.casting = false
-  castOf(t).sharp.clear()
+  const c = castOf(t)
+  c.sharp.clear()
+  // A restarted cast's first frame must not be taken for a repaint of the last.
+  c.lastCast = undefined
   await t.cdp?.send('Page.stopScreencast').catch(() => {})
 }
 
@@ -883,7 +914,10 @@ export async function navigate(key: string, url: string): Promise<BrowserState> 
     if (go === 'back') await t.page.goBack({ timeout: 30_000 })
     else if (go === 'forward') await t.page.goForward({ timeout: 30_000 })
     else if (go === 'reload' && !retry) await t.page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 })
-    else await t.page.goto(target!, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+    else {
+      await carrySignIn(target!)
+      await t.page.goto(target!, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+    }
   } catch (e) {
     const why = (e as Error).message ?? String(e)
     // Another navigation took over (a redirect, a second click): not a failure.
@@ -906,6 +940,140 @@ export function unreachable(url: string, why: string): string {
   if (/Timeout/i.test(why)) return url + ' took longer than 30 s to load.'
   if (/ERR_CERT/.test(why)) return url + ': the certificate was refused.'
   return 'Could not open ' + url + ': ' + why.replace(/^\w+\.\w+:\s*/, '').replace(/\s*Call log:[\s\S]*$/, '')
+}
+
+/* ── one sign-in per server, whatever its port ──────────────────────────── */
+
+/*
+ * Each topic runs its own copy of a declared server, on a port of its own,
+ * and a browser keeps localStorage per origin, port included. An app that
+ * keeps its sign-in there (a token, most SPAs) asked for it again on every
+ * topic. So the first time this browser opens a port of a declared server, it
+ * is given what the port of the same server last opened had: the same app,
+ * the same person. Only keys it lacks, and only once: after that the port is
+ * its own, so signing out there stays signed out. Cookies need none of this,
+ * they ignore the port.
+ */
+
+const SIGNINS = join(ROOT, 'signins.json')
+const SEEN_MAX = 1000
+
+interface SignIns {
+  /** `<project>/<server>` → the origin of it last opened. */
+  last: Record<string, string>
+  /** Origins this browser has opened: never filled in again. */
+  seen: string[]
+}
+
+let signIns: SignIns | null = null
+let signInsTimer: NodeJS.Timeout | null = null
+
+function signInsOf(): SignIns {
+  if (signIns) return signIns
+  try {
+    const raw = JSON.parse(readFileSync(SIGNINS, 'utf8')) as Partial<SignIns>
+    signIns = { last: raw.last && typeof raw.last === 'object' ? raw.last : {}, seen: Array.isArray(raw.seen) ? raw.seen : [] }
+  } catch {
+    signIns = { last: {}, seen: [] }
+  }
+  return signIns
+}
+
+function saveSignInsSoon(): void {
+  if (signInsTimer) return
+  signInsTimer = setTimeout(() => {
+    signInsTimer = null
+    try {
+      mkdirSync(ROOT, { recursive: true })
+      writeFileSync(SIGNINS, JSON.stringify(signInsOf()))
+    } catch {
+      /* the next visit writes it again */
+    }
+  }, 500)
+  signInsTimer.unref?.()
+}
+
+function loopbackOrigin(url: string): string | null {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return null
+  }
+  if (!/^https?:$/.test(u.protocol) || !u.port) return null
+  return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) ? u.origin : null
+}
+
+/** The declared server on a loopback origin's port, as `<project>/<server>`; null for anything else. */
+export function serverAt(origin: string): string | null {
+  const port = Number(new URL(origin).port)
+  for (const [k, p] of Object.entries(loadConfig().portAssignments)) {
+    if (p !== port) continue
+    // `<project>/<workspace>/<server>`: the workspace is what differs between topics.
+    const a = k.indexOf('/')
+    const b = k.indexOf('/', a + 1)
+    return a > 0 && b > a ? k.slice(0, a) + '/' + k.slice(b + 1) : null
+  }
+  return null
+}
+
+function markSeen(s: SignIns, origin: string): void {
+  if (s.seen.includes(origin)) return
+  s.seen.push(origin)
+  if (s.seen.length > SEEN_MAX) s.seen.splice(0, s.seen.length - SEEN_MAX)
+}
+
+/** A page opened: its origin is now the one its server's sign-in is taken from. */
+function visited(url: string): void {
+  const origin = loopbackOrigin(url)
+  if (!origin) return
+  const id = serverAt(origin)
+  if (!id) return
+  const s = signInsOf()
+  markSeen(s, origin)
+  s.last[id] = origin
+  saveSignInsSoon()
+}
+
+const READ_LOCAL = 'JSON.stringify(Object.entries(localStorage))'
+const fillStorage = (items: string) => `((items) => {
+  let n = 0
+  for (const [k, v] of items) if (localStorage.getItem(k) === null) { localStorage.setItem(k, v); n++ }
+  return n
+})(${items})`
+
+/**
+ * Before the first visit to `url`'s origin: the sign-in its server had on
+ * the port last used, if it is a declared server's. Read and written through
+ * a page of each origin (Chromium hands storage only to a page of its own),
+ * whose every request is answered here: neither server is asked anything.
+ * Returns how many keys were filled in.
+ */
+export async function carrySignIn(url: string): Promise<number> {
+  const origin = loopbackOrigin(url)
+  if (!origin) return 0
+  const id = serverAt(origin)
+  if (!id) return 0
+  const s = signInsOf()
+  if (s.seen.includes(origin)) return 0
+  markSeen(s, origin)
+  saveSignInsSoon()
+  const from = s.last[id]
+  if (!from || from === origin) return 0
+  const helper = await (await ensureContext()).newPage()
+  try {
+    await helper.route('**/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '' }))
+    await helper.goto(from + '/', { timeout: 5000 })
+    const items = await helper.evaluate(READ_LOCAL)
+    if (typeof items !== 'string' || items === '[]') return 0
+    await helper.goto(origin + '/', { timeout: 5000 })
+    const n = await helper.evaluate(fillStorage(items))
+    return typeof n === 'number' ? n : 0
+  } catch {
+    return 0
+  } finally {
+    await helper.close().catch(() => {})
+  }
 }
 
 /* ── the cursor, and the clipboard ──────────────────────────────────────── */

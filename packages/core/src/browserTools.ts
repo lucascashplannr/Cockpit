@@ -353,6 +353,7 @@ async function run(c: Conversation, name: string, args: Record<string, unknown>)
           }
           const url = browser.normalizeUrl(raw)
           try {
+            await browser.carrySignIn(url)
             const r = await t.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
             const status = r?.status()
             return after(t, 'Opened ' + url + (status && status >= 400 ? ': the server answered ' + status + '.' : '.'))
@@ -670,6 +671,7 @@ async function options(c: Conversation, args: Record<string, unknown>): Promise<
         if (o.shot || !o.url) continue
         const url = browser.normalizeUrl(o.url)
         try {
+          await browser.carrySignIn(url)
           await t.page.goto(url, { waitUntil: 'load', timeout: 30_000 })
         } catch (e) {
           throw new Error(unreachable(url, reason(e)))
