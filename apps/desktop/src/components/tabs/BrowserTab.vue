@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  AppWindow, ArrowLeft, ArrowRight, Bot, ChevronDown, Expand, ExternalLink, Globe, Laptop, Maximize2, Minimize2, Monitor,
-  PanelBottom, RotateCw, Smartphone, SquareDashedMousePointer, Tablet, X,
+  AppWindow, ArrowLeft, ArrowRight, Bot, ChevronDown, CircleAlert, Expand, ExternalLink, Globe, Laptop, LoaderCircle, Maximize2,
+  Minimize2, Monitor, PanelBottom, RotateCw, Smartphone, SquareDashedMousePointer, Tablet, X,
 } from '@lucide/vue'
 import type { BrowserHover, BrowserInfo, BrowserInput, BrowserPicked, BrowserState, DeclaredServer, Workspace } from '@cockpit/shared'
 import { browserKey, client, onBrowserPush, openLink, referToAgent, runningServers, state, toast } from '../../core/store.js'
@@ -28,6 +28,7 @@ const frame = ref<{ width: number; height: number } | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
 const info = ref<BrowserInfo | null>(null)
 const address = ref('')
+const addressInput = ref<HTMLInputElement | null>(null)
 const editing = ref(false)
 const stage = ref<HTMLElement | null>(null)
 const box = ref({ w: 0, h: 0 })
@@ -221,8 +222,13 @@ async function go(url: string): Promise<void> {
   if (!k || !url.trim()) return
   editing.value = false
   ;(document.activeElement as HTMLElement | null)?.blur()
-  await client.call('browser.navigate', { key: k, url }).catch(() => {})
   stage.value?.focus()
+  // A refusal (no browser, a bad address) is said where the page would be.
+  const s = await client.call('browser.navigate', { key: k, url }).catch((e: unknown) => {
+    toast('error', 'Could not open ' + url, { lines: [e instanceof Error ? e.message : String(e)] })
+    return null
+  })
+  if (s && key.value === k) page.value = s
 }
 
 function resize(s: (typeof SIZES)[number]): void {
@@ -256,13 +262,22 @@ function at(e: MouseEvent): { x: number; y: number } {
 
 const BUTTONS = ['left', 'middle', 'right'] as const
 let lastMove = 0
+/** The cursor the page shows under the pointer: a hand over a link, a bar over text. */
+const cursor = ref('default')
 function onMove(e: MouseEvent): void {
   if (picking.value) return inspectAt(at(e))
   // Hover states matter (menus, tooltips), but not at the pointer's full rate.
   const now = performance.now()
   if (now - lastMove < 40) return
   lastMove = now
-  send({ kind: 'move', ...at(e) })
+  const k = key.value
+  if (!k || !open.value) return
+  void client
+    .call('browser.input', { key: k, input: { kind: 'move', ...at(e) } })
+    .then((r) => {
+      if (r && r.cursor) cursor.value = r.cursor
+    })
+    .catch(() => {})
 }
 function onDown(e: MouseEvent): void {
   stage.value?.focus()
@@ -283,6 +298,8 @@ function onUp(e: MouseEvent): void {
 let wheel: { x: number; y: number; dx: number; dy: number } | null = null
 function onWheel(e: WheelEvent): void {
   e.preventDefault()
+  // What was outlined has moved away from under the pointer.
+  hover.value = null
   const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? view.value.ph : 1
   const p = at(e)
   if (wheel) {
@@ -316,24 +333,51 @@ async function onKey(e: KeyboardEvent): Promise<void> {
   if (e.isComposing || e.key === 'Dead' || e.key === 'Process') return
   if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return
   const mod = e.metaKey || e.ctrlKey
-  // ⌘V pastes this machine's clipboard into the page, which has none of its own.
-  if (mod && e.key.toLowerCase() === 'v') {
+  const k = key.value
+  const lower = e.key.toLowerCase()
+  // A browser's own keys, while the page has the focus.
+  if (mod && !e.shiftKey && !e.altKey) {
+    const own: Record<string, () => void> = {
+      r: () => void go('reload'),
+      l: () => addressInput.value?.focus(),
+      '[': () => void go('back'),
+      ']': () => void go('forward'),
+    }
+    if (own[lower]) {
+      e.preventDefault()
+      e.stopPropagation()
+      own[lower]()
+      return
+    }
+  }
+  // The page has no clipboard: ⌘V brings this machine's in, ⌘C and ⌘X take its selection out.
+  if (mod && lower === 'v') {
     e.preventDefault()
+    e.stopPropagation()
     const t = await navigator.clipboard.readText().catch(() => '')
     if (t) send({ kind: 'text', text: t })
     return
   }
+  if (mod && (lower === 'c' || lower === 'x') && k && open.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    const t = await client.call('browser.copy', { key: k, cut: lower === 'x' }).catch(() => '')
+    if (t) await navigator.clipboard.writeText(t).catch(() => {})
+    return
+  }
   // The window's own shortcuts stay the window's (⌘1…, ⌘W, ⌘F, ⌘J…), except those a page uses.
-  if (mod && !['a', 'z', 'y', 'x', 'c', 'Backspace', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(e.key)) return
+  if (mod && !['a', 'z', 'y'].includes(lower) && !['Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter'].includes(e.key)) return
   e.preventDefault()
   e.stopPropagation()
   if (!mod && !e.altKey && e.key.length === 1) {
     send({ kind: 'text', text: e.key })
     return
   }
-  const name = NAMED.has(e.key) ? e.key : e.key.length === 1 ? e.key.toLowerCase() : null
+  const name = NAMED.has(e.key) ? e.key : e.key.length === 1 ? lower : null
   if (!name) return
-  const combo = [e.metaKey && 'Meta', e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', name].filter(Boolean).join('+')
+  // ⌘ is the shortcut key on this Mac, Ctrl on a core that runs on Linux:
+  // ControlOrMeta is whichever the page's machine uses, so ⌘A selects all on both.
+  const combo = [e.metaKey && 'ControlOrMeta', e.ctrlKey && !e.metaKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', name].filter(Boolean).join('+')
   send({ kind: 'key', key: combo })
 }
 
@@ -508,7 +552,8 @@ function describe(e: BrowserPicked): string {
     <div class="ehead">
       <button class="icon-btn" :disabled="!open" title="Back" aria-label="Back" @click="go('back')"><ArrowLeft class="sm" /></button>
       <button class="icon-btn" :disabled="!open" title="Forward" aria-label="Forward" @click="go('forward')"><ArrowRight class="sm" /></button>
-      <button class="icon-btn" :disabled="!open" title="Reload" aria-label="Reload" @click="go('reload')"><RotateCw class="sm" /></button>
+      <button v-if="page?.loading" class="icon-btn" title="Stop loading" aria-label="Stop loading" @click="go('stop')"><X class="sm" /></button>
+      <button v-else class="icon-btn" :disabled="!open" title="Reload (⌘R)" aria-label="Reload" @click="go('reload')"><RotateCw class="sm" /></button>
       <OverflowMenu v-if="targets.length" class="servers" label="Preview a running server">
         <template #trigger><AppWindow /><ChevronDown class="chev" /></template>
         <button v-for="t in targets" :key="t.url" @click="go(t.url)">
@@ -516,8 +561,11 @@ function describe(e: BrowserPicked): string {
         </button>
       </OverflowMenu>
       <form class="addr" @submit.prevent="go(address)">
-        <Globe class="xs" />
+        <LoaderCircle v-if="page?.loading" class="xs spin" />
+        <CircleAlert v-else-if="page?.error" class="xs bad" />
+        <Globe v-else class="xs" />
         <input
+          ref="addressInput"
           v-model="address"
           spellcheck="false"
           autocomplete="off"
@@ -589,7 +637,7 @@ function describe(e: BrowserPicked): string {
         <canvas
           ref="canvas"
           class="frame"
-          :style="{ width: view.w + 'px', height: view.h + 'px' }"
+          :style="{ width: view.w + 'px', height: view.h + 'px', cursor: picking ? 'crosshair' : cursor }"
           @mousemove="onMove"
           @mousedown="onDown"
           @mouseup="onUp"
@@ -602,6 +650,12 @@ function describe(e: BrowserPicked): string {
           <span class="tag" :class="{ below: hover.y < 24 }">{{ hover.label }}</span>
         </div>
         <div v-if="flash" class="hl flash" :style="boxStyle(flash)" />
+        <!-- Why the page did not load, over the browser's own error page. -->
+        <div v-if="page?.error && !page.loading" class="failed">
+          <CircleAlert class="sm" />
+          <span>{{ page.error }}</span>
+          <button class="btn ghost" @click="go('reload')">Try again</button>
+        </div>
       </div>
       <div v-else-if="info && !info.executable" class="empty">
         <Globe />
@@ -721,7 +775,25 @@ function describe(e: BrowserPicked): string {
 .stage:focus-visible .frame { box-shadow: 0 0 0 1px var(--accent), var(--shadow-md); }
 .stage .empty { margin: auto; }
 .framebox { position: relative; flex: none; }
-.framebox.picking .frame { cursor: crosshair; }
+.addr .bad { color: var(--danger); }
+.failed {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow-md);
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+.failed > svg { flex: none; color: var(--danger); }
+.failed > span { flex: 1; min-width: 0; }
+.failed .btn { flex: none; }
 .hl {
   position: absolute;
   pointer-events: none;

@@ -137,12 +137,12 @@ async function main(): Promise<void> {
     watcher.stop()
     remote.stopPoll()
     terminals.closeAll()
-    void browser.closeAll()
     // Dev servers are deliberately NOT killed here: they belong to the user's
     // work, not to this process's lifetime (§13 rule 2). Only a explicit
     // teardown stops them.
     server.close()
-    process.exit(0)
+    // The browser is let close (its profile unlocked), but a hung one does not hold the exit.
+    void Promise.race([browser.closeAll(), new Promise((r) => setTimeout(r, 1500))]).finally(() => process.exit(0))
   }
 
   process.on('SIGINT', () => shutdown('SIGINT'))

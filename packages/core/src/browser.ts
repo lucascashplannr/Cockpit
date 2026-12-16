@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir, platform } from 'node:os'
+import { homedir, hostname, platform } from 'node:os'
 import { join } from 'node:path'
 import type { BrowserContext, CDPSession, Page, Request } from 'playwright-core'
 import { newId } from '@cockpit/shared'
@@ -79,6 +79,13 @@ interface Tab {
   /** The Network list, oldest first, and each entry's request for its detail. */
   net: BrowserRequest[]
   reqs: Map<string, Request>
+  /** A document is loading; and why the last one did not, in words. */
+  loading: boolean
+  error: string | null
+  /** The address that failed, which the error page stands in for. */
+  failedUrl: string | null
+  /** When the cursor under the person's pointer was last read. */
+  cursorAt: number
   /** What the watchers have not been sent yet; flushed a few times a second. */
   pend: { console: BrowserLogLine[]; requests: Map<string, BrowserRequest>; reset: boolean; timer: NodeJS.Timeout | null }
 }
@@ -175,10 +182,16 @@ async function ensureContext(): Promise<BrowserContext> {
   if (context) return context
   if (launching) return launching
   launching = (async () => {
+    // The browser closing for idleness still holds the profile.
+    if (closing) await closing
     const exe = findChromium()
     if (!exe) throw new Error(NO_BROWSER)
     const { chromium } = await import('playwright-core')
     mkdirSync(PROFILE, { recursive: true })
+    // This core is the profile's only user. A lock left by a browser that was
+    // killed (a core stopped hard, a container made anew under another host
+    // name) would have Chromium refuse to start, as if another machine had it.
+    for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) rmSync(join(PROFILE, f), { force: true })
     const args: string[] = []
     // Docker's default seccomp profile refuses the namespaces Chromium's
     // sandbox is made of, and /dev/shm there is 64 MB. The container is the
@@ -203,6 +216,8 @@ async function ensureContext(): Promise<BrowserContext> {
       env: Object.fromEntries(Object.entries(process.env).filter(([k, v]) => k !== 'ELECTRON_RUN_AS_NODE' && v !== undefined)) as Record<string, string>,
     })
     ctx.on('close', () => {
+      // A browser closed on purpose (closeAll) has already been let go: a newer one may be running.
+      if (context !== ctx) return
       context = null
       for (const t of tabs.values()) orphan(t)
       tabs.clear()
@@ -231,14 +246,43 @@ function touchIdle(): void {
   idleTimer.unref?.()
 }
 
+let closing: Promise<void> | null = null
+
 export async function closeAll(): Promise<void> {
   const c = context
   context = null
+  for (const t of tabs.values()) {
+    gone.set(t.key, 'idle')
+    orphan(t)
+  }
   tabs.clear()
-  await c?.close().catch(() => {})
+  if (!c) return closing ?? undefined
+  closing = c.close().catch(() => {})
+  await closing
+  closing = null
 }
 
-/** The tab for this key, made if there is none. */
+/**
+ * Why a tab closed that its owner did not close: said once, on the next call,
+ * so the agent knows its refs and page are gone rather than finding an empty
+ * tab with no word why.
+ */
+const gone = new Map<string, 'idle' | 'evicted' | 'crashed'>()
+
+export function goneWhy(key: string): string | null {
+  const why = gone.get(key)
+  if (!why) return null
+  gone.delete(key)
+  return why === 'crashed'
+    ? 'The page this conversation had open crashed (out of memory, most often), and the tab started over empty.'
+    : why === 'evicted'
+      ? 'This conversation\'s tab was closed to make room for others, and started over empty.'
+      : 'The browser had been idle and was closed; this conversation\'s tab started over empty.'
+}
+
+const making = new Map<string, Promise<Tab>>()
+
+/** The tab for this key, made if there is none; two first calls get the same one. */
 export async function tab(key: string): Promise<Tab> {
   const had = tabs.get(key)
   if (had && !had.page.isClosed()) {
@@ -246,6 +290,14 @@ export async function tab(key: string): Promise<Tab> {
     touchIdle()
     return had
   }
+  const m = making.get(key)
+  if (m) return m
+  const p = makeTab(key, had).finally(() => making.delete(key))
+  making.set(key, p)
+  return p
+}
+
+async function makeTab(key: string, had: Tab | undefined): Promise<Tab> {
   const ctx = await ensureContext()
   const page = await ctx.newPage()
   // Whoever was already looking at this conversation's (empty) page sees it now.
@@ -253,7 +305,7 @@ export async function tab(key: string): Promise<Tab> {
   pendingWatchers.delete(key)
   const t: Tab = {
     key, page, cdp: null, casting: false, watchers, log: [], logRead: 0, usedAt: Date.now(), acting: 0,
-    inputs: Promise.resolve(), fit: true, queued: null, net: [], reqs: new Map(),
+    inputs: Promise.resolve(), fit: true, queued: null, net: [], reqs: new Map(), loading: false, error: null, failedUrl: null, cursorAt: 0,
     pend: { console: [], requests: new Map(), reset: false, timer: null },
   }
   tabs.set(key, t)
@@ -275,12 +327,14 @@ function evict(): void {
   const idle = [...tabs.values()].filter((t) => !t.watchers.size && !t.acting).sort((a, b) => a.usedAt - b.usedAt)
   for (const t of idle.slice(0, Math.max(0, tabs.size - MAX_TABS))) {
     tabs.delete(t.key)
+    gone.set(t.key, 'evicted')
     void t.page.close().catch(() => {})
   }
 }
 
 export async function closeTab(key: string): Promise<void> {
   const t = tabs.get(key)
+  gone.delete(key)
   if (!t) return
   tabs.delete(key)
   await t.page.close().catch(() => {})
@@ -301,6 +355,8 @@ export function addLog(t: Tab, level: LogLine['level'], text: string, source?: s
   }
   if (t.watchers.size) {
     t.pend.console.push(line)
+    // A page logging in a loop: the window keeps LOG_MAX lines anyway, so no more go in one batch.
+    if (t.pend.console.length > LOG_MAX) t.pend.console.splice(0, t.pend.console.length - LOG_MAX)
     flushSoon(t)
   }
 }
@@ -333,6 +389,20 @@ function flushSoon(t: Tab): void {
 function wire(t: Tab): void {
   const add = (level: LogLine['level'], text: string, source?: string) => addLog(t, level, text, source)
   const p = t.page
+  /** The tab's own document; a frame not made yet (an iframe's first request) throws, and is not it. */
+  const isMain = (r: Request): boolean => {
+    try {
+      return r.isNavigationRequest() && r.frame() === p.mainFrame()
+    } catch {
+      return false
+    }
+  }
+  // A renderer that died (out of memory) leaves a page that answers nothing:
+  // the tab goes, and the next call starts a new one and says why.
+  p.on('crash', () => {
+    add('error', 'The page crashed.')
+    void closeTab(t.key).then(() => gone.set(t.key, 'crashed'))
+  })
   p.on('console', (m) => {
     const type = m.type()
     // The browser's own request for an icon the app never had is not the app's error.
@@ -345,6 +415,13 @@ function wire(t: Tab): void {
   p.on('pageerror', (e) => add('error', 'Uncaught ' + (e.stack || e.message)))
   p.on('requestfailed', (r) => {
     const why = r.failure()?.errorText ?? ''
+    // The page itself did not load: said over it, not only in the console.
+    if (isMain(r) && !/ERR_ABORTED/.test(why)) {
+      t.loading = false
+      t.failedUrl = r.url()
+      t.error = unreachable(r.url(), why)
+      pushState(t)
+    }
     const e = entryOf(t, r)
     if (e) {
       e.failed = why || 'failed'
@@ -356,11 +433,16 @@ function wire(t: Tab): void {
   })
   p.on('request', (r) => {
     // A new document: the list starts over, as it does in a browser's own devtools.
-    if (r.isNavigationRequest() && r.frame() === p.mainFrame()) {
+    // A redirect is the same navigation: its hops stay in the list, as they do in devtools.
+    if (isMain(r) && !r.redirectedFrom()) {
+      t.loading = true
+      t.error = null
+      pushState(t)
       t.net = []
       t.reqs.clear()
       t.pend.requests.clear()
-      t.pend.reset = true
+      // Only a window watching has a list to clear; one that opens later reads the list as it is.
+      if (t.watchers.size) t.pend.reset = true
       add('nav', 'Navigated to ' + r.url())
     }
     const e: BrowserRequest = {
@@ -396,6 +478,8 @@ function wire(t: Tab): void {
     if (!e) return
     const timing = r.timing()
     e.ms = timing.responseEnd > 0 ? Math.round(timing.responseEnd) : Date.now() - e.start
+    // The body's true size costs a round trip per request: only for a window watching.
+    if (!t.watchers.size) return
     void r
       .sizes()
       .then((z) => {
@@ -420,7 +504,10 @@ function wire(t: Tab): void {
   p.on('framenavigated', (f) => {
     if (f === p.mainFrame()) pushState(t)
   })
-  p.on('load', () => pushState(t))
+  p.on('load', () => {
+    t.loading = false
+    pushState(t)
+  })
   p.on('domcontentloaded', () => pushState(t))
   p.on('close', () => {
     if (tabs.get(t.key) === t) tabs.delete(t.key)
@@ -445,7 +532,8 @@ export function logOf(t: Tab, onlyNew: boolean): { lines: LogLine[]; earlier: nu
 
 /** Errors since the agent last looked, for the line after an action. */
 export function newErrors(t: Tab): number {
-  return t.log.slice(t.logRead).filter((l) => l.level === 'error').length
+  // A failed API call is as much the action's consequence as an exception.
+  return t.log.slice(t.logRead).filter((l) => l.level === 'error' || l.level === 'network').length
 }
 
 /* ── what the window sees ───────────────────────────────────────────────── */
@@ -458,12 +546,15 @@ async function stateOf(t: Tab, extra: Partial<BrowserState> = {}): Promise<Brows
   return {
     key: t.key,
     open: !p.isClosed(),
-    url: p.isClosed() ? '' : p.url(),
+    // Chromium's own error page is not where the person was going.
+    url: p.isClosed() ? '' : t.error && t.failedUrl && p.url().startsWith('chrome-error:') ? t.failedUrl : p.url(),
     title,
     width: v?.width ?? DEFAULT_VIEWPORT.width,
     height: v?.height ?? DEFAULT_VIEWPORT.height,
     acting: t.acting > 0,
     fit: t.fit,
+    loading: t.loading && !p.isClosed(),
+    error: t.error,
     ...extra,
   }
 }
@@ -497,31 +588,39 @@ async function startCast(t: Tab): Promise<void> {
   if (t.casting || t.page.isClosed()) return
   t.casting = true
   try {
-    const cdp = t.cdp ?? (await t.page.context().newCDPSession(t.page))
-    if (!t.cdp) {
-      t.cdp = cdp
-      cdp.on('Page.screencastFrame', (f: { data: string; sessionId: number; metadata: { deviceWidth: number; deviceHeight: number } }) => {
-        const c = castOf(t)
-        // Taking the sharp frame makes Chromium paint again, the same pixels:
-        // counted as a change, it would undo itself and start over, forever.
-        if (f.data === c.lastCast) {
-          void cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {})
-          return
-        }
-        c.lastCast = f.data
-        c.seq++
-        const frame = { t: 'browser-frame', key: t.key, data: f.data, width: Math.round(f.metadata.deviceWidth), height: Math.round(f.metadata.deviceHeight) }
-        for (const w of t.watchers) if (w.backlog() < BEHIND) w.send(frame)
-        void ackWhenTaken(t, cdp, f.sessionId)
-        clearTimeout(c.settle)
-        c.settle = setTimeout(() => sharpen(t), SETTLE_MS)
-      })
-    }
+    const cdp = await cdpOf(t)
     await cdp.send('Page.startScreencast', { format: 'jpeg', quality: CAST_QUALITY, maxWidth: 3840, maxHeight: 2400, everyNthFrame: 1 })
     sharpen(t)
   } catch {
     t.casting = false
   }
+}
+
+type CastFrame = { data: string; sessionId: number; metadata: { deviceWidth: number; deviceHeight: number } }
+
+function onFrame(t: Tab, cdp: CDPSession, f: CastFrame): void {
+  const c = castOf(t)
+  // Taking the sharp frame makes Chromium paint again, the same pixels:
+  // counted as a change, it would undo itself and start over, forever.
+  if (f.data === c.lastCast) {
+    void cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {})
+    return
+  }
+  c.lastCast = f.data
+  c.seq++
+  clearTimeout(c.settle)
+  // Pixels seen a moment ago, already taken sharp: a caret blinking in a
+  // focused field, a spinner's frames. Sent sharp at once, nothing captured.
+  const known = c.sharp.get(f.data)
+  if (known) {
+    for (const w of t.watchers) if (w.backlog() < BEHIND) w.send(known)
+    void ackWhenTaken(t, cdp, f.sessionId)
+    return
+  }
+  const frame = { t: 'browser-frame', key: t.key, data: f.data, width: Math.round(f.metadata.deviceWidth), height: Math.round(f.metadata.deviceHeight) }
+  for (const w of t.watchers) if (w.backlog() < BEHIND) w.send(frame)
+  void ackWhenTaken(t, cdp, f.sessionId)
+  c.settle = setTimeout(() => sharpen(t), SETTLE_MS)
 }
 
 /** The next frame is made once the window has the last: a slow link gets fewer, never older, frames. */
@@ -538,11 +637,14 @@ interface Cast {
   again: boolean
   /** The last screencast frame, to know a repaint of the same pixels. */
   lastCast?: string
+  /** The last few sharp frames, by the screencast frame they stand for. */
+  sharp: Map<string, Record<string, unknown>>
 }
+const SHARP_KEPT = 3
 const casts = new WeakMap<Tab, Cast>()
 function castOf(t: Tab): Cast {
   let c = casts.get(t)
-  if (!c) casts.set(t, (c = { seq: 0, busy: false, again: false }))
+  if (!c) casts.set(t, (c = { seq: 0, busy: false, again: false, sharp: new Map() }))
   return c
 }
 
@@ -559,6 +661,7 @@ function sharpen(t: Tab): void {
     try {
       if (!t.casting || !t.cdp || t.page.isClosed() || !t.watchers.size) return
       const seq = c.seq
+      const of = c.lastCast
       const v = t.page.viewportSize() ?? DEFAULT_VIEWPORT
       const m = (await t.cdp.send('Page.getLayoutMetrics')) as { cssVisualViewport: { pageX: number; pageY: number } }
       const shot = (await t.cdp.send('Page.captureScreenshot', {
@@ -570,6 +673,11 @@ function sharpen(t: Tab): void {
       if (seq !== c.seq) return
       const frame = { t: 'browser-frame', key: t.key, data: shot.data, width: v.width, height: v.height }
       for (const w of t.watchers) if (w.backlog() < 4_000_000) w.send(frame)
+      if (of) {
+        c.sharp.delete(of)
+        c.sharp.set(of, frame)
+        for (const k of c.sharp.keys()) if (c.sharp.size > SHARP_KEPT) c.sharp.delete(k)
+      }
     } catch {
       /* a page navigating away mid-capture: its next paint brings another */
     } finally {
@@ -586,6 +694,7 @@ function sleep(ms: number): Promise<void> {
 async function stopCast(t: Tab): Promise<void> {
   if (!t.casting) return
   t.casting = false
+  castOf(t).sharp.clear()
   await t.cdp?.send('Page.stopScreencast').catch(() => {})
 }
 
@@ -600,7 +709,7 @@ export function watch(key: string, w: Watcher): () => void {
     const pending = pendingWatchers.get(key) ?? new Set<Watcher>()
     pending.add(w)
     pendingWatchers.set(key, pending)
-    w.send({ t: 'browser-state', state: { key, open: false, url: '', title: '', ...DEFAULT_VIEWPORT, acting: false, fit: true } satisfies BrowserState })
+    w.send({ t: 'browser-state', state: closedState(key) })
   } else {
     t.watchers.add(w)
     t.usedAt = Date.now()
@@ -610,7 +719,9 @@ export function watch(key: string, w: Watcher): () => void {
     sharpen(t)
   }
   return () => {
-    pendingWatchers.get(key)?.delete(w)
+    const pend = pendingWatchers.get(key)
+    pend?.delete(w)
+    if (pend && !pend.size) pendingWatchers.delete(key)
     const now = existing(key)
     if (!now) return
     now.watchers.delete(w)
@@ -620,13 +731,45 @@ export function watch(key: string, w: Watcher): () => void {
 
 const pendingWatchers = new Map<string, Set<Watcher>>()
 
+function closedState(key: string): BrowserState {
+  return { key, open: false, url: '', title: '', ...DEFAULT_VIEWPORT, acting: false, fit: true, loading: false, error: null }
+}
+
+/**
+ * The page under `from` becomes `to`'s, when `to` has none: the person was
+ * previewing in their place's tab and a conversation started there. Those
+ * watching `from` are told it went; those already watching `to` see it.
+ */
+export function adopt(from: string, to: string): boolean {
+  const t = existing(from)
+  if (!t || from === to || existing(to) || t.page.url() === 'about:blank') return false
+  tabs.delete(from)
+  const left = pendingWatchers.get(from) ?? new Set<Watcher>()
+  for (const w of t.watchers) {
+    w.send({ t: 'browser-state', state: closedState(from) })
+    left.add(w)
+  }
+  if (left.size) pendingWatchers.set(from, left)
+  t.watchers = new Set(pendingWatchers.get(to) ?? [])
+  pendingWatchers.delete(to)
+  t.key = to
+  t.usedAt = Date.now()
+  tabs.set(to, t)
+  if (t.watchers.size) {
+    void startCast(t)
+    sharpen(t)
+  } else void stopCast(t)
+  pushState(t)
+  return true
+}
+
 /**
  * A tab that went (closed, evicted, the browser gone): its watchers are told,
  * and wait for the next tab under the same key rather than being dropped.
  */
 function orphan(t: Tab): void {
   if (!t.watchers.size) return
-  const empty: BrowserState = { key: t.key, open: false, url: '', title: '', ...DEFAULT_VIEWPORT, acting: false, fit: true }
+  const empty = closedState(t.key)
   const pending = pendingWatchers.get(t.key) ?? new Set<Watcher>()
   for (const w of t.watchers) {
     w.send({ t: 'browser-state', state: empty })
@@ -727,11 +870,100 @@ async function apply(t: Tab, i: BrowserInput): Promise<void> {
 export async function navigate(key: string, url: string): Promise<BrowserState> {
   const t = await tab(key)
   const go = url.trim()
-  if (go === 'back') await t.page.goBack().catch(() => {})
-  else if (go === 'forward') await t.page.goForward().catch(() => {})
-  else if (go === 'reload') await t.page.reload().catch(() => {})
-  else await t.page.goto(normalizeUrl(go), { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {})
+  if (go === 'stop') {
+    await t.page.evaluate('window.stop()').catch(() => {})
+    t.loading = false
+    pushState(t)
+    return stateOf(t)
+  }
+  // Reloading Chromium's error page is trying the address again.
+  const retry = go === 'reload' && t.error && t.failedUrl ? t.failedUrl : null
+  const target = retry ?? (go === 'back' || go === 'forward' || go === 'reload' ? null : normalizeUrl(go))
+  try {
+    if (go === 'back') await t.page.goBack({ timeout: 30_000 })
+    else if (go === 'forward') await t.page.goForward({ timeout: 30_000 })
+    else if (go === 'reload' && !retry) await t.page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 })
+    else await t.page.goto(target!, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+  } catch (e) {
+    const why = (e as Error).message ?? String(e)
+    // Another navigation took over (a redirect, a second click): not a failure.
+    if (!/ERR_ABORTED|interrupted by another navigation/i.test(why)) {
+      t.failedUrl = target ?? t.failedUrl
+      t.error = unreachable(t.failedUrl ?? t.page.url(), why.split('\n')[0] ?? why)
+      t.loading = false
+      pushState(t)
+    }
+  }
   return stateOf(t)
+}
+
+/** A failed load, in words that say what to do: most often, a dev server that is not running. */
+export function unreachable(url: string, why: string): string {
+  if (/ERR_CONNECTION_REFUSED|ECONNREFUSED/.test(why)) {
+    return 'Nothing answers at ' + url + ' on ' + hostname() + '. Is its dev server running there?'
+  }
+  if (/ERR_NAME_NOT_RESOLVED/.test(why)) return 'No such host: ' + url + '.'
+  if (/Timeout/i.test(why)) return url + ' took longer than 30 s to load.'
+  if (/ERR_CERT/.test(why)) return url + ': the certificate was refused.'
+  return 'Could not open ' + url + ': ' + why.replace(/^\w+\.\w+:\s*/, '').replace(/\s*Call log:[\s\S]*$/, '')
+}
+
+/* ── the cursor, and the clipboard ──────────────────────────────────────── */
+
+const CURSOR = `(([x, y]) => {
+  let el = document.elementFromPoint(x, y)
+  while (el && el.shadowRoot) {
+    const inner = el.shadowRoot.elementFromPoint(x, y)
+    if (!inner || inner === el) break
+    el = inner
+  }
+  if (!el) return 'default'
+  const c = getComputedStyle(el).cursor
+  if (c && c !== 'auto') return c
+  if (el.closest('a[href]')) return 'pointer'
+  if (el.isContentEditable || el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(button|submit|reset|checkbox|radio|range|color|file|image)$/i.test(el.type))) return 'text'
+  // Over the text itself, not the blank beside it: the caret's nearest text, then its own lines' boxes.
+  const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null
+  if (r && r.startContainer.nodeType === 3 && /\\S/.test(r.startContainer.textContent || '')) {
+    const all = document.createRange()
+    all.selectNodeContents(r.startContainer)
+    for (const b of all.getClientRects()) if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return 'text'
+  }
+  return 'default'
+})`
+
+/** The cursor the page shows at a point, a few times a second at most; undefined in between. */
+export async function cursorAt(key: string, x: number, y: number): Promise<string | undefined> {
+  const t = existing(key)
+  if (!t || Date.now() - t.cursorAt < 100) return undefined
+  t.cursorAt = Date.now()
+  const c = await t.page.evaluate(CURSOR + '([' + Number(x) + ',' + Number(y) + '])').catch(() => null)
+  return typeof c === 'string' ? c : undefined
+}
+
+const COPY = `((cut) => {
+  const a = document.activeElement
+  if (a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /^(text|search|url|tel|email|number)$/i.test(a.type || 'text')))) {
+    const s = a.selectionStart, e = a.selectionEnd
+    if (s == null || s === e) return ''
+    const t = a.value.slice(s, e)
+    if (cut && !a.readOnly && !a.disabled) {
+      a.setRangeText('', s, e, 'end')
+      a.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteByCut' }))
+    }
+    return t
+  }
+  const t = String(window.getSelection() || '')
+  if (cut && t && a && a.isContentEditable) document.execCommand('delete')
+  return t
+})`
+
+/** The page's selection, for the person's clipboard; `cut` takes it out of an editable field. */
+export async function copy(key: string, cut: boolean): Promise<string> {
+  const t = existing(key)
+  if (!t) return ''
+  const v = await t.page.evaluate(COPY + '(' + (cut ? 'true' : 'false') + ')').catch(() => '')
+  return typeof v === 'string' ? v : ''
 }
 
 /** `localhost:5173` and `example.com` are what people type; a scheme is what goto wants. */
@@ -748,37 +980,47 @@ export function normalizeUrl(url: string): string {
 
 const SHOT_ID = /^[a-z0-9_-]{4,64}$/i
 
-export function saveShot(sessionId: string, png: Buffer): string {
+/**
+ * A screenshot kept under its conversation. What goes to the model is PNG;
+ * the sharp 2x copy only the person sees is JPEG, a tenth of the size, and
+ * its name says which.
+ */
+export function saveShot(sessionId: string, img: Buffer): string {
   const id = newId('s')
   const dir = join(SHOTS, safe(sessionId))
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, id + '.png'), png)
+  writeFileSync(join(dir, id + (isJpeg(img) ? '.jpg' : '.png')), img)
   return id
+}
+
+function isJpeg(b: Buffer): boolean {
+  return b.length > 2 && b[0] === 0xff && b[1] === 0xd8
+}
+
+/** The file of shot `id` in `dir`, whichever kind it was kept as. */
+function shotIn(dir: string, id: string): string | null {
+  for (const ext of ['.png', '.jpg']) {
+    const p = join(dir, id + ext)
+    if (existsSync(p)) return p
+  }
+  return null
 }
 
 export function readShot(sessionId: string, id: string): string | null {
   if (!SHOT_ID.test(id)) return null
+  // A forked conversation shows the turns it copied, whose pictures are its
+  // parent's. Ids are unique across conversations, so any folder will do.
+  const p = shotIn(join(SHOTS, safe(sessionId)), id) ?? findShot(id)
   try {
-    return readFileSync(join(SHOTS, safe(sessionId), id + '.png')).toString('base64')
+    return p ? readFileSync(p).toString('base64') : null
   } catch {
-    // A forked conversation shows the turns it copied, whose pictures are its
-    // parent's. Ids are unique across conversations, so any folder will do.
-    try {
-      for (const d of readdirSync(SHOTS)) {
-        const p = join(SHOTS, d, id + '.png')
-        if (existsSync(p)) return readFileSync(p).toString('base64')
-      }
-    } catch {
-      /* no screenshots at all */
-    }
     return null
   }
 }
 
 export function shotPath(sessionId: string, id: string): string | null {
   if (!SHOT_ID.test(id)) return null
-  const p = join(SHOTS, safe(sessionId), id + '.png')
-  return existsSync(p) ? p : null
+  return shotIn(join(SHOTS, safe(sessionId)), id)
 }
 
 function safe(s: string): string {
@@ -819,8 +1061,8 @@ export function findShot(id: string): string | null {
   if (!SHOT_ID.test(id)) return null
   try {
     for (const d of readdirSync(SHOTS)) {
-      const p = join(SHOTS, d, id + '.png')
-      if (existsSync(p)) return p
+      const p = shotIn(join(SHOTS, d), id)
+      if (p) return p
     }
   } catch {
     /* no screenshots at all */
@@ -852,22 +1094,39 @@ export function clearLog(key: string, what: 'console' | 'network'): void {
 
 const TEXTUAL = /^(text\/|application\/(json|javascript|ecmascript|xml|x-www-form-urlencoded|graphql|ld\+json|manifest\+json)|image\/svg)|\+json|\+xml/i
 
+/** The promise's value, or null past `ms` or on a refusal. */
+function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined
+  return Promise.race([
+    p.catch(() => null),
+    new Promise<null>((r) => {
+      timer = setTimeout(() => r(null), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
 export async function requestDetail(key: string, id: string): Promise<BrowserRequestDetail | null> {
   const t = existing(key)
   const r = t?.reqs.get(id)
   const e = t?.net.find((x) => x.id === id)
   if (!t || !r || !e) return null
-  const res = await r.response().catch(() => null)
-  const reqHeaders = await r.allHeaders().catch(() => r.headers())
-  const resHeaders = res ? await res.allHeaders().catch(() => res.headers()) : {}
+  // Both wait for the network: a request still open (a long poll, a stream)
+  // would hold the call forever. One with no answer yet is said so at once.
+  const res = e.status == null || e.failed ? null : await within(r.response(), 3000)
+  // allHeaders waits for the response too: the ones sent are enough meanwhile.
+  const reqHeaders = (await within(r.allHeaders(), 1000)) ?? r.headers()
+  const resHeaders = res ? ((await within(res.allHeaders(), 1000)) ?? res.headers()) : {}
   let body: string | null = null
   let bodyNote = ''
   if (!res) bodyNote = e.failed ? 'Failed: ' + e.failed : 'No response yet.'
   else if (r.method() === 'OPTIONS' || res.status() === 204 || (res.status() >= 300 && res.status() < 400)) bodyNote = 'No body.'
   else if (e.mime && !TEXTUAL.test(e.mime)) bodyNote = e.mime + (e.size != null ? ', ' + e.size + ' bytes' : '') + ': not text.'
+  else if (e.mime === 'text/event-stream') bodyNote = 'An event stream: it has no end to show.'
+  else if (e.ms == null) bodyNote = 'Still arriving.'
   else {
     try {
-      const buf = await res.body()
+      const buf = await within(res.body(), 3000)
+      if (!buf) throw new Error('slow')
       body = buf.subarray(0, BODY_MAX).toString('utf8')
       if (buf.length > BODY_MAX) bodyNote = 'The first ' + Math.round(BODY_MAX / 1024) + ' KB of ' + Math.round(buf.length / 1024) + ' KB.'
       // JSON, laid out: one line of minified JSON is not something to read.
@@ -952,9 +1211,23 @@ export async function storageEdit(
   return storage(key)
 }
 
+const cdpMaking = new WeakMap<Tab, Promise<CDPSession>>()
+
+/** The tab's one CDP session, made once; its screencast frames are heard from the start. */
 async function cdpOf(t: Tab): Promise<CDPSession> {
-  if (!t.cdp) t.cdp = await t.page.context().newCDPSession(t.page)
-  return t.cdp
+  if (t.cdp) return t.cdp
+  let p = cdpMaking.get(t)
+  if (!p) {
+    p = (async () => {
+      const cdp = await t.page.context().newCDPSession(t.page)
+      cdp.on('Page.screencastFrame', (f: CastFrame) => onFrame(t, cdp, f))
+      t.cdp = cdp
+      return cdp
+    })()
+    cdpMaking.set(t, p)
+    p.catch(() => cdpMaking.delete(t))
+  }
+  return p
 }
 
 interface RemoteObject {

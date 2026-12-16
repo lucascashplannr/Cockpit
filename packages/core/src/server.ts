@@ -1733,7 +1733,17 @@ const handlers: Record<string, Handler> = {
     return { ok: true }
   },
   'browser.navigate': (p: { key: string; url: string }) => browser.navigate(browserKey(p), String(p.url ?? '')),
-  'browser.input': (p: { key: string; input: browser.BrowserInput }) => browser.input(browserKey(p), p.input),
+  'browser.input': async (p: { key: string; input: browser.BrowserInput }) => {
+    const key = browserKey(p)
+    await browser.input(key, p.input)
+    // A move answers with the cursor there, so a link shows its hand.
+    if (p.input?.kind === 'move') {
+      const cursor = await browser.cursorAt(key, Number(p.input.x) || 0, Number(p.input.y) || 0)
+      if (cursor) return { cursor }
+    }
+  },
+  'browser.copy': (p: { key: string; cut?: boolean }) => browser.copy(browserKey(p), p.cut === true),
+  'browser.adopt': (p: { from: string; to: string }) => browser.adopt(browserKey({ key: p.from }), browserKey({ key: p.to })),
   'browser.resize': async (p: { key: string; width: number; height: number; fit?: boolean }) => {
     const t = browser.existing(browserKey(p))
     const w = Math.round(Number(p.width))

@@ -99,7 +99,7 @@ export function saveAttachments(sessionId: string, inputs: AttachmentInput[]): A
     if (a.pasted && a.quoted === 'element' && typeof a.shot === 'string') {
       const from = findShot(a.shot)
       if (from) {
-        shot = join(dir, id + '-' + fileSafe(a.handle || 'element') + '.png')
+        shot = join(dir, id + '-' + fileSafe(a.handle || 'element') + (from.endsWith('.jpg') ? '.jpg' : '.png'))
         try {
           copyFileSync(from, shot)
         } catch {
@@ -129,7 +129,7 @@ export function saveAttachments(sessionId: string, inputs: AttachmentInput[]): A
 function shotOf(file: Attachment): Attachment | null {
   if (file.quoted !== 'element' || !file.shot) return null
   if (!existsSync(file.shot)) return null
-  return { ...file, path: file.shot, mediaType: 'image/png', image: true, pasted: false }
+  return { ...file, path: file.shot, mediaType: file.shot.endsWith('.jpg') ? 'image/jpeg' : 'image/png', image: true, pasted: false }
 }
 
 function mb(n: number): string {

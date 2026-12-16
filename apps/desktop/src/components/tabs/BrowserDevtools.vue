@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Ban, ChevronRight, MessageSquarePlus, Plus, RefreshCw, Trash2, X } from '@lucide/vue'
 import type { BrowserLogLine, BrowserRequest, BrowserRequestDetail, BrowserStorage, BrowserStorageArea } from '@cockpit/shared'
 import { client, onBrowserPush, referToAgent, state } from '../../core/store.js'
@@ -21,8 +21,11 @@ type Panel = 'console' | 'network' | 'storage'
 const panel = ref<Panel>((localStorage.getItem('cockpit.devtools.panel') as Panel) || 'console')
 watch(panel, (p) => localStorage.setItem('cockpit.devtools.panel', p))
 
-const lines = ref<BrowserLogLine[]>([])
-const requests = ref<BrowserRequest[]>([])
+// Shallow: a busy page sends hundreds of entries, each replaced whole, never edited in place.
+const lines = shallowRef<BrowserLogLine[]>([])
+const requests = shallowRef<BrowserRequest[]>([])
+/** The core keeps 600 (browser.ts NET_MAX). */
+const NET_KEPT = 600
 
 /* ── what the core sends ───────────────────────────────────────────────── */
 
@@ -64,8 +67,12 @@ async function load(k: string | null): Promise<void> {
           list.push(r)
         } else list[i] = r
       }
-      requests.value = list
-      if (picked.value && m.requests.some((r) => r.id === picked.value)) void readDetail(picked.value)
+      // As many as the core keeps: a page polling for hours does not grow this.
+      requests.value = list.length > NET_KEPT ? list.slice(-NET_KEPT) : list
+      // The open request, once it has an answer worth reading again: not on every size or timing update.
+      const now = picked.value ? m.requests.find((r) => r.id === picked.value) : undefined
+      const d = detail.value
+      if (now && (!d || d.status !== now.status || (d.ms == null && now.ms != null))) void readDetail(now.id)
     }
   })
   const d = await client.call('browser.devtools', { key: k }).catch(() => null)

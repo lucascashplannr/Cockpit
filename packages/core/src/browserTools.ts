@@ -48,6 +48,7 @@ const SNAP_MAX = 14_000
 const SHOT_MAX_H = 7800
 /** Past this the image goes to the model as JPEG: an image block has a size cap. */
 const PNG_MAX = 3_500_000
+const EVAL_TIMEOUT = 15_000
 const ACT_TIMEOUT = 6000
 
 const PRESETS: Record<string, { width: number; height: number }> = {
@@ -328,6 +329,14 @@ function unreachable(url: string, why: string): string {
 
 export async function call(c: Conversation, name: string, args: Record<string, unknown> = {}): Promise<Result> {
   if (!browser.findChromium()) return text(browser.NO_BROWSER, true)
+  // A tab closed under the agent (idle, evicted, crashed) is said once, first.
+  const lost = browser.goneWhy(c.id)
+  const r = await run(c, name, args)
+  if (lost) r.content.unshift({ type: 'text', text: lost })
+  return r
+}
+
+async function run(c: Conversation, name: string, args: Record<string, unknown>): Promise<Result> {
   const key = c.id
   try {
     switch (name) {
@@ -434,30 +443,15 @@ export async function call(c: Conversation, name: string, args: Record<string, u
         if (t.page.url() === 'about:blank') return text('This conversation\'s tab is empty: open a page with browser_navigate first.', true)
         return await browser.acting(t, async () => {
           const ref = str(args, 'ref')
-          let png: Buffer
-          // What the person is shown: the page's own pixels, sharp on a Retina
-          // screen. The model gets the 1x one; a full page stays 1x for both.
-          let keep: Buffer | null = null
-          let what: string
-          if (ref) {
-            const l = await locate(t, ref)
-            png = await l.screenshot({ timeout: ACT_TIMEOUT, scale: 'css' })
-            keep = await l.screenshot({ timeout: ACT_TIMEOUT }).catch(() => null)
-            what = 'element ' + ref
-          } else if (args.fullPage === true) {
-            const v = t.page.viewportSize() ?? browser.DEFAULT_VIEWPORT
-            const h = await t.page.evaluate<number>('Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)').catch(() => v.height)
-            png = h > SHOT_MAX_H
-              ? await t.page.screenshot({ fullPage: true, scale: 'css', clip: { x: 0, y: 0, width: v.width, height: SHOT_MAX_H } })
-              : await t.page.screenshot({ fullPage: true, scale: 'css' })
-            what = 'the full page' + (h > SHOT_MAX_H ? ' (its first ' + SHOT_MAX_H + ' of ' + h + ' px)' : '')
-          } else {
-            png = await t.page.screenshot({ scale: 'css' })
-            keep = await t.page.screenshot().catch(() => null)
-            what = 'the viewport'
-          }
-          const id = browser.saveShot(c.id, keep ?? png)
-          const img = await forModel(t, png)
+          const { take, what } = ref
+            ? await (async () => {
+                const l = await locate(t, ref)
+                return { take: (o: Snap) => l.screenshot({ timeout: ACT_TIMEOUT, ...o }), what: 'element ' + ref }
+              })()
+            : args.fullPage === true
+              ? await fullPage(t)
+              : { take: (o: Snap) => t.page.screenshot(o), what: 'the viewport' }
+          const { id, img } = await capture(c, take, args.fullPage !== true || !!ref)
           return {
             content: [
               { type: 'text', text: 'Screenshot shot:' + id + ' of ' + what + ', ' + (await pageLine(t)).replace(/^Page: /, '') + '. The person sees it in the conversation.' },
@@ -500,7 +494,14 @@ export async function call(c: Conversation, name: string, args: Record<string, u
         const fn = str(args, 'function')
         if (!fn) return text('`function` is empty.', true)
         return await browser.acting(t, async () => {
-          const v = await t.page.evaluate('(' + fn + ')()')
+          // A promise that never settles would hold the turn, and the tab, forever.
+          let timer: NodeJS.Timeout | undefined
+          const v = await Promise.race([
+            t.page.evaluate('(' + fn + ')()'),
+            new Promise<never>((_, no) => {
+              timer = setTimeout(() => no(new Error('The function had not returned after ' + EVAL_TIMEOUT / 1000 + ' s. Return sooner, or wait in smaller steps')), EVAL_TIMEOUT)
+            }),
+          ]).finally(() => clearTimeout(timer))
           let out: string
           try {
             out = v === undefined ? 'undefined' : JSON.stringify(v, null, 2)
@@ -590,17 +591,11 @@ export async function call(c: Conversation, name: string, args: Record<string, u
               await browser.resize(t, z.width, z.height)
               // Layout, then the media queries' own transitions.
               await t.page.waitForTimeout(350)
-              let png: Buffer
-              if (args.fullPage === true) {
-                const h = await t.page.evaluate<number>('Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)').catch(() => z.height)
-                png = h > SHOT_MAX_H
-                  ? await t.page.screenshot({ fullPage: true, scale: 'css', clip: { x: 0, y: 0, width: z.width, height: SHOT_MAX_H } })
-                  : await t.page.screenshot({ fullPage: true, scale: 'css' })
-              } else png = await t.page.screenshot({ scale: 'css' })
-              const id = browser.saveShot(c.id, png)
+              const { take } = args.fullPage === true ? await fullPage(t) : { take: (o: Snap) => t.page.screenshot(o) }
+              const { id, img } = await capture(c, take, args.fullPage !== true)
               const line = 'Screenshot shot:' + id + ' of ' + z.label + ' ' + z.width + '×' + z.height + ', ' + t.page.url() + '. The person sees it in the conversation.'
               lines.push(line)
-              content.push({ type: 'text', text: line }, await forModel(t, png))
+              content.push({ type: 'text', text: line }, img)
             }
           } finally {
             await browser.resize(t, was.width, was.height, wasFit).catch(() => {})
@@ -614,16 +609,36 @@ export async function call(c: Conversation, name: string, args: Record<string, u
     return text('Unknown browser tool: ' + name, true)
   } catch (e) {
     const why = reason(e).replace(/\.+$/, '')
-    const stale = /aria-ref|No element|resolved to 0 elements|not attached|Timeout/i.test(why)
+    const stale = !!str(args, 'ref') && /aria-ref|No element|resolved to 0 elements|not attached|Timeout/i.test(why)
     return text(why + (stale ? '. The page may have changed since that ref was read: take a new browser_snapshot and use its refs.' : ''), true)
   }
 }
 
-/** The image as the model is given it: PNG unless that is past the image block's cap. */
-async function forModel(t: Awaited<ReturnType<typeof browser.tab>>, png: Buffer): Promise<Block> {
-  if (png.length <= PNG_MAX) return { type: 'image', data: png.toString('base64'), mimeType: 'image/png' }
-  const jpeg = await t.page.screenshot({ type: 'jpeg', quality: 70, scale: 'css' })
-  return { type: 'image', data: jpeg.toString('base64'), mimeType: 'image/jpeg' }
+type Snap = { scale?: 'css' | 'device'; type?: 'png' | 'jpeg'; quality?: number }
+
+/** The whole page, cut at SHOT_MAX_H: past that the picture is too tall to read. */
+async function fullPage(t: Awaited<ReturnType<typeof browser.tab>>): Promise<{ take: (o: Snap) => Promise<Buffer>; what: string }> {
+  const v = t.page.viewportSize() ?? browser.DEFAULT_VIEWPORT
+  const h = await t.page.evaluate<number>('Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)').catch(() => v.height)
+  const cut = h > SHOT_MAX_H
+  return {
+    take: (o) => t.page.screenshot({ fullPage: true, ...o, ...(cut ? { clip: { x: 0, y: 0, width: v.width, height: SHOT_MAX_H } } : {}) }),
+    what: 'the full page' + (cut ? ' (its first ' + SHOT_MAX_H + ' of ' + h + ' px)' : ''),
+  }
+}
+
+/**
+ * One picture, taken twice from the same source: 1x PNG for the model (as
+ * JPEG when that is past the image block's cap), and, when `sharp`, a 2x JPEG
+ * for the person, sharp on a Retina screen and a tenth of a 2x PNG on disk. A
+ * full page stays 1x for both: at 2x it is a picture nobody needs.
+ */
+async function capture(c: Conversation, take: (o: Snap) => Promise<Buffer>, sharp: boolean): Promise<{ id: string; img: Block }> {
+  const png = await take({ scale: 'css' })
+  const model = png.length <= PNG_MAX ? png : await take({ scale: 'css', type: 'jpeg', quality: 70 })
+  const keep = sharp ? await take({ type: 'jpeg', quality: 88 }).catch(() => null) : null
+  const id = browser.saveShot(c.id, keep ?? model)
+  return { id, img: { type: 'image', data: model.toString('base64'), mimeType: model === png ? 'image/png' : 'image/jpeg' } }
 }
 
 interface OptionIn {
@@ -660,7 +675,7 @@ async function options(c: Conversation, args: Record<string, unknown>): Promise<
           throw new Error(unreachable(url, reason(e)))
         }
         await t.page.waitForTimeout(250)
-        o.shot = browser.saveShot(c.id, await t.page.screenshot())
+        o.shot = browser.saveShot(c.id, await t.page.screenshot({ type: 'jpeg', quality: 88 }))
       }
       if (back && back !== 'about:blank') await t.page.goto(back, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {})
     })

@@ -1475,8 +1475,20 @@ export interface Rpc {
   'browser.unwatch': { params: { key: string }; result: { ok: true } }
   /** Open a URL (or back / forward / reload) in a tab, made if there is none. */
   'browser.navigate': { params: { key: string; url: string }; result: BrowserState }
-  /** The person's mouse and keys, in the page's CSS pixels. */
-  'browser.input': { params: { key: string; input: BrowserInput }; result: void }
+  /**
+   * The person's mouse and keys, in the page's CSS pixels. A move answers with
+   * the cursor the page shows there (`pointer` over a link), at most a few
+   * times a second; everything else with nothing.
+   */
+  'browser.input': { params: { key: string; input: BrowserInput }; result: { cursor?: string } | void }
+  /** What is selected in the page (or in its focused field), for ⌘C: the page has no clipboard of its own. */
+  'browser.copy': { params: { key: string; cut?: boolean }; result: string }
+  /**
+   * The page under `from` becomes `to`'s, when `to` has none: what the person
+   * was previewing stays on screen when a conversation starts, and it is the
+   * page its agent then drives. False when there was nothing to move.
+   */
+  'browser.adopt': { params: { from: string; to: string }; result: boolean }
   /** `fit`: the size is the pane's, and keeps following it; otherwise it was chosen. */
   'browser.resize': { params: { key: string; width: number; height: number; fit?: boolean }; result: { ok: true } }
   'browser.close': { params: { key: string }; result: void }
@@ -1707,6 +1719,10 @@ export interface BrowserState {
    * that size then stands until Fit is asked for again.
    */
   fit: boolean
+  /** A document is loading in the tab. */
+  loading: boolean
+  /** Why the last navigation failed, in words; null once a page loads. */
+  error: string | null
 }
 
 /** Which browser the core drives, for the empty Browser tool and Settings. */

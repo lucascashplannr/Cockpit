@@ -912,6 +912,7 @@ export const browserKey = computed<string | null>(() => {
   return activeWorkspace.value ? 'place:' + activeWorkspace.value.id : null
 })
 
+
 /**
  * A dev server's page, in the Browser tool: it runs where the servers run
  * (core `browser.ts`), so `localhost` is theirs even on a server-hosted core,
@@ -3576,7 +3577,8 @@ export function shotSrc(sessionId: string, id: string): string | null | undefine
     shots.set(id, undefined)
     client
       .call('browser.shot', { sessionId, id })
-      .then((b) => shots.set(id, b ? 'data:image/png;base64,' + b : null))
+      // Kept as JPEG or PNG (core browser.ts); the bytes say which.
+      .then((b) => shots.set(id, b ? 'data:image/' + (b.startsWith('/9j/') ? 'jpeg' : 'png') + ';base64,' + b : null))
       .catch(() => shots.delete(id))
   }
   return shots.get(id)
@@ -9424,3 +9426,16 @@ export async function useAccount(scope: 'default' | 'project' | 'topic', id: str
   const r = await guard(() => client.call('accounts.use', { scope, id, accountId }))
   if (r) state.accounts = r
 }
+
+// Last in the module: it reads `browserKey`, whose inputs are declared above.
+/**
+ * A conversation begun in a place the person was previewing in takes the
+ * place's page (core `adopt`): it stays on screen, and it is the page the
+ * agent then drives, not an empty one. Only within one place: going to
+ * another place's conversation moves nothing.
+ */
+watch(browserKey, (k, was) => {
+  if (!k || !was?.startsWith('place:') || k.startsWith('place:')) return
+  if (activeWorkspace.value?.id !== was.slice('place:'.length)) return
+  void client.call('browser.adopt', { from: was, to: k }).catch(() => false)
+})
