@@ -2,7 +2,7 @@ import { computed, nextTick, reactive, ref, shallowRef, toRaw, watch } from 'vue
 import type {
   Account, AccountLimits, AccountsState,
   AddRepoSource, AgentAnswers, AgentLoadout, AgentScope, AgentScopePreview, AgentTurn, Attachment, AttachmentInput,
-  BranchRef, Conversation, ConversationMarkKind, CockpitEvent, CockpitSettings, MarkStatus,
+  BranchRef, Conversation, ConversationMarkKind, CockpitEvent, CockpitSettings, MarkStatus, ServerPush,
   CommitPreview, ConflictProposal, CoreStatus, MovedProject, MoveJob, MovePlan, ReviewStatus, Declaration, Declarations, DeclaredCommand, DeclaredServer, EngineOptions, GuessedServer, PermissionMode,
   DatabasePlan, DocsInfo, DocsOffer, DocsPage, DocsProposalSet, DocsSignals, ErasedMemory, MemorySummary, Topic,
   ApplyResult, FolderListing, NewProjectSource, PlanPreview, ProcessLog, Project, RevertPreviewEntry, SeedProposal,
@@ -163,7 +163,7 @@ export const coreTarget: CoreTarget = host?.coreTarget?.() ?? {
 export const remoteCore = coreTarget.remote
 const CORE_URL = coreTarget.url
 
-export type TabId = 'code' | 'diff' | 'agent' | 'memory' | 'docs' | 'output' | 'terminal' | 'ticket'
+export type TabId = 'code' | 'diff' | 'agent' | 'memory' | 'docs' | 'output' | 'terminal' | 'browser' | 'ticket'
 
 /**
  * The four roles, in the order they are used.
@@ -175,7 +175,7 @@ export type TabId = 'code' | 'diff' | 'agent' | 'memory' | 'docs' | 'output' | '
  *
  * The Agent owns the panel permanently; these are what open beside it.
  */
-export type ReviewTool = 'diff' | 'code' | 'output' | 'terminal' | 'memory' | 'docs'
+export type ReviewTool = 'diff' | 'code' | 'output' | 'terminal' | 'browser' | 'memory' | 'docs'
 
 /**
  * §12 — how the window is divided between the two things it can show on the
@@ -711,6 +711,10 @@ export const client = new CoreClient(CORE_URL, {
   onTerm(termId, data) {
     for (const fn of termListeners.get(termId) ?? []) fn(data)
   },
+  onBrowser(msg) {
+    const key = msg.t === 'browser-state' ? msg.state.key : msg.key
+    for (const fn of browserListeners.get(key) ?? []) fn(msg)
+  },
   onTermExit(termId) {
     for (const fn of termExitListeners.get(termId) ?? []) fn()
   },
@@ -859,6 +863,32 @@ export function onProcOutput(procId: string, fn: (d: string) => void): () => voi
   }
 }
 
+/* ── the agent's browser ─────────────────────────────────────────────────── */
+
+export type BrowserPush = Extract<ServerPush, { t: 'browser-state' | 'browser-frame' }>
+const browserListeners = new Map<string, Set<(m: BrowserPush) => void>>()
+
+/** Frames and state for one browser tab, while this window watches it. */
+export function onBrowserPush(key: string, fn: (m: BrowserPush) => void): () => void {
+  const set = browserListeners.get(key) ?? new Set()
+  set.add(fn)
+  browserListeners.set(key, set)
+  return () => {
+    set.delete(fn)
+    if (!set.size) browserListeners.delete(key)
+  }
+}
+
+/**
+ * Which browser tab the Browser tool shows: the open conversation's, which is
+ * the one its agent drives, or with none open the person's own for the place.
+ */
+export const browserKey = computed<string | null>(() => {
+  const c = openThreadFor(activeAgentScope.value)
+  if (c) return c.id
+  return activeWorkspace.value ? 'place:' + activeWorkspace.value.id : null
+})
+
 export function onTermData(termId: string, fn: (d: string) => void): () => void {
   const arr = termListeners.get(termId) ?? []
   arr.push(fn)
@@ -971,7 +1001,7 @@ export function reviewToolsFor(w: Workspace | null, wholeProject = false): Revie
     const ids: ReviewTool[] = []
     if (projectScopeWorkspaces.value.some((x) => x.git)) ids.push('diff')
     if (projectScopeWorkspaces.value.length) ids.push('code')
-    ids.push('output', 'terminal', 'memory')
+    ids.push('output', 'terminal', 'browser', 'memory')
     if (state.docsInfo[w.projectId]) ids.push('docs')
     return ids
   }
@@ -984,6 +1014,8 @@ export function reviewToolsFor(w: Workspace | null, wholeProject = false): Revie
   // on the one repository that needs it.
   ids.push('output')
   ids.push('terminal')
+  // The page the agent checks its work in, live: the dev servers' tool.
+  ids.push('browser')
   // §6 — the memory, last.
   //
   // It was an overlay *over* the conversation, on the rule that the chat gets
@@ -3488,6 +3520,31 @@ export interface AttachmentView {
   /** Everything attached beside it, in the order of the tiles. */
   items: ViewItem[]
   at: number
+}
+
+/* ── the agent's screenshots ──────────────────────────────────────────── */
+
+/**
+ * Screenshots an agent took, by id, as data URLs: `undefined` while asked for,
+ * `null` once the core has said it no longer has it. Kept for the window's
+ * life; a turn's pictures are read again every time its thread is opened.
+ */
+const shots = reactive(new Map<string, string | null | undefined>())
+
+export function shotSrc(sessionId: string, id: string): string | null | undefined {
+  if (!shots.has(id)) {
+    shots.set(id, undefined)
+    client
+      .call('browser.shot', { sessionId, id })
+      .then((b) => shots.set(id, b ? 'data:image/png;base64,' + b : null))
+      .catch(() => shots.delete(id))
+  }
+  return shots.get(id)
+}
+
+/** Screenshots in the one viewer, ← and → between them. */
+export function viewImages(items: { name: string; src: string }[], at: number): void {
+  viewAttachments(items.map((i) => ({ kind: 'image' as const, ...i })), at)
 }
 
 function viewAttachments(items: ViewItem[], at: number): void {

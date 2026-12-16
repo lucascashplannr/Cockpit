@@ -15,6 +15,8 @@ import { useContextLevel } from '../agent/contextLevel.js'
 import AgentMarkdown from '../agent/AgentMarkdown.vue'
 import ToolCall from '../agent/ToolCall.vue'
 import ToolGroup from '../agent/ToolGroup.vue'
+import BrowserShots from '../agent/BrowserShots.vue'
+import BrowserOptions from '../agent/BrowserOptions.vue'
 import Attachment from '../agent/Attachment.vue'
 import Composer from '../agent/Composer.vue'
 import SelectionActions from '../agent/SelectionActions.vue'
@@ -322,6 +324,31 @@ type Row =
   | Asked
   | Peer
   | { kind: 'held'; id: string; text: string; why: string }
+  /** A visual choice left to the person (`browser_options`). */
+  | { kind: 'options'; id: string; question: string; options: { label: string; shot: string; note: string }[]; recommend: string }
+
+const SHOT_TOOL = 'mcp__cockpit__browser_screenshot'
+const OPTIONS_TOOL = 'mcp__cockpit__browser_options'
+
+/** `Screenshot shot:<id> of the viewport, "Title" http://… (1280×800). …` */
+function shotOf(it: Extract<Item, { kind: 'tool' }>): { id: string; caption: string } | null {
+  if (it.tool !== SHOT_TOOL || !it.result || it.result.isError) return null
+  const m = /shot:([A-Za-z0-9_-]+) of (.*?)\. The person/.exec(it.result.stdout)
+  return m ? { id: m[1]!, caption: m[2]! } : null
+}
+
+/** The options as the tool answered them: `- <label> — shot:<id>[ — <note>]` per line. */
+function optionsOf(it: Extract<Item, { kind: 'tool' }>): Extract<Row, { kind: 'options' }> | null {
+  if (it.tool !== OPTIONS_TOOL || !it.result || it.result.isError) return null
+  const options = [...it.result.stdout.matchAll(/^- (.+?) — shot:([A-Za-z0-9_-]+)(?: — (.*))?$/gm)].map((m) => ({
+    label: m[1]!,
+    shot: m[2]!,
+    note: m[3] ?? '',
+  }))
+  if (options.length < 2) return null
+  const s = (k: string) => (typeof it.input[k] === 'string' ? (it.input[k] as string).trim() : '')
+  return { kind: 'options', id: it.id + ':options', question: s('question'), options, recommend: s('recommend') }
+}
 
 /**
  * §7 — a message between two conversations: one it received (`in`, its own
@@ -352,6 +379,11 @@ interface Peer {
  */
 const GROUP_AT = 1
 
+/** The screenshots a run of calls took, drawn on its folded line. */
+function shotsIn(calls: Extract<Item, { kind: 'tool' }>[]): { id: string; caption: string }[] {
+  return calls.map(shotOf).filter((x): x is NonNullable<typeof x> => !!x)
+}
+
 function rowsOf(items: Item[]): Row[] {
   const rows: Row[] = []
   let run: Extract<Item, { kind: 'tool' }>[] = []
@@ -371,6 +403,13 @@ function rowsOf(items: Item[]): Row[] {
       continue
     }
     if (it.kind === 'tool') {
+      // A choice put to the person is said, not done: a card of its own.
+      const opts = optionsOf(it)
+      if (opts) {
+        flush()
+        rows.push(opts)
+        continue
+      }
       run.push(it)
       continue
     }
@@ -2196,6 +2235,23 @@ function ago(ts: number): string {
                 class="call"
                 :calls="r.calls"
                 :live="x.turn.status === 'running'"
+                :shots-on-line="shotsIn(r.calls).length > 0"
+              >
+                <!-- What the agent looked at stays in sight when its calls fold. -->
+                <template v-if="selected && shotsIn(r.calls).length" #tail>
+                  <BrowserShots :session-id="selected.id" :shots="shotsIn(r.calls)" />
+                </template>
+              </ToolGroup>
+              <BrowserOptions
+                v-else-if="r.kind === 'options' && selected"
+                :data-anchor="r.id"
+                :session-id="selected.id"
+                :question="r.question"
+                :options="r.options"
+                :recommend="r.recommend"
+                :can-reply="canReply"
+                :answered="i !== exchanges.length - 1"
+                @reply="replyWith"
               />
               <QuestionRecord
                 v-else-if="r.kind === 'question'"
@@ -2269,7 +2325,7 @@ function ago(ts: number): string {
               </p>
               <!-- It happened to the code, so it is a line in the thread rather
                    than a toast that has since gone. -->
-              <p v-else class="undone" :data-anchor="r.id">
+              <p v-else-if="r.kind === 'revert'" class="undone" :data-anchor="r.id">
                 <component :is="r.redo ? Redo2 : Undo2" class="sm" />
                 {{ r.files }} file{{ r.files === 1 ? '' : 's' }}
                 {{ r.redo ? 'brought back to after this turn' : 'put back to before this turn' }}<template

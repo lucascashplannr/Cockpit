@@ -29,6 +29,8 @@ asarUnpack:
   - resources/**
   - node_modules/better-sqlite3/**
   - node_modules/node-pty/**
+  # The agent's browser driver (browser.ts): it reads its own files by real path.
+  - node_modules/playwright-core/**
 
 mac:
   category: public.app-category.developer-tools

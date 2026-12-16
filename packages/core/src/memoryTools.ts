@@ -4,6 +4,7 @@ import * as docsTools from './docsTools.js'
 import * as peersTools from './peersTools.js'
 import * as ticketTools from './ticketTools.js'
 import * as remoteTools from './remoteTools.js'
+import * as browserTools from './browserTools.js'
 import * as wrapTools from './wrapTools.js'
 import * as memory from './memory.js'
 import { getWorkspace } from './registry.js'
@@ -234,6 +235,8 @@ export function handle(
           ...(ticketTools.available(c) ? ticketTools.TOOLS : []),
           // §7 — a repository on another machine, which the engine's own tools cannot reach.
           ...(remoteTools.available(c) ? remoteTools.TOOLS : []),
+          // The browser, always: checking visual work is part of any turn that does some.
+          ...browserTools.TOOLS,
         ],
       })
     case 'tools/call': {
@@ -243,6 +246,7 @@ export function handle(
       if (wrapTools.NAMES.includes(name)) return reply(wrapTools.call(c, name, msg.params?.arguments ?? {}))
       if (ticketTools.NAMES.includes(name)) return ticketTools.call(c, name, msg.params?.arguments ?? {}).then(reply)
       if (remoteTools.NAMES.includes(name)) return remoteTools.call(c, name, msg.params?.arguments ?? {}).then(reply)
+      if (browserTools.NAMES.includes(name)) return browserTools.call(c, name, msg.params?.arguments ?? {}).then(reply)
       return reply(call(c, own, name, msg.params?.arguments ?? {}))
     }
     default:

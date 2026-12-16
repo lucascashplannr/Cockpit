@@ -1,12 +1,13 @@
 import { join, relative, resolve, sep } from 'node:path'
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { WebSocketServer, WebSocket } from 'ws'
+import { hostname } from 'node:os'
 import {
   CLOSE_TOKEN_REFUSED, featureOn, MEMORIZE_PROMPT, MEMORY_NEW, MEMORY_OFF, PROJECT_MEMORY, PROTOCOL_VERSION, contractText, documentPrompt, handoffPrompt, isHandoff,
   groupMemoryId, isMemorize, normalizeCommitRules, normalizeContextLimit, normalizeMarkStatuses, normalizePortRange, topicMemoryId,
 } from '@cockpit/shared'
 import type {
-  AgentAnswers, AgentScope, AttachmentInput, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, DeployNote, RpcRequest, RpcResponse,
+  AgentAnswers, AgentScope, AttachmentInput, BrowserInfo, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, DeployNote, RpcRequest, RpcResponse,
   Conversation, ConversationMarkKind, LoadoutChoice, PermissionMode, Project, ProjectSettings, RemoteRepo, ServerBoardRow, ServerPush, SkillWhere, TicketEvent, TicketMove, TrackerChoice, Workspace,
 } from '@cockpit/shared'
 import { BIND_ADDRESS, COCKPIT_HOME, DEFAULT_PORT, PROJECTS_ROOT, PREVIEWS, absolutePath, loadConfig, safeResolve, updateConfig } from './config.js'
@@ -51,6 +52,7 @@ import * as agentGit from './agentGit.js'
 import * as stash from './stash.js'
 import * as discard from './discard.js'
 import * as terminals from './terminals.js'
+import * as browser from './browser.js'
 import * as terminalHistory from './terminalHistory.js'
 import * as runtime from './runtime/index.js'
 import * as supervisor from './supervisor.js'
@@ -383,7 +385,25 @@ function allowFor(projectId?: string): string[] | undefined {
   return allow?.length ? allow : undefined
 }
 
-type Handler = (params: never) => unknown | Promise<unknown>
+type Handler = (params: never, ws: WebSocket) => unknown | Promise<unknown>
+
+/**
+ * What each window is watching in the agent's browser, so a closed socket
+ * stops its screencast and a second watch of the same tab is not two.
+ */
+const browserWatches = new WeakMap<WebSocket, Map<string, () => void>>()
+
+function watchesOf(ws: WebSocket): Map<string, () => void> {
+  let m = browserWatches.get(ws)
+  if (!m) browserWatches.set(ws, (m = new Map()))
+  return m
+}
+
+function browserKey(p: { key?: unknown }): string {
+  const k = typeof p?.key === 'string' ? p.key : ''
+  if (!/^[a-zA-Z0-9:_-]{1,120}$/.test(k)) throw new Error('not a browser tab: ' + k)
+  return k
+}
 
 /** The checkouts a conversation was started on, those that still exist. */
 function sessionWorkspaces(ids: string[]): Workspace[] {
@@ -1688,6 +1708,41 @@ const handlers: Record<string, Handler> = {
   'terminal.open': (p: { workspaceId?: string; projectId?: string; cols: number; rows: number; shell?: string }) =>
     terminals.open({ workspaceId: p.workspaceId, projectId: p.projectId }, p.cols, p.rows, p.shell),
   'terminal.attach': (p: { termId: string; cols: number; rows: number }) => terminals.attach(p.termId, p.cols, p.rows),
+
+  // The agent's browser (browser.ts). A window watches one tab at a time per
+  // Browser tool; frames and state come to that socket only.
+  'browser.info': (): BrowserInfo => ({ ...browser.info(), host: hostname() }),
+  'browser.watch': (p: { key: string }, ws: WebSocket) => {
+    const key = browserKey(p)
+    const mine = watchesOf(ws)
+    if (mine.has(key)) return { ok: true }
+    const stop = browser.watch(key, {
+      send: (msg) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
+      },
+      backlog: () => ws.bufferedAmount,
+    })
+    mine.set(key, stop)
+    return { ok: true }
+  },
+  'browser.unwatch': (p: { key: string }, ws: WebSocket) => {
+    const key = browserKey(p)
+    const mine = watchesOf(ws)
+    mine.get(key)?.()
+    mine.delete(key)
+    return { ok: true }
+  },
+  'browser.navigate': (p: { key: string; url: string }) => browser.navigate(browserKey(p), String(p.url ?? '')),
+  'browser.input': (p: { key: string; input: browser.BrowserInput }) => browser.input(browserKey(p), p.input),
+  'browser.resize': async (p: { key: string; width: number; height: number; fit?: boolean }) => {
+    const t = browser.existing(browserKey(p))
+    const w = Math.round(Number(p.width))
+    const h = Math.round(Number(p.height))
+    if (t && w >= 200 && h >= 200 && w <= 3840 && h <= 2400) await browser.resize(t, w, h, p.fit === true)
+    return { ok: true }
+  },
+  'browser.close': (p: { key: string }) => browser.closeTab(browserKey(p)),
+  'browser.shot': (p: { sessionId: string; id: string }) => browser.readShot(String(p.sessionId ?? ''), String(p.id ?? '')),
   'terminal.write': (p: { termId: string; data: string }) => {
     terminals.write(p.termId, p.data)
     return { ok: true }
@@ -1778,7 +1833,7 @@ export function startServer(port = DEFAULT_PORT): WebSocketServer {
         return
       }
       try {
-        const result = await (handler as (p: unknown) => unknown)(req.params)
+        const result = await (handler as (p: unknown, ws: WebSocket) => unknown)(req.params, ws)
         respond({ t: 'res', id: req.id, ok: true, result })
       } catch (e) {
         respond({
@@ -1790,8 +1845,18 @@ export function startServer(port = DEFAULT_PORT): WebSocketServer {
       }
     })
 
-    ws.on('close', () => clients.delete(ws))
-    ws.on('error', () => clients.delete(ws))
+    const unwatchAll = () => {
+      for (const stop of browserWatches.get(ws)?.values() ?? []) stop()
+      browserWatches.delete(ws)
+    }
+    ws.on('close', () => {
+      clients.delete(ws)
+      unwatchAll()
+    })
+    ws.on('error', () => {
+      clients.delete(ws)
+      unwatchAll()
+    })
   })
 
   // Every journal entry reaches every connected client. The UI is a view over

@@ -1,6 +1,6 @@
 import { CLOSE_TOKEN_REFUSED, PROTOCOL_VERSION, coreIsBehind, coreProtocols, protocolCompatible } from '@cockpit/shared'
 import type {
-  CockpitEvent, Topic, Project, RpcMethod, RpcParams, RpcResult, ServerMessage, Workspace,
+  CockpitEvent, Topic, Project, RpcMethod, RpcParams, RpcResult, ServerMessage, ServerPush, Workspace,
   Conversation,
 } from '@cockpit/shared'
 
@@ -34,6 +34,8 @@ interface Handlers {
   onTermExit(termId: string, code: number): void
   /** §8 — a dev server's output, as it is written. See the `runtime-log` push. */
   onRuntimeLog(workspaceId: string | null, procId: string, label: string, chunk: string): void
+  /** The agent's browser, for a tab this window watches (`browser.watch`). */
+  onBrowser(msg: Extract<ServerPush, { t: 'browser-state' | 'browser-frame' }>): void
   onState(state: ConnectionState, detail?: string): void
 }
 
@@ -169,6 +171,10 @@ export class CoreClient {
           break
         case 'runtime-log':
           this.h.onRuntimeLog(msg.workspaceId, msg.procId, msg.label, msg.chunk)
+          break
+        case 'browser-state':
+        case 'browser-frame':
+          this.h.onBrowser(msg)
           break
       }
     }

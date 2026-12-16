@@ -9,6 +9,7 @@ import * as agents from './agents.js'
 import * as leases from './leases.js'
 import * as checkpoints from './checkpoints.js'
 import * as terminals from './terminals.js'
+import * as browser from './browser.js'
 import * as watcher from './watcher.js'
 import * as remote from './remote.js'
 import { pushTopics, pushWorkspaces, startServer } from './server.js'
@@ -120,7 +121,9 @@ async function main(): Promise<void> {
     })
   }, 60_000)
 
+  browser.pruneShots()
   const daily = setInterval(() => {
+    browser.pruneShots()
     const days = loadConfig().journalRetentionDays
     rollUpUsage()
     pruneJournal(days)
@@ -134,6 +137,7 @@ async function main(): Promise<void> {
     watcher.stop()
     remote.stopPoll()
     terminals.closeAll()
+    void browser.closeAll()
     // Dev servers are deliberately NOT killed here: they belong to the user's
     // work, not to this process's lifetime (§13 rule 2). Only a explicit
     // teardown stops them.

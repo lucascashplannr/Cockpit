@@ -28,6 +28,13 @@ const OUT = resolve(APP, 'resources', 'core.mjs')
  */
 const NATIVE = ['better-sqlite3', 'node-pty']
 
+/**
+ * Not compiled, but not bundleable either: playwright-core reads its own files
+ * at run time (injected scripts, the webp codec) by paths next to itself. It is
+ * shipped as the package it is, unpacked like the two above.
+ */
+const EXTERNAL = [...NATIVE, 'playwright-core']
+
 rmSync(OUT, { force: true })
 mkdirSync(dirname(OUT), { recursive: true })
 
@@ -40,7 +47,7 @@ const result = await build({
   // Electron 33 embeds Node 20. Targeting it rather than the host's Node keeps
   // the bundle honest about the runtime it will actually be run under.
   target: 'node20',
-  external: NATIVE,
+  external: EXTERNAL,
   /**
    * An ESM bundle has no `require`, and esbuild's stand-in for it throws on
    * every call. That is fatal here for a reason that has nothing to do with our
@@ -64,4 +71,4 @@ const result = await build({
 })
 
 const bytes = Object.values(result.metafile.outputs)[0]?.bytes ?? 0
-console.log(`[bundle-core] ${OUT} — ${(bytes / 1024).toFixed(0)} KB, externals: ${NATIVE.join(', ')}`)
+console.log(`[bundle-core] ${OUT} — ${(bytes / 1024).toFixed(0)} KB, externals: ${EXTERNAL.join(', ')}`)

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import type { Workspace } from '@cockpit/shared'
-import { BookMarked, BookOpen, FileCode, GitCompareArrows, Logs, SquareTerminal } from '@lucide/vue'
+import { BookMarked, BookOpen, FileCode, GitCompareArrows, Globe, Logs, SquareTerminal } from '@lucide/vue'
 import CodeTab from './tabs/CodeTab.vue'
 import MemoryTab from './tabs/MemoryTab.vue'
 import DocsTab from './tabs/DocsTab.vue'
@@ -10,6 +10,7 @@ import DiffTab from './tabs/DiffTab.vue'
 import CommitsTab from './tabs/CommitsTab.vue'
 import OutputTab from './tabs/OutputTab.vue'
 import TerminalTabs from './tabs/TerminalTabs.vue'
+import BrowserTab from './tabs/BrowserTab.vue'
 import ProjectRepoMenu from './ProjectRepoMenu.vue'
 import { changeCount, goTo, onProject, reviewSpan, reviewTools, shownReviewTool, spanCode, spanDiffAll, spanDiffRepo, spanTerminal, state, termPlaceKey } from '../core/store.js'
 import type { ReviewTool } from '../core/store.js'
@@ -39,6 +40,7 @@ const META: Record<ReviewTool, { label: string; icon: Component }> = {
   code: { label: 'Code', icon: FileCode },
   output: { label: 'Output', icon: Logs },
   terminal: { label: 'Terminal', icon: SquareTerminal },
+  browser: { label: 'Browser', icon: Globe },
   memory: { label: 'Memory', icon: BookMarked },
   docs: { label: 'Docs', icon: BookOpen },
 }
@@ -168,6 +170,7 @@ watch(shownReviewTool, () => nextTick(fit))
       <CodeTab v-else-if="shownReviewTool === 'code'" :workspace="codeRepo" />
       <OutputTab v-else-if="shownReviewTool === 'output'" :workspace="workspace" :whole-project="onProject" />
       <TerminalTabs v-else-if="shownReviewTool === 'terminal'" :key="termPlaceKey(termRepo)" :workspace="termRepo" />
+      <BrowserTab v-else-if="shownReviewTool === 'browser'" :workspace="workspace" />
     </div>
   </div>
 </template>

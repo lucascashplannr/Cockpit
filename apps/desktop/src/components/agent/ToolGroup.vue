@@ -40,6 +40,8 @@ const props = defineProps<{
   /** Whether the turn is still going — see `ToolCall.live`. A group in a
    *  finished turn never says anything is running. */
   live?: boolean
+  /** The screenshots are drawn on the line (BrowserShots, in the tail slot), so the words leave out their count. */
+  shotsOnLine?: boolean
 }>()
 
 const failed = computed(() => props.calls.filter((c) => c.denied || c.result?.isError))
@@ -71,6 +73,18 @@ const str = (input: Record<string, unknown>, k: string): string => {
 function name(c: Call): string {
   const p = str(c.input, 'file_path') || str(c.input, 'path') || str(c.input, 'notebook_path')
   return p.split('/').pop() ?? p
+}
+
+const isBrowser = (t: string): boolean => t.startsWith('mcp__cockpit__browser_')
+
+/** `localhost:5173` out of whatever was navigated to; back / forward are no host. */
+function hostOf(url: string): string {
+  if (!url || ['back', 'forward', 'reload'].includes(url)) return ''
+  try {
+    return new URL(/^[a-z]+:\/\//i.test(url) ? url : 'http://' + url).host
+  } catch {
+    return ''
+  }
 }
 
 const WRITES = new Set(['Write'])
@@ -120,8 +134,19 @@ const summary = computed(() => {
 
   if (props.calls.some((c) => c.tool === 'TodoWrite')) parts.push('updated the plan')
 
+  // The browser, as what was looked at: the pages, then the pictures.
+  const browsing = props.calls.filter((c) => isBrowser(c.tool))
+  if (browsing.length) {
+    const hosts = [...new Set(browsing.map((c) => hostOf(str(c.input, 'url'))).filter(Boolean))]
+    const shots = browsing.filter((c) => c.tool.endsWith('__browser_screenshot')).length
+    parts.push(
+      (hosts.length === 1 ? 'checked ' + hosts[0] : 'used the browser') +
+        (shots && !props.shotsOnLine ? ' (' + plural(shots, 'screenshot') + ')' : ''),
+    )
+  }
+
   const rest = count(
-    (t) => !WRITES.has(t) && !EDITS.has(t) && !SEARCHES.has(t) && !['Bash', 'Read', 'TodoWrite'].includes(t),
+    (t) => !WRITES.has(t) && !EDITS.has(t) && !SEARCHES.has(t) && !isBrowser(t) && !['Bash', 'Read', 'TodoWrite'].includes(t),
   )
   if (rest) parts.push('used ' + plural(rest, 'other tool'))
 
@@ -174,6 +199,7 @@ const stat = computed(() => {
       <span v-if="stat" class="stat">
         <i class="add">+{{ stat.add }}</i><i class="del">−{{ stat.del }}</i>
       </span>
+      <slot name="tail" />
       <span class="grow" />
       <span v-if="unasked.length" class="unasked" :title="unaskedHint"><Zap class="xs" />{{ unasked.length }}</span>
       <span v-if="failed.some((c) => c.denied)" class="tag warn"><Hand class="xs" /> refused</span>

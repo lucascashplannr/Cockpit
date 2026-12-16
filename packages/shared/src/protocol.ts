@@ -1468,6 +1468,33 @@ export interface Rpc {
   }
   /** One command's every run — or, with none named, the project's whole history. */
   'terminal.forget': { params: { projectId: string; command?: string }; result: { removed: number } }
+  /** The agent's browser (core browser.ts): which Chromium, and whether it is up. */
+  'browser.info': { params: Record<string, never>; result: BrowserInfo }
+  /** Start getting `browser-state` / `browser-frame` for a tab, on this socket only. */
+  'browser.watch': { params: { key: string }; result: { ok: true } }
+  'browser.unwatch': { params: { key: string }; result: { ok: true } }
+  /** Open a URL (or back / forward / reload) in a tab, made if there is none. */
+  'browser.navigate': { params: { key: string; url: string }; result: BrowserState }
+  /** The person's mouse and keys, in the page's CSS pixels. */
+  'browser.input': { params: { key: string; input: BrowserInput }; result: void }
+  /** `fit`: the size is the pane's, and keeps following it; otherwise it was chosen. */
+  'browser.resize': { params: { key: string; width: number; height: number; fit?: boolean }; result: { ok: true } }
+  'browser.close': { params: { key: string }; result: void }
+  /** A screenshot an agent took, as base64 PNG; null when it is gone. */
+  'browser.shot': { params: { sessionId: string; id: string }; result: string | null }
+}
+
+export interface BrowserInput {
+  kind: 'move' | 'down' | 'up' | 'wheel' | 'key' | 'text'
+  x?: number
+  y?: number
+  button?: 'left' | 'middle' | 'right'
+  clicks?: number
+  dx?: number
+  dy?: number
+  /** Playwright's key name with modifiers: `Shift+Tab`, `Meta+a`. */
+  key?: string
+  text?: string
 }
 
 export type RpcMethod = keyof Rpc
@@ -1528,6 +1555,44 @@ export type ServerPush =
    * bounded tail and drops it when the workspace goes away.
    */
   | { t: 'runtime-log'; workspaceId: string | null; procId: string; label: string; chunk: string }
+  /**
+   * The agent's browser, as a window watching it sees it (`browser.watch`).
+   * Sent to that window only, never broadcast: a frame is tens of kilobytes.
+   */
+  | { t: 'browser-state'; state: BrowserState }
+  /** One screencast frame, a base64 JPEG of the page at `width`×`height` CSS pixels. */
+  | { t: 'browser-frame'; key: string; data: string; width: number; height: number }
+
+/**
+ * A browser tab in the core: one per conversation (its id), or the person's
+ * own per place (`place:<workspaceId>`). `open` false: there is no page yet,
+ * or it went.
+ */
+export interface BrowserState {
+  key: string
+  open: boolean
+  url: string
+  title: string
+  width: number
+  height: number
+  /** An agent's call is acting on the page right now. */
+  acting: boolean
+  /**
+   * The size follows the pane it is watched in, like a browser window does.
+   * False once someone chose a size (a preset, or the agent's browser_resize):
+   * that size then stands until Fit is asked for again.
+   */
+  fit: boolean
+}
+
+/** Which browser the core drives, for the empty Browser tool and Settings. */
+export interface BrowserInfo {
+  executable: string | null
+  running: boolean
+  tabs: number
+  /** The machine the core, and so the browser, runs on. */
+  host: string
+}
 
 export type ClientMessage = RpcRequest
 export type ServerMessage = RpcResponse | ServerPush

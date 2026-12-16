@@ -31,6 +31,7 @@ import * as gitHook from './gitHook.js'
 import * as peersTools from './peersTools.js'
 import * as ticketTools from './ticketTools.js'
 import * as remoteTools from './remoteTools.js'
+import * as browserTools from './browserTools.js'
 import { remoteAt } from './remoteMap.js'
 import * as remote from './remote.js'
 import * as docs from './docs.js'
@@ -483,6 +484,7 @@ function cockpitTools(ctx: LaunchContext): string[] {
     ...wrapTools.TOOL_NAMES,
     ...(ctx.tickets ? ticketTools.TOOL_NAMES : []),
     ...(ctx.remote ? remoteTools.TOOL_NAMES : []),
+    ...browserTools.TOOL_NAMES,
   ]
 }
 
@@ -956,7 +958,9 @@ const claudeEngine: EngineSpec = {
           ...(outputFile ? { outputFile } : {}),
           kind: 'tool_result',
           toolUseId: String(b.tool_use_id ?? ''),
-          stdout: String(r?.stdout ?? (typeof b.content === 'string' ? b.content : '')),
+          // An MCP tool's result is a list of blocks with no `stdout`: its text
+          // is what it said, and was journalled as nothing until now.
+          stdout: String(r?.stdout ?? said),
           stderr: String(r?.stderr ?? ''),
           isError: !!b.is_error,
           interrupted: !!r?.interrupted,

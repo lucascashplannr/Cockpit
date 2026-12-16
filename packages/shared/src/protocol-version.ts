@@ -202,8 +202,12 @@
  * 2.59 — `CockpitSettings.statuses`: the statuses are a list kept in
  * Settings, and a mark's kind is any id in it. An older core keeps the four
  * built-in ones and drops any other kind on save.
+ *
+ * 2.60 — the agent's browser: `browser.watch` / `browser.unwatch` /
+ * `browser.input` / `browser.navigate` / `browser.shot` / `browser.info`, and
+ * the `browser-state` / `browser-frame` pushes, sent only to a window watching.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 59 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 60 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

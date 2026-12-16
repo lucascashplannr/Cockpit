@@ -17,11 +17,13 @@ ARG PNPM_VERSION=11.22.0
 # git and ssh for repositories, zsh for terminals (the history integration is
 # zsh's), python3/make/g++ for better-sqlite3 and node-pty, gio for Move to
 # Trash, lsof for ports, tini as PID 1 (the core spawns a lot and outlives
-# some of it).
+# some of it). Chromium and fonts for the agent's browser (core browser.ts):
+# it runs here, beside the dev servers, so `localhost` is theirs.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg git openssh-client zsh less procps lsof ripgrep \
       python3 make g++ libglib2.0-bin tini \
+      chromium fonts-liberation fonts-noto-core fonts-noto-color-emoji \
  && install -m 0755 -d /etc/apt/keyrings \
  && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
  && echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" \
@@ -60,6 +62,7 @@ USER node
 # environment, and `production` there would quietly skip devDependencies.
 ENV SHELL=/bin/zsh \
     DISABLE_AUTOUPDATER=1 \
+    COCKPIT_BROWSER=/usr/bin/chromium \
     COCKPIT_PORT=7717
 
 EXPOSE 7717
