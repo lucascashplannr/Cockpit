@@ -11,7 +11,7 @@ import ViewSwitcher from './ViewSwitcher.vue'
 import WorkspaceActions from './WorkspaceActions.vue'
 import { markIcon } from './agent/mark.js'
 import {
-  activeAgentScope, activeWorkspace, conflictWorkspace, groupMembers, isBranchProtected, MARK_WORDS, onProject, openMarkDialog, openTopicMarkMenu, projectNarrowing,
+  activeAgentScope, activeWorkspace, conflictWorkspace, groupMembers, isBranchProtected, markClass, markWord, onProject, openMarkDialog, openTopicMarkMenu, projectNarrowing,
   projectScopeWorkspaces, scopeLabel, selectedGroupId, selectedTopicGroup, state,
 } from '../core/store.js'
 
@@ -219,13 +219,13 @@ function pressTopicMark(e: MouseEvent): void {
     <button
       v-if="topicMark"
       class="tmark"
-      :class="'k-' + (topicMark.mark.kind ?? 'note')"
+      :class="markClass(topicMark.mark.kind)"
       :title="topicMark.mark.note || 'Add a note'"
       @click="pressTopicMark"
     >
       <span class="tpill">
         <component :is="markIcon(topicMark.mark.kind)" />
-        <span class="tw">{{ topicMark.mark.kind ? MARK_WORDS[topicMark.mark.kind] : 'Note' }}</span>
+        <span class="tw">{{ markWord(topicMark.mark.kind) }}</span>
         <span v-if="topicMark.mark.kind && topicMark.mark.note" class="tn"><StickyNote /></span>
       </span>
     </button>
@@ -377,9 +377,7 @@ function pressTopicMark(e: MouseEvent): void {
   font-size: 11px;
   --k: var(--text-muted);
 }
-.tmark.k-review { --k: var(--accent); }
-.tmark.k-done { --k: var(--ok); }
-.tmark.k-brainstorm { --k: var(--info); }
+.tmark.tint { --k: var(--st); }
 .tpill {
   display: inline-flex;
   align-items: center;

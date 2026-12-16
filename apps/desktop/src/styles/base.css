@@ -582,3 +582,12 @@ input[type='checkbox']:indeterminate::after {
    the tint the editors and the Terminal give a match, and the one you are on. */
 ::highlight(find) { background-color: color-mix(in srgb, var(--warn) 20%, transparent); }
 ::highlight(find-on) { background-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+
+/* A status's ink, chosen in Settings: `--st` for whatever wears it (`markClass`).
+   Only the inked ones carry `.tint`; the dim ink and a note alone keep their place's own. */
+.st-accent { --st: var(--accent); }
+.st-info { --st: var(--info); }
+.st-ok { --st: var(--ok); }
+.st-warn { --st: var(--warn); }
+.st-danger { --st: var(--danger); }
+.st-agent { --st: var(--agent); }

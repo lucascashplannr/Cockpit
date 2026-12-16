@@ -1,8 +1,8 @@
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { COMMIT_RULES_DEFAULTS, CONTEXT_LIMIT_DEFAULT, normalizeCommitRules, normalizeContextLimit, REPO_FEATURES } from '@cockpit/shared'
-import type { CommitRules, FeatureSwitches, ProjectSettings, RemoteRepo, TrackerChoice } from '@cockpit/shared'
+import { COMMIT_RULES_DEFAULTS, CONTEXT_LIMIT_DEFAULT, normalizeCommitRules, normalizeContextLimit, normalizeMarkStatuses, REPO_FEATURES } from '@cockpit/shared'
+import type { CommitRules, FeatureSwitches, MarkStatus, ProjectSettings, RemoteRepo, TrackerChoice } from '@cockpit/shared'
 
 /**
  * §15 — what lives on the machine, as opposed to in the repo: which workspaces
@@ -114,6 +114,8 @@ export interface LocalConfig {
   contextLimit: number | null
   shell: string | null
   journalRetentionDays: number
+  /** The statuses on offer, in order. See `CockpitSettings.statuses`. */
+  statuses: MarkStatus[]
   /**
    * §5 — the account each ticket tracker is reached as, by site. Only who: the
    * token is in the keychain (`tickets/credential.ts`), never in this file.
@@ -135,6 +137,7 @@ const DEFAULTS: LocalConfig = {
   contextLimit: CONTEXT_LIMIT_DEFAULT,
   shell: null,
   journalRetentionDays: 30,
+  statuses: normalizeMarkStatuses(null),
 }
 
 export function ensureHome(): string {
@@ -162,6 +165,8 @@ export function loadConfig(): LocalConfig {
     cache.commitRules = normalizeCommitRules(parsed.commitRules)
     // A config written before the limit existed gets the default, not the whole window.
     cache.contextLimit = 'contextLimit' in parsed ? normalizeContextLimit(parsed.contextLimit) : CONTEXT_LIMIT_DEFAULT
+    // A config written before the list existed gets the four that were built in.
+    cache.statuses = normalizeMarkStatuses(parsed.statuses)
   } catch {
     cache = { ...DEFAULTS }
   }

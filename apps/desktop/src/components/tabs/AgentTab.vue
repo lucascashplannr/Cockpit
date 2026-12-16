@@ -32,7 +32,7 @@ import {
   saveThreadScroll, sendTurn, sessionsForScope, startAgentIn, startFresh, state, stopConversation, documentConversation,
   chooseMemory, deleteConversation, forgetMemoryChoice, memoryLabel, renameConversation, restoreConversation,
   threadScrollOf, toast, transcriptOf, pickThread, type ThreadScroll, answerPeers, openConversation, peerTitle,
-  MARK_WORDS, openMarkMenu, runAgentGit, gitOff, copyMessage, type CopiedMessage
+  markClass, markWord, openMarkMenu, runAgentGit, gitOff, copyMessage, type CopiedMessage
 } from '../../core/store.js'
 import {
   AGENT_GIT_EVENT, COMMAND_ENGINES, QUESTION_TOOL, anchorOf, anchorsIn, canonicalSection, commandIn, commandOff, conversationRef, isDocument, isHandoff, isMemorize,
@@ -2472,13 +2472,13 @@ function ago(ts: number): string {
         <button
           v-if="selected.mark?.note"
           class="markline"
-          :class="'k-' + (selected.mark.kind ?? 'note')"
+          :class="markClass(selected.mark.kind)"
           :title="'The next turn you send clears it'"
           @click="openMarkMenu($event, selected.id)"
         >
           <span class="mpill">
             <component :is="markIcon(selected.mark.kind)" />
-            {{ selected.mark.kind ? MARK_WORDS[selected.mark.kind] : 'Note' }}
+            {{ markWord(selected.mark.kind) }}
           </span>
           <span class="mnote">{{ selected.mark.note }}</span>
         </button>
@@ -3057,9 +3057,7 @@ button.pulse.idlewait[aria-expanded='true'] .wchev { opacity: 1; }
   text-align: left;
   --k: var(--text-muted);
 }
-.markline.k-review { --k: var(--accent); }
-.markline.k-done { --k: var(--ok); }
-.markline.k-brainstorm { --k: var(--info); }
+.markline.tint { --k: var(--st); }
 .mpill {
   flex: none;
   display: inline-flex;

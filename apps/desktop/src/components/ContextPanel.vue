@@ -10,7 +10,7 @@ import { markIcon } from './agent/mark.js'
 import Wordmark from './brand/Wordmark.vue'
 import {
   activeAgentScope, activeWorkspace, attentionOf, closeFresh, hasMail, hasNewTab, closeTab, isBusy, isLive,
-  MARK_WORDS, openContextMenu, openThreadFor, pairShareOf, pairTabs, pickThread, savePairShare, setPairShare, splitOff, renameConversation, reorderTabs, tabEntriesFor, type TabEntry, sessionsForScope, splitFor, startFresh, state, stopConversation,
+  markClass, statusOf, openContextMenu, openThreadFor, pairShareOf, pairTabs, pickThread, savePairShare, setPairShare, splitOff, renameConversation, reorderTabs, tabEntriesFor, type TabEntry, sessionsForScope, splitFor, startFresh, state, stopConversation,
   stripFor,
 } from '../core/store.js'
 
@@ -148,14 +148,14 @@ function news(c: Conversation): boolean {
 }
 function stateWord(c: Conversation): string {
   const d = dotOf(c)
-  return d === 'ask' ? 'asking you' : d === 'you' ? 'needs you' : d === 'work' ? 'working' : d === 'wait' ? 'waiting on what it left running' : d === 'mail' ? 'a message is waiting' : d === 'mark' ? (c.mark?.kind ? MARK_WORDS[c.mark.kind] : 'note') : d === 'open' ? 'open' : 'finished'
+  return d === 'ask' ? 'asking you' : d === 'you' ? 'needs you' : d === 'work' ? 'working' : d === 'wait' ? 'waiting on what it left running' : d === 'mail' ? 'a message is waiting' : d === 'mark' ? (statusOf(c.mark?.kind)?.label ?? 'note') : d === 'open' ? 'open' : 'finished'
 }
 /** The tab's tooltip: its name, what is going on, and your note under it. */
 function tipOf(c: Conversation): string {
   const head = c.title + (news(c) ? ' — ' + stateWord(c) : '')
   const m = c.mark
   if (!m) return head
-  const own = dotOf(c) === 'mark' ? '' : (m.kind ? MARK_WORDS[m.kind] : '')
+  const own = dotOf(c) === 'mark' ? '' : (statusOf(m.kind)?.label ?? '')
   const line = [own, m.note].filter(Boolean).join(' · ')
   return line ? head + '\n' + line : head
 }
@@ -370,7 +370,7 @@ function fresh(): void {
                 <Asterisk v-else-if="dotOf(e.conv) === 'work'" class="star agent-star" />
                 <Hourglass v-else-if="dotOf(e.conv) === 'wait'" class="wait" />
                 <component :is="attentionIcon(attentionOf(e.conv))" v-else-if="dotOf(e.conv) === 'you'" class="att" :class="attentionOf(e.conv)" />
-                <component :is="markIcon(e.conv.mark!.kind)" v-else-if="dotOf(e.conv) === 'mark'" class="mk" :class="'k-' + (e.conv.mark!.kind ?? 'note')" />
+                <component :is="markIcon(e.conv.mark!.kind)" v-else-if="dotOf(e.conv) === 'mark'" class="mk" :class="markClass(e.conv.mark!.kind)" />
                 <span v-else-if="news(e.conv)" class="dot" :class="dotOf(e.conv)" />
                 <input
                   v-if="renaming === e.conv.id"
@@ -421,7 +421,7 @@ function fresh(): void {
                     <Asterisk v-else-if="dotOf(c) === 'work'" class="star agent-star" />
                     <Hourglass v-else-if="dotOf(c) === 'wait'" class="wait" />
                     <component :is="attentionIcon(attentionOf(c))" v-else-if="dotOf(c) === 'you'" class="att" :class="attentionOf(c)" />
-                    <component :is="markIcon(c.mark!.kind)" v-else-if="dotOf(c) === 'mark'" class="mk" :class="'k-' + (c.mark!.kind ?? 'note')" />
+                    <component :is="markIcon(c.mark!.kind)" v-else-if="dotOf(c) === 'mark'" class="mk" :class="markClass(c.mark!.kind)" />
                     <span v-else-if="news(c)" class="dot" :class="dotOf(c)" />
                     <input
                       v-if="renaming === c.id"
@@ -671,9 +671,7 @@ function fresh(): void {
 .att.failed { color: var(--danger); }
 /* Your own word on it, in the quiet colours: only To review asks for you. */
 .mk { flex: none; width: 12px; height: 12px; stroke-width: 2.1; color: var(--text-dim); }
-.mk.k-review { color: var(--accent); }
-.mk.k-done { color: var(--ok); }
-.mk.k-brainstorm { color: var(--info); }
+.mk.tint { color: var(--st); }
 /* §7 — another conversation left it a message, and nothing will read it yet. */
 .dot.mail { box-shadow: inset 0 0 0 1.75px var(--accent); }
 /* A tab arriving or leaving, and the others closing up — short, and only

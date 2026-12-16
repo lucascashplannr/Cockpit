@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { FolderGit2, Layers, MessageSquare, X } from '@lucide/vue'
+import { FolderGit2, Layers, MessageSquare, Settings2, X } from '@lucide/vue'
 import type { ConversationMarkKind } from '@cockpit/shared'
 import DialogShell from './DialogShell.vue'
-import { markIcon } from './agent/mark.js'
-import { MARK_WORDS, markConversation, markRepo, markTopic, state } from '../core/store.js'
+import StatusChips from './StatusChips.vue'
+import { markConversation, markRepo, markTopic, state } from '../core/store.js'
 
 /**
  * Where a conversation, a topic or a repository stands, and why: set here,
@@ -35,7 +35,12 @@ const target = computed(() =>
         : null,
 )
 
-const CHOICES: ConversationMarkKind[] = ['brainstorm', 'review', 'hold', 'done']
+/** The list is Settings': its last row goes there, and this sheet steps aside. */
+function editStatuses(): void {
+  state.markDialog = null
+  state.settingsSection = 'statuses'
+  state.settingsOpen = true
+}
 
 const kind = ref<ConversationMarkKind | null>(null)
 const initial = ref<ConversationMarkKind | null>(null)
@@ -61,10 +66,6 @@ const dirty = computed(() => kind.value !== initial.value || note.value.trim() !
 
 function close(): void {
   if (!busy.value) state.markDialog = null
-}
-
-function pick(k: ConversationMarkKind): void {
-  kind.value = kind.value === k ? null : k
 }
 
 async function save(): Promise<void> {
@@ -114,19 +115,11 @@ function onNoteKey(e: KeyboardEvent): void {
     <template #lead><component :is="topic ? Layers : repo ? FolderGit2 : MessageSquare" class="sm gi" /></template>
     <div class="form">
       <div class="field">
-        <span class="lbl">Status</span>
-        <div class="seg wide" role="radiogroup" aria-label="Status">
-          <button
-            v-for="k in CHOICES"
-            :key="k"
-            role="radio"
-            :aria-checked="kind === k"
-            :class="['k-' + k, { on: kind === k }]"
-            @click="pick(k)"
-          >
-            <component :is="markIcon(k)" class="mk" />{{ MARK_WORDS[k] }}
-          </button>
+        <div class="lbl-row">
+          <span class="lbl">Status</span>
+          <button class="icon-btn edit" title="Edit the statuses" @click="editStatuses"><Settings2 class="sm" /></button>
         </div>
+        <StatusChips v-model="kind" />
       </div>
       <div class="field">
         <label class="lbl" for="mark-note">Note</label>
@@ -165,13 +158,8 @@ function onNoteKey(e: KeyboardEvent): void {
 /* TopicDialog's form, to the pixel. */
 .grow { flex: 1; }
 .gi { color: var(--text-dim); }
-/* One choice among a few: the window's segmented control, as in New topic. */
-.seg.wide { display: flex; }
-.seg.wide > button { flex: 1; justify-content: center; gap: 7px; height: 28px; font-size: var(--fs-sm); --k: var(--text-muted); }
-.seg.wide > .k-review { --k: var(--accent); }
-.seg.wide > .k-done { --k: var(--ok); }
-.seg.wide > .k-brainstorm { --k: var(--info); }
-.seg.wide > button .mk { width: 14px; height: 14px; color: var(--k); }
+.lbl-row { display: flex; align-items: center; justify-content: space-between; height: 18px; }
+.edit { width: 22px; height: 22px; margin-right: -4px; color: var(--text-dim); }
 .form { display: flex; flex-direction: column; gap: 20px; padding: 2px 0 16px; }
 .field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .lbl { font-size: var(--fs-xs); color: var(--text-muted); }

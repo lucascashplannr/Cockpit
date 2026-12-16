@@ -198,8 +198,12 @@
  * 2.58 — `tickets.places` and `tickets.setTracker`: the Tickets picker in a
  * project's settings. A tracker kept on this machine is a capability whose
  * `source` is `settings`.
+ *
+ * 2.59 — `CockpitSettings.statuses`: the statuses are a list kept in
+ * Settings, and a mark's kind is any id in it. An older core keeps the four
+ * built-in ones and drops any other kind on save.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 58 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 59 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

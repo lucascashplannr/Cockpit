@@ -31,6 +31,11 @@ function load(): Map<string, ConversationMark> {
   return cache
 }
 
+/** Read again from the table at the next use: after `dropKinds` rewrote it. */
+export function forgetRepoMarks(): void {
+  cache = null
+}
+
 /** A repository's own checkout, the one row a status is set on. */
 export function holdsMark(w: Workspace): boolean {
   return w.kind === 'main' && !!w.repoName

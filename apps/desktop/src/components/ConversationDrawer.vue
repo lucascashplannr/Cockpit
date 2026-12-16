@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 import type { Conversation } from '@cockpit/shared'
 import { ChevronDown, CircleStop, EyeOff, Pencil, Plus, RotateCcw, Sparkles, Trash2, X } from '@lucide/vue'
 import {
-  activeAgentScope, attentionOf, deleteConversation, engineName, isBusy, isLive, keptOnRemove, MARK_WORDS, openContextMenu,
+  activeAgentScope, attentionOf, deleteConversation, engineName, isBusy, isLive, keptOnRemove, markClass, markWord, openContextMenu,
   openConversation, openThreadFor, pinThread, removedOn, renameConversation, restoreConversation, sessionsForScope, startFresh, state,
   stopConversation, toast,
 } from '../core/store.js'
@@ -230,10 +230,10 @@ function dotClass(c: Conversation): string {
             <span
               v-if="c.mark"
               class="cmark"
-              :class="'k-' + (c.mark.kind ?? 'note')"
+              :class="markClass(c.mark.kind)"
               :title="c.mark.note || undefined"
             >
-              <component :is="markIcon(c.mark.kind)" class="sm" />{{ c.mark.kind ? MARK_WORDS[c.mark.kind] : 'Note' }}
+              <component :is="markIcon(c.mark.kind)" class="sm" />{{ markWord(c.mark.kind) }}
             </span>
             <span
               v-if="attentionOf(c) !== 'none'"
@@ -455,9 +455,7 @@ function dotClass(c: Conversation): string {
 .state { color: var(--text-dim); }
 .cmark { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); }
 .cmark .lucide { width: 11px; height: 11px; color: var(--text-dim); }
-.cmark.k-review .lucide { color: var(--accent); }
-.cmark.k-done .lucide { color: var(--ok); }
-.cmark.k-brainstorm .lucide { color: var(--info); }
+.cmark.tint .lucide { color: var(--st); }
 .state.on { color: var(--agent); font-weight: 600; }
 /* Alive and between turns: present, and not pretending to be busy. */
 .dot.idle { background: var(--agent); opacity: 0.5; }

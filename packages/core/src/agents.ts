@@ -4038,6 +4038,19 @@ export function setMark(
 }
 
 /**
+ * Statuses taken out of Settings, taken off the conversations running now:
+ * the stored ones were rewritten by `dropKinds`, these hold their own copy.
+ */
+export function forgetMarkKinds(ids: string[]): void {
+  for (const l of live.values()) {
+    const m = l.session.mark
+    if (!m?.kind || !ids.includes(m.kind)) continue
+    l.session.mark = m.note ? { ...m, kind: null } : null
+  }
+  agentBus.emit('changed')
+}
+
+/**
  * A turn a person sends picks the work back up: whatever the tab said about
  * it — on hold, to review, done — is no longer true.
  */

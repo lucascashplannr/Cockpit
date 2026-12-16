@@ -2,13 +2,13 @@ import { computed, nextTick, reactive, ref, shallowRef, toRaw, watch } from 'vue
 import type {
   Account, AccountLimits, AccountsState,
   AddRepoSource, AgentAnswers, AgentLoadout, AgentScope, AgentScopePreview, AgentTurn, Attachment, AttachmentInput,
-  BranchRef, Conversation, ConversationMarkKind, CockpitEvent, CockpitSettings,
+  BranchRef, Conversation, ConversationMarkKind, CockpitEvent, CockpitSettings, MarkStatus,
   CommitPreview, ConflictProposal, CoreStatus, MovedProject, MoveJob, MovePlan, ReviewStatus, Declaration, Declarations, DeclaredCommand, DeclaredServer, EngineOptions, GuessedServer, PermissionMode,
   DatabasePlan, DocsInfo, DocsOffer, DocsPage, DocsProposalSet, DocsSignals, ErasedMemory, MemorySummary, Topic,
   ApplyResult, FolderListing, NewProjectSource, PlanPreview, ProcessLog, Project, RevertPreviewEntry, SeedProposal,
   GitState, LoadoutChoice, ProjectSettings, RepoFeature, QuoteSource, RpcResult, SkillInfo, SkillWhere, RuntimeUpResult, ServerBoardRow, StashEntry, TicketDetail, TicketMove, TicketPlaces, TicketRef, TrackerChoice, Workspace,
 } from '@cockpit/shared'
-import { anchorsIn, handleFor, isTracker, matchesBranch, newId, protectedPatterns, slugify, splitPrompt, standingOn, trackerName } from '@cockpit/shared'
+import { anchorsIn, handleFor, isTracker, MARK_STATUSES_DEFAULT, matchesBranch, newId, protectedPatterns, slugify, splitPrompt, standingOn, trackerName } from '@cockpit/shared'
 import { CoreClient, CoreError } from './client.js'
 import type { ConnectionState } from './client.js'
 
@@ -501,7 +501,7 @@ export const state = reactive({
   /** §15 — machine-local settings: the Dev folder, the editor, commit rules. */
   settingsOpen: false,
   /** The section the sheet shows; set before opening it to land somewhere. */
-  settingsSection: 'general' as 'general' | 'agents' | 'accounts' | 'skills' | 'projects' | 'commits' | 'service',
+  settingsSection: 'general' as 'general' | 'agents' | 'accounts' | 'skills' | 'projects' | 'statuses' | 'commits' | 'service',
   /** A tracker's form to open in Settings › Accounts: the Tickets picker's Connect row. */
   accountsAdd: null as 'trello' | 'jira' | null,
   settings: null as CockpitSettings | null,
@@ -2423,7 +2423,8 @@ const TOPIC_FILTER_KEY = 'cockpit.topicFilter'
 
 /** What a topic's status is, for the list's filter: one of the three, or none at all (a note alone is none). */
 export type TopicFilterKind = ConversationMarkKind | 'none'
-export const TOPIC_FILTER_KINDS: readonly TopicFilterKind[] = ['none', 'brainstorm', 'review', 'hold', 'done']
+/** No status first, then the statuses in Settings, in their order. */
+export const TOPIC_FILTER_KINDS = computed<TopicFilterKind[]>(() => ['none', ...markStatuses.value.map((s) => s.id)])
 
 /**
  * The statuses the list leaves out. Holding the hidden ones rather than the
@@ -2437,7 +2438,8 @@ function readTopicFilter(): Partial<Record<TopicFilterKind, true>> {
   try {
     const raw = JSON.parse(localStorage.getItem(TOPIC_FILTER_KEY) ?? '{}') as Record<string, unknown>
     const out: Partial<Record<TopicFilterKind, true>> = {}
-    for (const k of TOPIC_FILTER_KINDS) if (raw?.[k] === true) out[k] = true
+    // Any key: the statuses are not known yet when this runs, and one hidden stays hidden.
+    for (const [k, v] of Object.entries(raw ?? {})) if (v === true && typeof k === 'string') out[k] = true
     return out
   } catch {
     return {}
@@ -2448,7 +2450,7 @@ function saveTopicFilter(): void {
 }
 
 export function topicFilterKind(t: Topic | null): TopicFilterKind {
-  return t?.mark?.kind ?? 'none'
+  return statusOf(t?.mark?.kind)?.id ?? 'none'
 }
 
 export function toggleTopicKind(k: TopicFilterKind): void {
@@ -2459,8 +2461,8 @@ export function toggleTopicKind(k: TopicFilterKind): void {
 
 /** Only this one shown; asked again of the one already alone, everything comes back. */
 export function soloTopicKind(k: TopicFilterKind): void {
-  const alone = TOPIC_FILTER_KINDS.every((x) => (x === k ? !hiddenTopicKinds[x] : hiddenTopicKinds[x]))
-  for (const x of TOPIC_FILTER_KINDS) {
+  const alone = TOPIC_FILTER_KINDS.value.every((x) => (x === k ? !hiddenTopicKinds[x] : hiddenTopicKinds[x]))
+  for (const x of TOPIC_FILTER_KINDS.value) {
     if (alone || x === k) delete hiddenTopicKinds[x]
     else hiddenTopicKinds[x] = true
   }
@@ -2468,7 +2470,7 @@ export function soloTopicKind(k: TopicFilterKind): void {
 }
 
 export function showAllTopicKinds(): void {
-  for (const x of TOPIC_FILTER_KINDS) delete hiddenTopicKinds[x]
+  for (const x of Object.keys(hiddenTopicKinds)) delete hiddenTopicKinds[x]
   saveTopicFilter()
 }
 
@@ -3246,12 +3248,32 @@ export async function markConversation(
   return true
 }
 
-/** The words for each, the same on the tab, its menu and the line in the thread. */
-export const MARK_WORDS: Record<ConversationMarkKind, string> = {
-  brainstorm: 'Brainstorm',
-  review: 'To review',
-  hold: 'On hold',
-  done: 'Done',
+/** The statuses on offer, in order: Settings' list, or the built-in four until it is read. */
+export const markStatuses = computed<readonly MarkStatus[]>(() => state.settings?.statuses ?? MARK_STATUSES_DEFAULT)
+
+/** The status a mark's kind names, or null for none and for one no longer in the list. */
+export function statusOf(kind: ConversationMarkKind | null | undefined): MarkStatus | null {
+  return kind ? (markStatuses.value.find((s) => s.id === kind) ?? null) : null
+}
+
+/** The words for a mark's kind, the same on the tab, its menu and the line in the thread. */
+export function markWord(kind: ConversationMarkKind | null | undefined): string {
+  return statusOf(kind)?.label ?? 'Note'
+}
+
+/**
+ * The classes that ink a mark: `tint` and `st-<colour>`, which sets `--st`
+ * (base.css). A status in the dim ink, and a note alone, get none: they keep
+ * the quiet colour of whatever wears them.
+ */
+export function markClass(kind: ConversationMarkKind | null | undefined): string {
+  const s = statusOf(kind)
+  return s && s.color !== 'dim' ? 'tint st-' + s.color : ''
+}
+
+/** Settings' list, changed: a status taken out comes off everything that had it. */
+export async function saveMarkStatuses(next: MarkStatus[]): Promise<boolean> {
+  return saveSettings({ statuses: next })
 }
 
 /**

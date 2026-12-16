@@ -9,7 +9,7 @@ import {
 import type { Workspace } from '@cockpit/shared'
 import StripDots, { type StripSlot } from './StripDots.vue'
 import {
-  activeProject, activityFor, busyVerb, busyWord, gitBusy, hoverTopicMarkMenu, leaveMarkMenu, MARK_WORDS, onProject, openContextMenu, openTopicMarkMenu, pickRepo,
+  activeProject, activityFor, busyVerb, busyWord, gitBusy, hoverTopicMarkMenu, leaveMarkMenu, markClass, markWord, statusOf, onProject, openContextMenu, openTopicMarkMenu, pickRepo,
   projectNarrowing, selectedGroupId, selectedTopicId, selectWorkspace, pushCount, repoMark, shortName, state,
 } from '../core/store.js'
 
@@ -170,7 +170,7 @@ const opTip = computed(() => {
 const own = computed(() => (w.value.kind === 'main' ? (w.value.mark ?? null) : null))
 const ownTip = computed(() => {
   const m = own.value
-  return m ? [m.kind ? MARK_WORDS[m.kind] : 'Note', m.note].filter(Boolean).join('\n') : ''
+  return m ? [markWord(m.kind), m.note].filter(Boolean).join('\n') : ''
 })
 
 /** Under the note glyph, its right edge on the glyph's, as on a topic's header. */
@@ -208,7 +208,7 @@ const lead = computed(() => {
     return { icon: Hourglass, cls: 'waiting', title: kindLabel.value + ' · an agent is waiting on what it left running' }
   // With nothing live to say, what you said about it yourself, as a topic does.
   const m = own.value
-  if (m?.kind) return { icon: markIcon(m.kind), cls: 'own k-' + m.kind, title: kindLabel.value + ' · ' + MARK_WORDS[m.kind] }
+  if (statusOf(m?.kind)) return { icon: markIcon(m!.kind), cls: 'own ' + markClass(m!.kind), title: kindLabel.value + ' · ' + markWord(m!.kind) }
   // On another machine: which one, and whether it answered last time.
   const far = w.value.remote
   if (far) {
@@ -367,9 +367,7 @@ const lead = computed(() => {
 .kind.approval .lucide { stroke-width: 1.75; }
 /* Your status, in its own ink, as on a topic's lid: hold and a note stay dim. */
 .row .kind.own { color: var(--text-muted); }
-.row .kind.own.k-review { color: var(--accent); }
-.row .kind.own.k-done { color: var(--ok); }
-.row .kind.own.k-brainstorm { color: var(--info); }
+.row .kind.own.tint { color: var(--st); }
 /* The note glyph: the topic header's, to the pixel. */
 .meta .own {
   flex: none;

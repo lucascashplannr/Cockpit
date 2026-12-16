@@ -1686,8 +1686,66 @@ export interface Conversation {
   mark?: ConversationMark | null
 }
 
-/** What a person can say about a conversation from its tab. */
-export type ConversationMarkKind = 'brainstorm' | 'review' | 'hold' | 'done'
+/**
+ * What a person can say about a conversation, a topic or a repository: the id
+ * of one of the statuses in Settings (`CockpitSettings.statuses`).
+ */
+export type ConversationMarkKind = string
+
+/** The icons a status may wear, by their lucide name. */
+export const MARK_ICONS = [
+  'lightbulb', 'scan-eye', 'circle-pause', 'circle-check', 'flag', 'star', 'bookmark', 'bug',
+  'flame', 'zap', 'rocket', 'hammer', 'clock', 'circle-help', 'test-tube', 'eye', 'ban', 'heart',
+] as const
+export type MarkIcon = (typeof MARK_ICONS)[number]
+
+/** The inks a status may wear: the window's own meaning colours, and none. */
+export const MARK_COLORS = ['dim', 'accent', 'info', 'ok', 'warn', 'danger', 'agent'] as const
+export type MarkColor = (typeof MARK_COLORS)[number]
+
+/** One status a person can set: kept by id, so renaming it renames it everywhere. */
+export interface MarkStatus {
+  id: string
+  label: string
+  icon: MarkIcon
+  color: MarkColor
+}
+
+/** The statuses a new machine starts with. */
+export const MARK_STATUSES_DEFAULT: readonly MarkStatus[] = [
+  { id: 'brainstorm', label: 'Brainstorm', icon: 'lightbulb', color: 'info' },
+  { id: 'review', label: 'To review', icon: 'scan-eye', color: 'accent' },
+  { id: 'hold', label: 'On hold', icon: 'circle-pause', color: 'dim' },
+  { id: 'done', label: 'Done', icon: 'circle-check', color: 'ok' },
+]
+
+/** At most this many: the status sheet draws them side by side. */
+export const MARK_STATUSES_MAX = 8
+
+/**
+ * A stored or sent list as it is kept: ids unique and plain, a name on each,
+ * an icon and colour from the sets above. Not a list at all is the defaults;
+ * an empty one stays empty (a note can still be left on its own).
+ */
+export function normalizeMarkStatuses(v: unknown): MarkStatus[] {
+  if (!Array.isArray(v)) return MARK_STATUSES_DEFAULT.map((s) => ({ ...s }))
+  const out: MarkStatus[] = []
+  for (const raw of v) {
+    if (out.length >= MARK_STATUSES_MAX) break
+    if (!raw || typeof raw !== 'object') continue
+    const r = raw as Partial<MarkStatus>
+    const id = typeof r.id === 'string' ? r.id.trim().toLowerCase() : ''
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id) || out.some((s) => s.id === id)) continue
+    const label = typeof r.label === 'string' ? r.label.replace(/\s+/g, ' ').trim().slice(0, 24) : ''
+    out.push({
+      id,
+      label: label || 'Untitled',
+      icon: MARK_ICONS.includes(r.icon as MarkIcon) ? (r.icon as MarkIcon) : 'flag',
+      color: MARK_COLORS.includes(r.color as MarkColor) ? (r.color as MarkColor) : 'dim',
+    })
+  }
+  return out
+}
 
 export interface ConversationMark {
   /** Null for a note on its own. */
@@ -2214,6 +2272,12 @@ export interface CockpitSettings {
   portRange: [number, number]
   /** Ports never handed out, because something else on the machine owns them. */
   portBlocklist: number[]
+  /**
+   * The statuses a conversation, a topic or a repository can be given, in the
+   * order they are offered. A status taken out of the list is taken off
+   * everything that had it; a note beside it stays.
+   */
+  statuses: MarkStatus[]
 }
 
 /** The history lengths on offer, in days. */

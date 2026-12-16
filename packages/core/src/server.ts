@@ -3,7 +3,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } fro
 import { WebSocketServer, WebSocket } from 'ws'
 import {
   CLOSE_TOKEN_REFUSED, featureOn, MEMORIZE_PROMPT, MEMORY_NEW, MEMORY_OFF, PROJECT_MEMORY, PROTOCOL_VERSION, contractText, documentPrompt, handoffPrompt, isHandoff,
-  groupMemoryId, isMemorize, normalizeCommitRules, normalizeContextLimit, normalizePortRange, topicMemoryId,
+  groupMemoryId, isMemorize, normalizeCommitRules, normalizeContextLimit, normalizeMarkStatuses, normalizePortRange, topicMemoryId,
 } from '@cockpit/shared'
 import type {
   AgentAnswers, AgentScope, AttachmentInput, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, DeployNote, RpcRequest, RpcResponse,
@@ -40,7 +40,8 @@ import * as conflictFile from './conflictFile.js'
 import * as review from './review.js'
 import * as tickets from './tickets/index.js'
 import * as topics from './topics/index.js'
-import { setRepoMark } from './repoMarks.js'
+import { forgetRepoMarks, setRepoMark } from './repoMarks.js'
+import { dropKinds } from './mark.js'
 import * as preparing from './topics/preparing.js'
 import * as conflict from './conflict.js'
 import * as seed from './seed.js'
@@ -147,6 +148,7 @@ function configView(): ConfigView {
     journalRetentionDays: c.journalRetentionDays,
     portRange: c.portRange,
     portBlocklist: c.portBlocklist,
+    statuses: c.statuses,
   }
   return { settings, suggestedDevRoot: scaffold.suggestedDevRoot() }
 }
@@ -660,7 +662,12 @@ const handlers: Record<string, Handler> = {
     // Checked before anything is written: the config is changed in place.
     const range = p.portRange ? normalizePortRange(p.portRange) : null
     if (p.portRange && !range) throw new Error('a port range is two ports between 1024 and 65535, at least 10 apart')
+    const statuses = p.statuses ? normalizeMarkStatuses(p.statuses) : null
+    const droppedKinds = statuses
+      ? loadConfig().statuses.map((s) => s.id).filter((id) => !statuses.some((s) => s.id === id))
+      : []
     updateConfig((c) => {
+      if (statuses) c.statuses = statuses
       if ('devRoot' in p) c.devRoot = p.devRoot?.trim() ? absolutePath(p.devRoot, 'the Dev folder') : null
       if (p.ide?.trim()) c.ide = p.ide.trim()
       // Merged over what is stored, then normalized: a patch may carry one rule.
@@ -680,6 +687,16 @@ const handlers: Record<string, Handler> = {
       }
     })
     if ('contextLimit' in p) agents.applyContextLimit(loadConfig().contextLimit)
+    // A status taken out comes off everything that had it, then every list is sent again.
+    if (droppedKinds.length) {
+      dropKinds(droppedKinds)
+      forgetRepoMarks()
+      agents.forgetMarkKinds(droppedKinds)
+    }
+    if (statuses) {
+      pushAll()
+      pushAgents()
+    }
     return configView()
   },
 

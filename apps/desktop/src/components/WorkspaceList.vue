@@ -11,7 +11,7 @@ import WorkspaceRow from './WorkspaceRow.vue'
 import ListToggle from './ListToggle.vue'
 import TopicFilter from './TopicFilter.vue'
 import {
-  activeProject, activityFor, collapsedTopics, deletingTopics, hiddenTopicKinds, listWide, topicFilterKind, MARK_WORDS, onProject, openAgentOn, openContextMenu,
+  activeProject, activityFor, collapsedTopics, deletingTopics, hiddenTopicKinds, listWide, topicFilterKind, markClass, markWord, onProject, openAgentOn, openContextMenu,
   hoverTopicMarkMenu,
   leaveMarkMenu,
   openTopicMarkMenu,
@@ -135,14 +135,14 @@ function topicLead(topicId: string): { icon: Component; cls: string } {
   // thing whose first job is to say what it is.
   // With nothing live to say, what you said about it yourself, as a tab does.
   const own = state.topics.find((t) => t.id === topicId)?.mark
-  return topicMark(topicId) ?? (own ? { icon: markIcon(own.kind), cls: 'own k-' + (own.kind ?? 'note') } : { icon: Layers, cls: '' })
+  return topicMark(topicId) ?? (own ? { icon: markIcon(own.kind), cls: 'own ' + markClass(own.kind) } : { icon: Layers, cls: '' })
 }
 
 /** Where you said a topic stands, as words: its status, then your note under it. */
 function ownTip(t: Topic | null): string {
   const m = t?.mark
   if (!m) return ''
-  return [m.kind ? MARK_WORDS[m.kind] : 'Note', m.note].filter(Boolean).join('\n')
+  return [markWord(m.kind), m.note].filter(Boolean).join('\n')
 }
 
 /** Under the icon, its right edge on the icon's: the list ends a few pixels to the right. */
@@ -263,7 +263,7 @@ function lidMark(g: ListGroup): ReturnType<typeof topicMark> {
   if (live) return live
   const own = g.topic?.mark
   if (!own?.kind) return null
-  return { icon: markIcon(own.kind), cls: 'own k-' + own.kind, tip: MARK_WORDS[own.kind] }
+  return { icon: markIcon(own.kind), cls: 'own ' + markClass(own.kind), tip: markWord(own.kind) }
 }
 
 function headLead(g: ListGroup): { icon: Component; cls: string } {
@@ -885,14 +885,10 @@ function sectionBefore(i: number): boolean {
 .summary .own:hover { color: var(--text); background: var(--line-soft); }
 /* Your status in the lid: hold and a note stay quiet, the others in their ink. */
 .twist.own .mark { color: var(--text-muted); }
-.twist.own.k-review .mark { color: var(--accent); }
-.twist.own.k-done .mark { color: var(--ok); }
-.twist.own.k-brainstorm .mark { color: var(--info); }
-.own.k-review { --k: var(--accent); }
-.own.k-done { --k: var(--ok); }
-.own.k-brainstorm { --k: var(--info); }
+.twist.own.tint .mark { color: var(--st); }
+.own.tint { --k: var(--st); }
 /* On the ⌘B strip the same mark is the topic's lead icon, in the same ink. */
-.lead.own.k-review, .lead.own.k-done, .lead.own.k-brainstorm { color: var(--k); }
+.lead.own.tint { color: var(--k); }
 /* Only ever on the thing that is actually running — the header inherits it
    from its rows, and two pulses side by side would say nothing extra. */
 .summary .live { animation: pulse 1.6s var(--ease-soft) infinite; }

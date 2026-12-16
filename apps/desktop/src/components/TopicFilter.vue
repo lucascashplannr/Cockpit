@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, Circle, ListFilter } from '@lucide/vue'
 import { markIcon } from './agent/mark.js'
 import {
-  hiddenTopicKinds, MARK_WORDS, showAllTopicKinds, soloTopicKind, toggleTopicKind,
-  TOPIC_FILTER_KINDS, topicFilterKind, workspaceGroups,
+  hiddenTopicKinds, markClass, markWord, showAllTopicKinds, soloTopicKind, toggleTopicKind,
+  statusOf, TOPIC_FILTER_KINDS, topicFilterKind, workspaceGroups,
 } from '../core/store.js'
 import type { TopicFilterKind } from '../core/store.js'
 
@@ -21,24 +21,27 @@ const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLElement | null>(null)
 const place = ref<Record<string, string>>({})
 
-const filtering = computed(() => TOPIC_FILTER_KINDS.some((k) => hiddenTopicKinds[k]))
+const kinds = computed(() => TOPIC_FILTER_KINDS.value)
+const filtering = computed(() => kinds.value.some((k) => hiddenTopicKinds[k]))
 
 /** How many of the list's topics carry each status: the menu's right-hand column. */
 const counts = computed(() => {
-  const out: Record<TopicFilterKind, number> = { none: 0, brainstorm: 0, review: 0, hold: 0, done: 0 }
+  const out: Record<TopicFilterKind, number> = {}
+  for (const k of kinds.value) out[k] = 0
+  const add = (k: TopicFilterKind) => { out[k] = (out[k] ?? 0) + 1 }
   for (const g of workspaceGroups.value) {
-    if (g.topicId) out[topicFilterKind(g.topic)]++
-    else for (const w of g.workspaces) if (w.kind === 'main') out[w.mark?.kind ?? 'none']++
+    if (g.topicId) add(topicFilterKind(g.topic))
+    else for (const w of g.workspaces) if (w.kind === 'main') add(statusOf(w.mark?.kind)?.id ?? 'none')
   }
   return out
 })
 
-const word = (k: TopicFilterKind) => (k === 'none' ? 'No status' : MARK_WORDS[k])
+const word = (k: TopicFilterKind) => (k === 'none' ? 'No status' : markWord(k))
 const icon = (k: TopicFilterKind) => (k === 'none' ? Circle : markIcon(k))
 
 const tip = computed(() => {
   if (!filtering.value) return 'Filter by status'
-  const shown = TOPIC_FILTER_KINDS.filter((k) => !hiddenTopicKinds[k]).map(word)
+  const shown = kinds.value.filter((k) => !hiddenTopicKinds[k]).map(word)
   return (shown.length ? 'Showing ' + shown.join(', ') : 'Showing nothing') +
     (props.hidden ? '\n' + props.hidden + ' hidden' : '')
 })
@@ -100,11 +103,11 @@ onBeforeUnmount(() => {
 
     <div v-if="open" class="menu tmenu" :style="place" role="menu">
       <button
-        v-for="k in TOPIC_FILTER_KINDS"
+        v-for="k in kinds"
         :key="k"
         role="menuitemcheckbox"
         :aria-checked="!hiddenTopicKinds[k]"
-        :class="['k-' + k, { off: hiddenTopicKinds[k] }]"
+        :class="[k === 'none' ? '' : markClass(k), { off: hiddenTopicKinds[k] }]"
         title="⌥-click to show only these"
         @click="pick($event, k)"
       >
@@ -131,8 +134,6 @@ onBeforeUnmount(() => {
 .tmenu .off .tick { visibility: hidden; }
 .tmenu .off .w { color: var(--text-dim); }
 /* The status's own ink, as the lid of a topic wears it. */
-.tmenu .k-review .kind { color: var(--accent); }
-.tmenu .k-done .kind { color: var(--ok); }
-.tmenu .k-brainstorm .kind { color: var(--info); }
+.tmenu .tint .kind { color: var(--st); }
 .tmenu .off .kind { opacity: 0.5; }
 </style>
