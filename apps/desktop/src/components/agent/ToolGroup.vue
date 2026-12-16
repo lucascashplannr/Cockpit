@@ -138,7 +138,10 @@ const summary = computed(() => {
   const browsing = props.calls.filter((c) => isBrowser(c.tool))
   if (browsing.length) {
     const hosts = [...new Set(browsing.map((c) => hostOf(str(c.input, 'url'))).filter(Boolean))]
-    const shots = browsing.filter((c) => c.tool.endsWith('__browser_screenshot')).length
+    const shots = browsing.reduce(
+      (n, c) => n + (c.tool.endsWith('__browser_screenshot') ? 1 : c.tool.endsWith('__browser_responsive') ? (c.result?.stdout.match(/shot:/g)?.length ?? 0) : 0),
+      0,
+    )
     parts.push(
       (hosts.length === 1 ? 'checked ' + hosts[0] : 'used the browser') +
         (shots && !props.shotsOnLine ? ' (' + plural(shots, 'screenshot') + ')' : ''),

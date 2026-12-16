@@ -29,7 +29,12 @@ const props = defineProps<{
   label?: string
 }>()
 
-const src = computed(() => attachmentSrc(props.file.path))
+/** A picked element is drawn by its picture, kept beside its description. */
+const shotFile = computed<Attachment | null>(() =>
+  props.file.quoted === 'element' && props.file.shot ? { ...props.file, path: props.file.shot, mediaType: 'image/png', image: true, pasted: false } : null,
+)
+const src = computed(() => attachmentSrc(shotFile.value?.path ?? props.file.path))
+const pic = computed(() => (props.file.image || !!shotFile.value) && !!src.value)
 /** A folded paste shows its opening lines, the way a picture shows itself. */
 const text = computed(() => (props.file.pasted ? attachmentText(props.file.path) : ''))
 const conv = computed(() => props.file.quoted === 'conversation')
@@ -41,14 +46,17 @@ const tip = computed(() =>
 /** Asked again whenever the socket comes back, not once on mount. */
 watch(
   () => [state.connection, props.file.path] as const,
-  () => void loadAttachment(props.file),
+  () => {
+    void loadAttachment(props.file)
+    if (shotFile.value) void loadAttachment(shotFile.value)
+  },
   { immediate: true },
 )
 </script>
 
 <template>
-  <li class="tile" :class="{ pic: file.image && src, text: file.pasted && text && !conv && !ticket, quote: file.quoted && !conv && !ticket && file.quoted !== 'terminal' }" :title="tip">
-    <img v-if="file.image && src" :src="src" :alt="file.name" />
+  <li class="tile" :class="{ pic, text: file.pasted && text && !conv && !ticket && !pic, quote: file.quoted && !conv && !ticket && file.quoted !== 'terminal' && !pic }" :title="tip">
+    <img v-if="pic" :src="src!" :alt="file.name" />
     <!-- A tagged conversation, as the composer drew it: named, not excerpted. -->
     <template v-else-if="conv">
       <MessageSquare class="glyph" />

@@ -1269,6 +1269,11 @@ export interface Attachment {
    * the part of what was already said that the sentence around it is about.
    */
   quoted?: QuoteSource
+  /**
+   * A picked element's picture (`quoted: 'element'`), copied beside the
+   * attachment. The engine is shown it right after the element's text.
+   */
+  shot?: string
 }
 
 /**
@@ -1287,8 +1292,13 @@ export interface Attachment {
  * `ticket` is a ticket of the project's tracker, pointed at with `@`: read
  * when it was picked, as `ticket_read` answers. The attachment's `name` is
  * its key.
+ *
+ * `element` is an element of the page in the Browser tool, pointed at with
+ * the pick: where it is, how it is styled, its markup, and (`shot`) its
+ * picture. `devtools` is a console line or a request from that tool's
+ * devtools. The `name` of either is what its chip says.
  */
-export type QuoteSource = 'agent' | 'user' | 'thread' | 'conversation' | 'terminal' | 'ticket'
+export type QuoteSource = 'agent' | 'user' | 'thread' | 'conversation' | 'terminal' | 'ticket' | 'element' | 'devtools'
 
 /** What `agent.summary` answers: another conversation, as context for this one. */
 export interface ConversationSummary {
@@ -1313,6 +1323,8 @@ export interface AttachmentInput {
   pasted?: boolean
   /** A passage of this conversation, referred to — see `Attachment.quoted`. */
   quoted?: QuoteSource
+  /** A picked element's screenshot id in the browser (`BrowserPicked.shot`). */
+  shot?: string
 }
 
 export interface AgentTurn {

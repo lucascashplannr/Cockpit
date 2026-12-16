@@ -34,7 +34,7 @@ import {
   saveThreadScroll, sendTurn, sessionsForScope, startAgentIn, startFresh, state, stopConversation, documentConversation,
   chooseMemory, deleteConversation, forgetMemoryChoice, memoryLabel, renameConversation, restoreConversation,
   threadScrollOf, toast, transcriptOf, pickThread, type ThreadScroll, answerPeers, openConversation, peerTitle,
-  markClass, markWord, openMarkMenu, runAgentGit, gitOff, copyMessage, type CopiedMessage
+  markClass, markWord, openMarkMenu, runAgentGit, gitOff, copyMessage, type CopiedMessage, onReferral
 } from '../../core/store.js'
 import {
   AGENT_GIT_EVENT, COMMAND_ENGINES, QUESTION_TOOL, anchorOf, anchorsIn, canonicalSection, commandIn, commandOff, conversationRef, isDocument, isHandoff, isMemorize,
@@ -327,14 +327,16 @@ type Row =
   /** A visual choice left to the person (`browser_options`). */
   | { kind: 'options'; id: string; question: string; options: { label: string; shot: string; note: string }[]; recommend: string }
 
-const SHOT_TOOL = 'mcp__cockpit__browser_screenshot'
+const SHOT_TOOLS = new Set(['mcp__cockpit__browser_screenshot', 'mcp__cockpit__browser_responsive'])
 const OPTIONS_TOOL = 'mcp__cockpit__browser_options'
 
-/** `Screenshot shot:<id> of the viewport, "Title" http://… (1280×800). …` */
-function shotOf(it: Extract<Item, { kind: 'tool' }>): { id: string; caption: string } | null {
-  if (it.tool !== SHOT_TOOL || !it.result || it.result.isError) return null
-  const m = /shot:([A-Za-z0-9_-]+) of (.*?)\. The person/.exec(it.result.stdout)
-  return m ? { id: m[1]!, caption: m[2]! } : null
+/**
+ * `Screenshot shot:<id> of the viewport, "Title" http://… (1280×800). …`, one
+ * line per picture: browser_responsive takes several in one call.
+ */
+function shotsOf(it: Extract<Item, { kind: 'tool' }>): { id: string; caption: string }[] {
+  if (!SHOT_TOOLS.has(it.tool) || !it.result || it.result.isError) return []
+  return [...it.result.stdout.matchAll(/shot:([A-Za-z0-9_-]+) of (.*?)\. The person/g)].map((m) => ({ id: m[1]!, caption: m[2]! }))
 }
 
 /** The options as the tool answered them: `- <label> — shot:<id>[ — <note>]` per line. */
@@ -381,7 +383,7 @@ const GROUP_AT = 1
 
 /** The screenshots a run of calls took, drawn on its folded line. */
 function shotsIn(calls: Extract<Item, { kind: 'tool' }>[]): { id: string; caption: string }[] {
-  return calls.map(shotOf).filter((x): x is NonNullable<typeof x> => !!x)
+  return calls.flatMap(shotsOf)
 }
 
 function rowsOf(items: Item[]): Row[] {
@@ -894,6 +896,13 @@ function onDrop(ev: DragEvent): void {
 function refer(text: string, from: QuoteSource): void {
   composer.value?.quote(text, from)
 }
+
+// What the Browser tool points at (an element, a console line, a request) lands here too.
+const stopReferral = onReferral((r) => {
+  composer.value?.quote(r.text, r.from, r.extra)
+  composer.value?.focus()
+})
+onBeforeUnmount(stopReferral)
 
 /** With a thread open it adds a turn; with none it opens one. The label says. */
 const continuing = computed(() => {

@@ -1743,6 +1743,22 @@ const handlers: Record<string, Handler> = {
   },
   'browser.close': (p: { key: string }) => browser.closeTab(browserKey(p)),
   'browser.shot': (p: { sessionId: string; id: string }) => browser.readShot(String(p.sessionId ?? ''), String(p.id ?? '')),
+  // The Browser tool's devtools and pick: the person's, on the same page.
+  'browser.devtools': (p: { key: string }) => browser.devtools(browserKey(p)),
+  'browser.clearLog': (p: { key: string; what: string }) => {
+    browser.clearLog(browserKey(p), p.what === 'network' ? 'network' : 'console')
+    return { ok: true }
+  },
+  'browser.request': (p: { key: string; id: string }) => browser.requestDetail(browserKey(p), String(p.id ?? '')),
+  'browser.storage': (p: { key: string }) => browser.storage(browserKey(p)),
+  'browser.storageEdit': (p: { key: string; area: string; op: string; name?: string; value?: string }) => {
+    const area = p.area === 'cookies' || p.area === 'session' ? p.area : 'local'
+    const op = p.op === 'set' || p.op === 'clear' ? p.op : 'delete'
+    return browser.storageEdit(browserKey(p), area, op, String(p.name ?? ''), String(p.value ?? ''))
+  },
+  'browser.evaluate': (p: { key: string; expression: string }) => browser.evaluate(browserKey(p), String(p.expression ?? '').slice(0, 20_000)),
+  'browser.inspect': (p: { key: string; x: number; y: number }) => browser.inspect(browserKey(p), Number(p.x) || 0, Number(p.y) || 0),
+  'browser.pick': (p: { key: string; x: number; y: number }) => browser.pick(browserKey(p), Number(p.x) || 0, Number(p.y) || 0),
   'terminal.write': (p: { termId: string; data: string }) => {
     terminals.write(p.termId, p.data)
     return { ok: true }

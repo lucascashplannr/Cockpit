@@ -1,8 +1,9 @@
-import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import type { Attachment, AttachmentInput, QuoteSource } from '@cockpit/shared'
 import { newId, splitPrompt } from '@cockpit/shared'
 import { COCKPIT_HOME, ensureHome } from './config.js'
+import { findShot } from './browser.js'
 
 /**
  * What the person put into the box beside the prompt.
@@ -92,6 +93,20 @@ export function saveAttachments(sessionId: string, inputs: AttachmentInput[]): A
     const id = newId('att_')
     const path = join(dir, id + '-' + fileSafe(a.name))
     writeFileSync(path, bytes)
+    // A picked element's picture, copied beside it: the browser's screenshots
+    // are pruned after a month, the conversation's attachments are not.
+    let shot: string | undefined
+    if (a.pasted && a.quoted === 'element' && typeof a.shot === 'string') {
+      const from = findShot(a.shot)
+      if (from) {
+        shot = join(dir, id + '-' + fileSafe(a.handle || 'element') + '.png')
+        try {
+          copyFileSync(from, shot)
+        } catch {
+          shot = undefined
+        }
+      }
+    }
     out.push({
       id,
       name: a.name,
@@ -104,9 +119,17 @@ export function saveAttachments(sessionId: string, inputs: AttachmentInput[]): A
       // Checked rather than passed through: it ends up inside the message the
       // engine reads, and it arrives from whoever is on the socket.
       ...(a.pasted && a.quoted && a.quoted in QUOTED_FROM ? { quoted: a.quoted } : {}),
+      ...(shot ? { shot } : {}),
     })
   }
   return out
+}
+
+/** An element's picture, shown to the engine right after what is said about it. */
+function shotOf(file: Attachment): Attachment | null {
+  if (file.quoted !== 'element' || !file.shot) return null
+  if (!existsSync(file.shot)) return null
+  return { ...file, path: file.shot, mediaType: 'image/png', image: true, pasted: false }
 }
 
 function mb(n: number): string {
@@ -165,6 +188,8 @@ export function turnSegments(
     // box stayed legible; to the engine it is part of the sentence.
     if (file.pasted) {
       text('\n' + pastedBlock(file) + '\n')
+      const pic = shotOf(file)
+      if (pic) out.push({ kind: 'file', file: pic })
       continue
     }
     // Named in the text as well as placed, and always with its path: the
@@ -187,7 +212,10 @@ export function turnSegments(
   const loose = rest.filter((f) => !f.pasted)
   text(suffixFor(loose, placed.size > 0))
   for (const file of rest) {
-    if (file.pasted) text('\n\n' + pastedBlock(file) + '\n')
+    if (!file.pasted) continue
+    text('\n\n' + pastedBlock(file) + '\n')
+    const pic = shotOf(file)
+    if (pic) out.push({ kind: 'file', file: pic })
   }
   for (const file of loose) out.push({ kind: 'file', file })
   return out
@@ -201,6 +229,8 @@ const QUOTED_FROM: Record<QuoteSource, string> = {
   conversation: 'another conversation in this project',
   terminal: "the user's terminal",
   ticket: "the project's tracker",
+  element: "the page in the user's Browser tool",
+  devtools: "the Browser tool's devtools",
 }
 
 /**
@@ -257,6 +287,27 @@ function pastedBlock(file: Attachment): string {
       '`ticket_read` reads it again as it is now.\n\n' +
       body +
       '\n</ticket>'
+    )
+  }
+  // An element the user pointed at in the Browser tool: the same page the
+  // browser_* tools drive. Its picture follows as an image.
+  if (file.quoted === 'element') {
+    return (
+      '<picked-element name="' + file.handle + '" label="' + attr(file.name) + '">\n' +
+      'The user pointed at this element in Cockpit\'s Browser tool, on the page your browser_* tools drive' +
+      (file.shot ? '; its picture follows' : '') + '. Act on it with ref "css=<its selector>".\n\n' +
+      body +
+      '\n</picked-element>'
+    )
+  }
+  // A console line or a request from the Browser tool's devtools.
+  if (file.quoted === 'devtools') {
+    return (
+      '<browser-devtools name="' + file.handle + '" label="' + attr(file.name) + '">\n' +
+      'The user referred to this from the Browser tool\'s devtools, on the page your browser_* tools drive ' +
+      '(browser_console and browser_network read the same).\n\n' +
+      body +
+      '\n</browser-devtools>'
     )
   }
   if (file.quoted) {

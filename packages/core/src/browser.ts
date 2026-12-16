@@ -1,9 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, platform } from 'node:os'
 import { join } from 'node:path'
-import type { BrowserContext, CDPSession, Page } from 'playwright-core'
+import type { BrowserContext, CDPSession, Page, Request } from 'playwright-core'
 import { newId } from '@cockpit/shared'
-import type { BrowserInput, BrowserState } from '@cockpit/shared'
+import type {
+  BrowserHover, BrowserInput, BrowserLogLine, BrowserPicked, BrowserRequest, BrowserRequestDetail, BrowserState,
+  BrowserStorage, BrowserStorageArea,
+} from '@cockpit/shared'
 import { COCKPIT_HOME } from './config.js'
 
 /**
@@ -41,13 +44,13 @@ const IDLE_MS = 15 * 60_000
 /** Screenshots older than this are deleted on start: they are evidence of a turn, not an archive. */
 const SHOT_DAYS = 30
 /** A console line kept per tab, newest last. */
-const LOG_MAX = 300
+const LOG_MAX = 500
+/** Requests kept per tab; a new document starts the list over, as devtools does. */
+const NET_MAX = 600
+/** A response body is read on demand up to this, and shown cut past it. */
+const BODY_MAX = 256 * 1024
 
-export interface LogLine {
-  at: number
-  level: 'error' | 'warning' | 'info' | 'log' | 'debug' | 'network' | 'dialog'
-  text: string
-}
+export type LogLine = BrowserLogLine
 
 interface Watcher {
   send(msg: Record<string, unknown>): void
@@ -73,6 +76,11 @@ interface Tab {
   fit: boolean
   /** A move or a wheel queued and not applied yet: the next one joins it rather than queue behind it. */
   queued: BrowserInput | null
+  /** The Network list, oldest first, and each entry's request for its detail. */
+  net: BrowserRequest[]
+  reqs: Map<string, Request>
+  /** What the watchers have not been sent yet; flushed a few times a second. */
+  pend: { console: BrowserLogLine[]; requests: Map<string, BrowserRequest>; reset: boolean; timer: NodeJS.Timeout | null }
 }
 
 let launching: Promise<BrowserContext> | null = null
@@ -243,7 +251,11 @@ export async function tab(key: string): Promise<Tab> {
   // Whoever was already looking at this conversation's (empty) page sees it now.
   const watchers = new Set<Watcher>([...(had?.watchers ?? []), ...(pendingWatchers.get(key) ?? [])])
   pendingWatchers.delete(key)
-  const t: Tab = { key, page, cdp: null, casting: false, watchers, log: [], logRead: 0, usedAt: Date.now(), acting: 0, inputs: Promise.resolve(), fit: true, queued: null }
+  const t: Tab = {
+    key, page, cdp: null, casting: false, watchers, log: [], logRead: 0, usedAt: Date.now(), acting: 0,
+    inputs: Promise.resolve(), fit: true, queued: null, net: [], reqs: new Map(),
+    pend: { console: [], requests: new Map(), reset: false, timer: null },
+  }
   tabs.set(key, t)
   wire(t)
   evict()
@@ -275,15 +287,51 @@ export async function closeTab(key: string): Promise<void> {
   orphan(t)
 }
 
-function wire(t: Tab): void {
-  const add = (level: LogLine['level'], text: string) => {
-    t.log.push({ at: Date.now(), level, text: text.slice(0, 2000) })
-    if (t.log.length > LOG_MAX) {
-      const drop = t.log.length - LOG_MAX
-      t.log.splice(0, drop)
-      t.logRead = Math.max(0, t.logRead - drop)
-    }
+let logSeq = 0
+let reqSeq = 0
+
+/** A line for the console, the agent's and the window's. */
+export function addLog(t: Tab, level: LogLine['level'], text: string, source?: string): void {
+  const line: LogLine = { id: ++logSeq, at: Date.now(), level, text: text.slice(0, 4000), ...(source ? { source } : {}) }
+  t.log.push(line)
+  if (t.log.length > LOG_MAX) {
+    const drop = t.log.length - LOG_MAX
+    t.log.splice(0, drop)
+    t.logRead = Math.max(0, t.logRead - drop)
   }
+  if (t.watchers.size) {
+    t.pend.console.push(line)
+    flushSoon(t)
+  }
+}
+
+function netChanged(t: Tab, e: BrowserRequest): void {
+  if (!t.watchers.size) return
+  t.pend.requests.set(e.id, e)
+  flushSoon(t)
+}
+
+/** Devtools go out in small batches: a page loading sends a hundred requests in a second. */
+function flushSoon(t: Tab): void {
+  if (t.pend.timer) return
+  t.pend.timer = setTimeout(() => {
+    t.pend.timer = null
+    const msg = {
+      t: 'browser-devtools',
+      key: t.key,
+      console: t.pend.console,
+      requests: [...t.pend.requests.values()],
+      ...(t.pend.reset ? { reset: true } : {}),
+    }
+    t.pend.console = []
+    t.pend.requests = new Map()
+    t.pend.reset = false
+    for (const w of t.watchers) w.send(msg)
+  }, 150)
+}
+
+function wire(t: Tab): void {
+  const add = (level: LogLine['level'], text: string, source?: string) => addLog(t, level, text, source)
   const p = t.page
   p.on('console', (m) => {
     const type = m.type()
@@ -291,12 +339,70 @@ function wire(t: Tab): void {
     if (type === 'error' && /favicon\.ico/.test(m.location()?.url ?? '')) return
     const level: LogLine['level'] = type === 'error' ? 'error' : type === 'warning' ? 'warning' : type === 'info' ? 'info' : type === 'debug' ? 'debug' : 'log'
     const loc = m.location()
-    add(level, m.text() + (loc?.url && level === 'error' ? '  (' + loc.url + ':' + loc.lineNumber + ')' : ''))
+    const source = loc?.url ? loc.url.replace(/^https?:\/\/[^/]+/, '') + ':' + (loc.lineNumber + 1) : undefined
+    add(level, m.text(), source)
   })
   p.on('pageerror', (e) => add('error', 'Uncaught ' + (e.stack || e.message)))
-  p.on('requestfailed', (r) => add('network', r.method() + ' ' + r.url() + ' failed: ' + (r.failure()?.errorText ?? '')))
+  p.on('requestfailed', (r) => {
+    const why = r.failure()?.errorText ?? ''
+    const e = entryOf(t, r)
+    if (e) {
+      e.failed = why || 'failed'
+      e.ms = Date.now() - e.start
+      netChanged(t, e)
+    }
+    // A request the page itself dropped (navigating away) is not the app's failure.
+    if (!/ERR_ABORTED/.test(why)) add('network', r.method() + ' ' + r.url() + ' failed: ' + why)
+  })
+  p.on('request', (r) => {
+    // A new document: the list starts over, as it does in a browser's own devtools.
+    if (r.isNavigationRequest() && r.frame() === p.mainFrame()) {
+      t.net = []
+      t.reqs.clear()
+      t.pend.requests.clear()
+      t.pend.reset = true
+      add('nav', 'Navigated to ' + r.url())
+    }
+    const e: BrowserRequest = {
+      id: 'q' + ++reqSeq,
+      method: r.method(),
+      url: r.url(),
+      type: r.resourceType(),
+      status: null,
+      mime: null,
+      start: Date.now(),
+      ms: null,
+      size: null,
+    }
+    ids.set(r, e.id)
+    t.net.push(e)
+    t.reqs.set(e.id, r)
+    if (t.net.length > NET_MAX) for (const gone of t.net.splice(0, t.net.length - NET_MAX)) t.reqs.delete(gone.id)
+    netChanged(t, e)
+  })
   p.on('response', (r) => {
+    const e = entryOf(t, r.request())
+    if (e) {
+      e.status = r.status()
+      e.mime = (r.headers()['content-type'] ?? '').split(';')[0] || null
+      const len = Number(r.headers()['content-length'])
+      if (Number.isFinite(len)) e.size = len
+      netChanged(t, e)
+    }
     if (r.status() >= 400 && !/\/favicon\.ico(\?|$)/.test(r.url())) add('network', r.request().method() + ' ' + r.url() + ' → ' + r.status())
+  })
+  p.on('requestfinished', (r) => {
+    const e = entryOf(t, r)
+    if (!e) return
+    const timing = r.timing()
+    e.ms = timing.responseEnd > 0 ? Math.round(timing.responseEnd) : Date.now() - e.start
+    void r
+      .sizes()
+      .then((z) => {
+        e.size = z.responseBodySize
+        netChanged(t, e)
+      })
+      .catch(() => netChanged(t, e))
   })
   // An alert left open freezes the page for everyone, the person included.
   p.on('dialog', (d) => {
@@ -322,10 +428,19 @@ function wire(t: Tab): void {
   })
 }
 
+const ids = new WeakMap<Request, string>()
+function entryOf(t: Tab, r: Request): BrowserRequest | null {
+  const id = ids.get(r)
+  if (!id) return null
+  for (let i = t.net.length - 1; i >= 0; i--) if (t.net[i]!.id === id) return t.net[i]!
+  return null
+}
+
 export function logOf(t: Tab, onlyNew: boolean): { lines: LogLine[]; earlier: number } {
   const from = onlyNew ? t.logRead : 0
   t.logRead = t.log.length
-  return { lines: t.log.slice(from), earlier: from }
+  // The person's own console lines are theirs; a navigation is said by the page line.
+  return { lines: t.log.slice(from).filter((l) => l.level !== 'input' && l.level !== 'result' && l.level !== 'nav'), earlier: from }
 }
 
 /** Errors since the agent last looked, for the line after an action. */
@@ -697,4 +812,366 @@ export function pruneShots(): void {
 /** For Settings › Service and the agent's error: which browser, if any. */
 export function info(): { executable: string | null; running: boolean; tabs: number } {
   return { executable: findChromium(), running: !!context, tabs: tabs.size }
+}
+
+/** A screenshot by id, whichever tab's folder it is in: a pick made before the conversation began is the place's. */
+export function findShot(id: string): string | null {
+  if (!SHOT_ID.test(id)) return null
+  try {
+    for (const d of readdirSync(SHOTS)) {
+      const p = join(SHOTS, d, id + '.png')
+      if (existsSync(p)) return p
+    }
+  } catch {
+    /* no screenshots at all */
+  }
+  return null
+}
+
+/* ── the person's devtools ──────────────────────────────────────────────── */
+
+export function devtools(key: string): { console: LogLine[]; requests: BrowserRequest[] } {
+  const t = existing(key)
+  return t ? { console: t.log.slice(), requests: t.net.slice() } : { console: [], requests: [] }
+}
+
+export function clearLog(key: string, what: 'console' | 'network'): void {
+  const t = existing(key)
+  if (!t) return
+  if (what === 'console') {
+    t.log = []
+    t.logRead = 0
+    t.pend.console = []
+  } else {
+    t.net = []
+    t.reqs.clear()
+    t.pend.requests.clear()
+  }
+  for (const w of t.watchers) w.send({ t: 'browser-devtools', key, console: [], requests: [], cleared: what })
+}
+
+const TEXTUAL = /^(text\/|application\/(json|javascript|ecmascript|xml|x-www-form-urlencoded|graphql|ld\+json|manifest\+json)|image\/svg)|\+json|\+xml/i
+
+export async function requestDetail(key: string, id: string): Promise<BrowserRequestDetail | null> {
+  const t = existing(key)
+  const r = t?.reqs.get(id)
+  const e = t?.net.find((x) => x.id === id)
+  if (!t || !r || !e) return null
+  const res = await r.response().catch(() => null)
+  const reqHeaders = await r.allHeaders().catch(() => r.headers())
+  const resHeaders = res ? await res.allHeaders().catch(() => res.headers()) : {}
+  let body: string | null = null
+  let bodyNote = ''
+  if (!res) bodyNote = e.failed ? 'Failed: ' + e.failed : 'No response yet.'
+  else if (r.method() === 'OPTIONS' || res.status() === 204 || (res.status() >= 300 && res.status() < 400)) bodyNote = 'No body.'
+  else if (e.mime && !TEXTUAL.test(e.mime)) bodyNote = e.mime + (e.size != null ? ', ' + e.size + ' bytes' : '') + ': not text.'
+  else {
+    try {
+      const buf = await res.body()
+      body = buf.subarray(0, BODY_MAX).toString('utf8')
+      if (buf.length > BODY_MAX) bodyNote = 'The first ' + Math.round(BODY_MAX / 1024) + ' KB of ' + Math.round(buf.length / 1024) + ' KB.'
+      // JSON, laid out: one line of minified JSON is not something to read.
+      if (/json/i.test(e.mime ?? '') && buf.length <= BODY_MAX) {
+        try {
+          body = JSON.stringify(JSON.parse(body), null, 2)
+        } catch {
+          /* not JSON after all */
+        }
+      }
+    } catch {
+      bodyNote = 'The body is no longer kept by the browser.'
+    }
+  }
+  const pairs = (h: Record<string, string>) => Object.entries(h).sort(([a], [b]) => a.localeCompare(b))
+  return { ...e, requestHeaders: pairs(reqHeaders), responseHeaders: pairs(resHeaders), postData: r.postData(), body, bodyNote }
+}
+
+export async function storage(key: string): Promise<BrowserStorage | null> {
+  const t = existing(key)
+  if (!t) return null
+  const url = t.page.url()
+  let origin = ''
+  try {
+    origin = new URL(url).origin
+  } catch {
+    /* about:blank */
+  }
+  if (!/^https?:/.test(url)) return { url, origin, cookies: [], local: [], session: [] }
+  const cookies = (await t.page.context().cookies(url).catch(() => [])).map((c) => ({
+    name: c.name, value: c.value, domain: c.domain, path: c.path, expires: c.expires, httpOnly: c.httpOnly, secure: c.secure, sameSite: c.sameSite,
+  }))
+  // A string, not a function: a bundler's helpers (esbuild's `__name`) would
+  // be written into a function's source and are not defined in the page.
+  const kv = (await t.page.evaluate(READ_STORAGE).catch(() => null)) as { local: { key: string; value: string }[]; session: { key: string; value: string }[] } | null
+  return { url, origin, cookies, ...(kv ?? { local: [], session: [] }) }
+}
+
+const READ_STORAGE = `(() => {
+  const read = (s) => {
+    const out = []
+    for (let i = 0; i < s.length; i++) {
+      const k = s.key(i)
+      if (k !== null) out.push({ key: k, value: s.getItem(k) ?? '' })
+    }
+    return out.sort((a, b) => a.key.localeCompare(b.key))
+  }
+  try {
+    return { local: read(localStorage), session: read(sessionStorage) }
+  } catch {
+    return { local: [], session: [] }
+  }
+})()`
+
+export async function storageEdit(
+  key: string,
+  area: BrowserStorageArea,
+  op: 'set' | 'delete' | 'clear',
+  name = '',
+  value = '',
+): Promise<BrowserStorage | null> {
+  const t = existing(key)
+  if (!t) return null
+  const url = t.page.url()
+  if (!/^https?:/.test(url)) return storage(key)
+  const ctx = t.page.context()
+  if (area === 'cookies') {
+    const mine = await ctx.cookies(url).catch(() => [])
+    if (op === 'set') {
+      const had = mine.find((c) => c.name === name)
+      await ctx.addCookies([had ? { ...had, value } : { name, value, url }]).catch(() => {})
+    } else {
+      for (const c of mine) if (op === 'clear' || c.name === name) await ctx.clearCookies({ name: c.name, domain: c.domain, path: c.path }).catch(() => {})
+    }
+  } else {
+    const target = area === 'local' ? 'localStorage' : 'sessionStorage'
+    const js = op === 'set' ? target + '.setItem(' + JSON.stringify(name) + ', ' + JSON.stringify(value) + ')'
+      : op === 'delete' ? target + '.removeItem(' + JSON.stringify(name) + ')'
+      : target + '.clear()'
+    await t.page.evaluate(js).catch(() => {})
+  }
+  return storage(key)
+}
+
+async function cdpOf(t: Tab): Promise<CDPSession> {
+  if (!t.cdp) t.cdp = await t.page.context().newCDPSession(t.page)
+  return t.cdp
+}
+
+interface RemoteObject {
+  type: string
+  subtype?: string
+  className?: string
+  value?: unknown
+  unserializableValue?: string
+  description?: string
+  preview?: { overflow: boolean; properties: { name: string; type: string; value?: string; subtype?: string }[]; subtype?: string }
+}
+
+/** A value the way a console prints it on one line: `{id: 3, name: 'Ada'}`, `Array(3) [1, 2, 3]`. */
+function printed(o: RemoteObject): string {
+  if (o.type === 'undefined') return 'undefined'
+  if (o.unserializableValue) return o.unserializableValue
+  if (o.type === 'string') return JSON.stringify(o.value)
+  if (o.type !== 'object' || o.subtype === 'null') return o.description ?? String(o.value)
+  const p = o.preview
+  if (!p || o.subtype === 'node' || o.subtype === 'error' || o.subtype === 'regexp' || o.subtype === 'date') return o.description ?? o.className ?? 'Object'
+  const val = (x: { type: string; value?: string; subtype?: string }) => (x.type === 'string' ? JSON.stringify(x.value ?? '') : (x.value ?? x.type))
+  const more = p.overflow ? ', …' : ''
+  if (o.subtype === 'array' || o.subtype === 'typedarray') return (o.description ?? 'Array') + ' [' + p.properties.map(val).join(', ') + more + ']'
+  return (o.className && o.className !== 'Object' ? o.className + ' ' : '') + '{' + p.properties.map((x) => x.name + ': ' + val(x)).join(', ') + more + '}'
+}
+
+/**
+ * The person's console line. Through the DevTools protocol rather than an
+ * `eval` in the page, so a page whose CSP forbids eval still answers, and with
+ * the console's own conveniences (`$`, `$$`, `await` at the top level).
+ */
+export async function evaluate(key: string, expression: string): Promise<{ ok: boolean; text: string }> {
+  const t = existing(key)
+  if (!t) return { ok: false, text: 'No page open.' }
+  addLog(t, 'input', expression)
+  try {
+    const cdp = await cdpOf(t)
+    const r = (await cdp.send('Runtime.evaluate', {
+      expression,
+      replMode: true,
+      awaitPromise: true,
+      includeCommandLineAPI: true,
+      generatePreview: true,
+      userGesture: true,
+      timeout: 10_000,
+    })) as { result: RemoteObject; exceptionDetails?: { exception?: RemoteObject; text: string } }
+    if (r.exceptionDetails) {
+      const text = r.exceptionDetails.exception?.description ?? r.exceptionDetails.text
+      addLog(t, 'error', text)
+      return { ok: false, text }
+    }
+    const text = printed(r.result)
+    addLog(t, 'result', text)
+    return { ok: true, text }
+  } catch (e) {
+    const text = (e as Error).message.split('\n')[0] ?? String(e)
+    addLog(t, 'error', text)
+    return { ok: false, text }
+  }
+}
+
+/* ── pointing at an element ─────────────────────────────────────────────── */
+
+/**
+ * Runs in the page: the element under a point, through open shadow roots,
+ * and what the overlay and the conversation need to know about it.
+ */
+const DESCRIBE = `(([x, y, full]) => {
+  let el = document.elementFromPoint(x, y)
+  while (el && el.shadowRoot) {
+    const inner = el.shadowRoot.elementFromPoint(x, y)
+    if (!inner || inner === el) break
+    el = inner
+  }
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  const tag = el.tagName.toLowerCase()
+  const classes = [...el.classList].filter((c) => !/[:[\\]/]/.test(c)).slice(0, 2)
+  const short = tag + (el.id ? '#' + el.id : '') + classes.map((c) => '.' + c).join('')
+  const box = { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }
+  if (!full) return { ...box, label: short + '  ' + box.width + '×' + box.height }
+
+  const root = el.getRootNode()
+  const unique = (s) => { try { return root.querySelectorAll(s).length === 1 } catch { return false } }
+  const esc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : s.replace(/[^a-zA-Z0-9_-]/g, '\\\\$&'))
+  const selector = (() => {
+    if (el.id && unique('#' + esc(el.id))) return '#' + esc(el.id)
+    for (const a of ['data-testid', 'data-test', 'data-cy', 'data-qa', 'name', 'aria-label']) {
+      const v = el.getAttribute(a)
+      if (v && v.length < 80) {
+        const s = tag + '[' + a + '="' + v.replace(/"/g, '\\\\"') + '"]'
+        if (unique(s)) return s
+      }
+    }
+    const parts = []
+    let cur = el
+    while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
+      const t = cur.tagName.toLowerCase()
+      if (cur.id && cur !== el) { parts.unshift('#' + esc(cur.id)); const s = parts.join(' > '); if (unique(s)) return s; break }
+      let part = t
+      const cls = [...cur.classList].filter((c) => /^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(c) && c.length < 40).slice(0, 2)
+      part += cls.map((c) => '.' + c).join('')
+      const parent = cur.parentElement
+      if (parent) {
+        const same = [...parent.children].filter((c) => c.tagName === cur.tagName)
+        if (same.length > 1 && !(cls.length && same.filter((c) => cls.every((k) => c.classList.contains(k))).length === 1)) {
+          part += ':nth-of-type(' + (same.indexOf(cur) + 1) + ')'
+        }
+      }
+      parts.unshift(part)
+      const s = parts.join(' > ')
+      if (unique(s)) return s
+      cur = parent
+    }
+    return parts.join(' > ')
+  })()
+
+  const role = el.getAttribute('role') || ({ a: 'link', button: 'button', input: 'textbox', select: 'combobox', textarea: 'textbox', img: 'img', nav: 'navigation', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading' })[tag] || null
+  const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim()
+  const name = el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title') || el.getAttribute('placeholder') || text
+  const label = (role && role !== 'img' ? role : tag) + (name ? ' "' + (name.length > 40 ? name.slice(0, 40) + '…' : name) + '"' : '')
+
+  let html = el.outerHTML
+  if (html.length > 1800) {
+    const open = html.slice(0, html.indexOf('>') + 1)
+    html = open.length > 600 ? open.slice(0, 600) + '…>' : open + ' … (' + el.children.length + ' children, ' + html.length + ' characters) … </' + tag + '>'
+  }
+
+  const cs = getComputedStyle(el)
+  const KEYS = ['display', 'position', 'top', 'left', 'z-index', 'box-sizing', 'width', 'height', 'margin', 'padding', 'gap',
+    'flex-direction', 'justify-content', 'align-items', 'grid-template-columns', 'font-family', 'font-size', 'font-weight',
+    'line-height', 'letter-spacing', 'color', 'background-color', 'background-image', 'border', 'border-radius', 'box-shadow',
+    'opacity', 'overflow', 'transform', 'cursor']
+  const SKIP = { position: 'static', 'z-index': 'auto', top: 'auto', left: 'auto', 'background-color': 'rgba(0, 0, 0, 0)', 'background-image': 'none',
+    'box-shadow': 'none', opacity: '1', overflow: 'visible', transform: 'none', 'letter-spacing': 'normal', 'border-radius': '0px',
+    margin: '0px', padding: '0px', gap: 'normal', 'grid-template-columns': 'none', cursor: 'auto', 'flex-direction': 'row',
+    'justify-content': 'normal', 'align-items': 'normal', 'box-sizing': 'content-box' }
+  const styles = {}
+  for (const k of KEYS) {
+    let v = cs.getPropertyValue(k)
+    if (k === 'border') v = cs.borderTopWidth === '0px' || cs.borderTopStyle === 'none' ? '' : cs.borderTopWidth + ' ' + cs.borderTopStyle + ' ' + cs.borderTopColor
+    if (!v || SKIP[k] === v) continue
+    if ((k.startsWith('flex') || k === 'justify-content' || k === 'align-items' || k === 'gap') && !/flex|grid/.test(cs.display)) continue
+    if (k === 'grid-template-columns' && !/grid/.test(cs.display)) continue
+    styles[k] = v.length > 160 ? v.slice(0, 160) + '…' : v
+  }
+
+  // The component, as a dev build marks it.
+  let component = null
+  try {
+    let n = el
+    while (n && !component) {
+      const vue = n.__vueParentComponent
+      if (vue) {
+        const chain = []
+        let c = vue
+        while (c && chain.length < 4) { const nm = c.type && (c.type.name || c.type.__name || (c.type.__file || '').split('/').pop()); if (nm) chain.push(nm); c = c.parent }
+        component = 'Vue ' + chain.join(' < ') + (vue.type && vue.type.__file ? '  (' + vue.type.__file + ')' : '')
+        break
+      }
+      if (n.__vue__) { const o = n.__vue__.$options; component = 'Vue ' + (o.name || o._componentTag || '') + (o.__file ? '  (' + o.__file + ')' : ''); break }
+      const fk = Object.keys(n).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'))
+      if (fk) {
+        let f = n[fk]
+        const chain = []
+        let src = null
+        while (f && chain.length < 4) {
+          if (typeof f.type === 'function' || (f.type && typeof f.type === 'object')) {
+            const nm = f.type.displayName || f.type.name || (f.type.render && (f.type.render.displayName || f.type.render.name))
+            if (nm) chain.push(nm)
+            if (!src && f._debugSource) src = f._debugSource.fileName + ':' + f._debugSource.lineNumber
+          }
+          f = f.return
+        }
+        if (chain.length) component = 'React ' + chain.join(' < ') + (src ? '  (' + src + ')' : '')
+        break
+      }
+      if (n.__svelte_meta && n.__svelte_meta.loc) { const l = n.__svelte_meta.loc; component = 'Svelte  (' + l.file + ':' + l.line + ')'; break }
+      n = n.parentElement
+    }
+  } catch {}
+
+  return {
+    url: location.href, title: document.title, label, selector, tag, role, text: text.slice(0, 400), html, box,
+    viewport: { width: innerWidth, height: innerHeight }, styles, component,
+  }
+})`
+
+export async function inspect(key: string, x: number, y: number): Promise<BrowserHover | null> {
+  const t = existing(key)
+  if (!t || t.page.url() === 'about:blank') return null
+  return (await t.page.evaluate(DESCRIBE + '([' + Number(x) + ',' + Number(y) + ',false])').catch(() => null)) as BrowserHover | null
+}
+
+export async function pick(key: string, x: number, y: number): Promise<BrowserPicked | null> {
+  const t = existing(key)
+  if (!t || t.page.url() === 'about:blank') return null
+  const d = (await t.page.evaluate(DESCRIBE + '([' + Number(x) + ',' + Number(y) + ',true])').catch(() => null)) as Omit<BrowserPicked, 'shot' | 'png'> | null
+  if (!d) return null
+  // Its picture, with a little of what is around it, cut to what is on screen.
+  let shot: string | null = null
+  let png: string | null = null
+  const pad = 6
+  const v = t.page.viewportSize() ?? DEFAULT_VIEWPORT
+  const x0 = Math.max(0, d.box.x - pad)
+  const y0 = Math.max(0, d.box.y - pad)
+  const x1 = Math.min(v.width, d.box.x + d.box.width + pad)
+  const y1 = Math.min(v.height, d.box.y + d.box.height + pad)
+  if (x1 - x0 >= 2 && y1 - y0 >= 2) {
+    const big = (x1 - x0) * (y1 - y0) > 700 * 500
+    const buf = await t.page
+      .screenshot({ clip: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, scale: big ? 'css' : 'device' })
+      .catch(() => null)
+    if (buf) {
+      shot = saveShot(key, buf)
+      png = buf.toString('base64')
+    }
+  }
+  return { ...d, shot, png }
 }

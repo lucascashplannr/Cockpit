@@ -35,7 +35,7 @@ interface Handlers {
   /** §8 — a dev server's output, as it is written. See the `runtime-log` push. */
   onRuntimeLog(workspaceId: string | null, procId: string, label: string, chunk: string): void
   /** The agent's browser, for a tab this window watches (`browser.watch`). */
-  onBrowser(msg: Extract<ServerPush, { t: 'browser-state' | 'browser-frame' }>): void
+  onBrowser(msg: Extract<ServerPush, { t: 'browser-state' | 'browser-frame' | 'browser-devtools' }>): void
   onState(state: ConnectionState, detail?: string): void
 }
 
@@ -174,6 +174,7 @@ export class CoreClient {
           break
         case 'browser-state':
         case 'browser-frame':
+        case 'browser-devtools':
           this.h.onBrowser(msg)
           break
       }

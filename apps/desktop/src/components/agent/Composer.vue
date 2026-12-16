@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import {
-  CornerDownLeft, FileText, Loader, MessageSquare, Sparkles, Square, SquareSlash, SquareTerminal,
+  Bug, CornerDownLeft, FileText, Loader, MessageSquare, Sparkles, Square, SquareDashedMousePointer, SquareSlash, SquareTerminal,
   TextQuote, Ticket, UnfoldVertical, X,
 } from '@lucide/vue'
 import FileIcon from '../FileIcon.vue'
@@ -16,7 +16,7 @@ import {
   handleFor, splitPrompt, trackerName,
 } from '@cockpit/shared'
 import type { AgentCommand, AgentScope, Conversation, DiffFile, EngineModel, PermissionMode, QuoteSource, TicketSummary } from '@cockpit/shared'
-import type { DraftFile } from '../../core/store.js'
+import type { DraftFile, ReferExtra } from '../../core/store.js'
 import { fuzzyFilter, fuzzyMatch, highlight } from '../../core/fuzzy.js'
 import Picker from './Picker.vue'
 import ContextMeter from './ContextMeter.vue'
@@ -619,7 +619,7 @@ const attachRows = computed<Row[]>(() =>
     label: f.handle,
     hint: 'attached',
     insert: f.handle,
-    pic: f.mediaType.startsWith('image/') ? dataUrl(f) : undefined,
+    pic: f.mediaType.startsWith('image/') ? dataUrl(f) : f.preview,
     glyph: f.quoted === 'ticket' ? 'ticket' as const : f.quoted === 'conversation' ? 'conv' as const : f.quoted === 'terminal' ? 'term' as const : undefined,
   })),
 )
@@ -1483,8 +1483,8 @@ async function pasteMessage(m: CopiedMessage): Promise<void> {
  * picture, and retyping the passage to point at it is the thing a chip is for.
  * Never folded by length like a paste: two words picked out are a reference.
  */
-function quote(text: string, from: QuoteSource): void {
-  const f = attachText(text.replace(/\r\n?/g, '\n'), from)
+function quote(text: string, from: QuoteSource, extra?: ReferExtra): void {
+  const f = attachText(text.replace(/\r\n?/g, '\n'), from, extra)
   if (f) insertAtCaret(chip(f.handle))
 }
 
@@ -1594,7 +1594,7 @@ interface Chip {
   pic?: string
   /** A file: its icon is the file's own, by name. */
   file?: string
-  icon?: 'ticket' | 'conv' | 'term' | 'paste' | 'quote' | 'skill' | 'doc' | 'wait'
+  icon?: 'ticket' | 'conv' | 'term' | 'paste' | 'quote' | 'skill' | 'doc' | 'wait' | 'element' | 'devtools'
 }
 
 /** What a chip of this token stands for, read off the attachments and skills. */
@@ -1608,10 +1608,13 @@ function chipOf(text: string): Chip {
   const f = boxFiles.value.find((x) => x.handle === plain)
   if (!f) return { ...c, icon: 'skill' }
   if (f.mediaType.startsWith('image/')) return { ...c, pic: dataUrl(f) }
+  // A picked element is shown by its picture, like a screenshot.
+  if (f.preview) return { ...c, pic: f.preview }
   // A conversation still being summarised: its chip is where that shows now.
   if (f.pending) return { ...c, icon: 'wait' }
   const icon =
     f.quoted === 'ticket' ? 'ticket' : f.quoted === 'conversation' ? 'conv' : f.quoted === 'terminal' ? 'term'
+      : f.quoted === 'element' ? 'element' : f.quoted === 'devtools' ? 'devtools'
       : f.quoted ? 'quote' : f.pasted ? 'paste' : 'doc'
   return { ...c, icon }
 }
@@ -1792,8 +1795,8 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
           v-for="f in stripFiles"
           :key="f.id"
           :class="{
-            pic: f.mediaType.startsWith('image/'),
-            text: f.pasted && f.quoted !== 'conversation' && f.quoted !== 'terminal' && f.quoted !== 'ticket',
+            pic: f.mediaType.startsWith('image/') || !!f.preview,
+            text: f.pasted && !f.preview && f.quoted !== 'conversation' && f.quoted !== 'terminal' && f.quoted !== 'ticket',
             quote: f.quoted && f.quoted !== 'conversation' && f.quoted !== 'terminal' && f.quoted !== 'ticket',
             conv: f.quoted === 'conversation',
             pending: f.pending,
@@ -1815,6 +1818,7 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
           <!-- The picture itself, not an icon labelled with its name: the whole
                reason for pasting one is that looking is faster than reading. -->
           <img v-if="f.mediaType.startsWith('image/')" :src="dataUrl(f)" :alt="f.name" />
+          <img v-else-if="f.preview" :src="f.preview" :alt="f.name" />
           <!-- Folded text says what it starts with and how much of it there is:
                `paste.txt` would tell two pastes apart by number and nothing else. -->
           <!-- A tagged conversation is drawn as the file it stands in for: what
@@ -1878,7 +1882,7 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
             v-for="(w, i) in written"
             :key="i"
             :class="{ pill: w.chip }"
-          ><template v-if="w.chip">{{ w.chip.lead }}<span class="sig">{{ w.chip.sigil }}<span class="ico"><img v-if="w.chip.pic" :src="w.chip.pic" alt="" /><FileIcon v-else-if="w.chip.file" :name="w.chip.file" /><Loader v-else-if="w.chip.icon === 'wait'" class="spin" /><Ticket v-else-if="w.chip.icon === 'ticket'" /><MessageSquare v-else-if="w.chip.icon === 'conv'" /><SquareTerminal v-else-if="w.chip.icon === 'term'" /><Sparkles v-else-if="w.chip.icon === 'skill'" /><TextQuote v-else-if="w.chip.icon === 'quote'" /><FileText v-else /></span></span>{{ w.chip.name }}{{ w.chip.trail }}</template><template v-else>{{ w.text }}</template></span>
+          ><template v-if="w.chip">{{ w.chip.lead }}<span class="sig">{{ w.chip.sigil }}<span class="ico"><img v-if="w.chip.pic" :src="w.chip.pic" alt="" /><FileIcon v-else-if="w.chip.file" :name="w.chip.file" /><Loader v-else-if="w.chip.icon === 'wait'" class="spin" /><Ticket v-else-if="w.chip.icon === 'ticket'" /><MessageSquare v-else-if="w.chip.icon === 'conv'" /><SquareTerminal v-else-if="w.chip.icon === 'term'" /><Sparkles v-else-if="w.chip.icon === 'skill'" /><TextQuote v-else-if="w.chip.icon === 'quote'" /><SquareDashedMousePointer v-else-if="w.chip.icon === 'element'" /><Bug v-else-if="w.chip.icon === 'devtools'" /><FileText v-else /></span></span>{{ w.chip.name }}{{ w.chip.trail }}</template><template v-else>{{ w.text }}</template></span>
         </div>
 
         <textarea

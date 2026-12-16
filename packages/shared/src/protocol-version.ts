@@ -206,8 +206,15 @@
  * 2.60 — the agent's browser: `browser.watch` / `browser.unwatch` /
  * `browser.input` / `browser.navigate` / `browser.shot` / `browser.info`, and
  * the `browser-state` / `browser-frame` pushes, sent only to a window watching.
+ *
+ * 2.61 — the Browser tool's devtools and pick: `browser.devtools` /
+ * `browser.request` / `browser.storage` / `browser.storageEdit` /
+ * `browser.evaluate` / `browser.clearLog` / `browser.inspect` /
+ * `browser.pick`, the `browser-devtools` push, and the `element` / `devtools`
+ * quote sources. An older core has none of them: the pick would do nothing
+ * and the panels would stay empty with no one to say why.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 60 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 61 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

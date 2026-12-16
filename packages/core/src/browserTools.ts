@@ -32,10 +32,14 @@ const RESIZE = 'browser_resize'
 const CONSOLE = 'browser_console'
 const EVAL = 'browser_evaluate'
 const OPTIONS = 'browser_options'
+const NETWORK = 'browser_network'
+const STORAGE = 'browser_storage'
+const RESPONSIVE = 'browser_responsive'
 
-export const NAMES = [NAV, SNAP, CLICK, TYPE, PRESS, SELECT, HOVER, WAIT, SHOT, RESIZE, CONSOLE, EVAL, OPTIONS]
+export const NAMES = [NAV, SNAP, CLICK, TYPE, PRESS, SELECT, HOVER, WAIT, SHOT, RESIZE, CONSOLE, EVAL, OPTIONS, NETWORK, STORAGE, RESPONSIVE]
 export const TOOL_NAMES = NAMES.map((n) => 'mcp__' + SERVER + '__' + n)
 export const SHOT_TOOL = 'mcp__' + SERVER + '__' + SHOT
+export const RESPONSIVE_TOOL = 'mcp__' + SERVER + '__' + RESPONSIVE
 export const OPTIONS_TOOL = 'mcp__' + SERVER + '__' + OPTIONS
 
 /** A snapshot past this is cut: a page that big is read in parts, by acting on it. */
@@ -54,7 +58,10 @@ const PRESETS: Record<string, { width: number; height: number }> = {
   wide: { width: 1920, height: 1080 },
 }
 
-const REF = { type: 'string', description: 'The element\'s ref from the latest snapshot, e.g. "e12".' }
+const REF = {
+  type: 'string',
+  description: 'The element\'s ref from the latest snapshot, e.g. "e12"; or "css=<selector>" for an element the person picked (its chip gives the selector).',
+}
 const ELEMENT = { type: 'string', description: 'A few words naming the element, for the person reading the transcript ("Save button").' }
 
 const WHERE =
@@ -181,6 +188,44 @@ export const TOOLS = [
     inputSchema: { type: 'object', properties: { function: { type: 'string' } }, required: ['function'] },
   },
   {
+    name: NETWORK,
+    description:
+      'The requests the page made since its last navigation, as a browser\'s Network panel lists them: method, status, type, size, time, URL, each with an id. ' +
+      'Give `id` for one request in full: its headers both ways, what was sent, and the response body (cut when long). ' +
+      'Use it to debug an API call the UI makes: a 4xx/5xx, a wrong payload, a missing header, CORS.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'One request\'s id from the list ("q42"), for its detail.' },
+        filter: { type: 'string', description: 'Only URLs containing this.' },
+        failedOnly: { type: 'boolean', description: 'Only failed requests and 4xx/5xx answers.' },
+        apiOnly: { type: 'boolean', description: 'Only fetch/XHR, the calls the app itself makes.' },
+      },
+    },
+  },
+  {
+    name: STORAGE,
+    description: 'The page\'s cookies, localStorage and sessionStorage, for checking what the app keeps (a session, a feature flag, a cached state).',
+    inputSchema: { type: 'object', properties: { filter: { type: 'string', description: 'Only keys or cookie names containing this.' } } },
+  },
+  {
+    name: RESPONSIVE,
+    description:
+      'Screenshots of the page at several viewport sizes in one call, to check a layout is responsive: by default mobile 390×844, tablet 820×1180 and desktop 1440×900. ' +
+      'You see them all and so does the person. The size the page had is given back after.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sizes: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Presets (mobile, tablet, laptop, desktop, wide) or "<width>x<height>", two to five of them.',
+        },
+        fullPage: { type: 'boolean', description: 'The whole scrolling page at each size, not only what fits.' },
+      },
+    },
+  },
+  {
     name: OPTIONS,
     description:
       'Show the person two to six labelled options side by side, as images they pick from, when a visual choice is theirs: layouts, colours, spacings, variants of a screen. ' +
@@ -233,6 +278,12 @@ function reason(e: unknown): string {
  * would otherwise wait out the whole action timeout before saying so.
  */
 async function locate(t: Awaited<ReturnType<typeof browser.tab>>, ref: string): Promise<Locator> {
+  // A picked element is named by its selector: it came from the person, not a snapshot.
+  if (ref.startsWith('css=')) {
+    const l = t.page.locator(ref).first()
+    if (!(await l.count().catch(() => 0))) throw new Error('Nothing matches ' + ref + ' on the page now')
+    return l
+  }
   if (!/^[a-z0-9]+$/i.test(ref)) throw new Error('"' + ref + '" is not a ref: use one like "e12" from the latest snapshot')
   const l = t.page.locator('aria-ref=' + ref)
   if (!(await l.count().catch(() => 0))) throw new Error('No element ' + ref + ' on the page now')
@@ -462,6 +513,103 @@ export async function call(c: Conversation, name: string, args: Record<string, u
 
       case OPTIONS:
         return await options(c, args)
+
+      case NETWORK: {
+        const t = browser.existing(key)
+        if (!t) return text('This conversation has no page open: nothing was requested.')
+        const id = str(args, 'id')
+        if (id) {
+          const d = await browser.requestDetail(key, id)
+          if (!d) return text('No request ' + id + ' now: the list starts over at each navigation. Ask for the list again.', true)
+          const h = (l: [string, string][]) => l.map(([k, v]) => '  ' + k + ': ' + (v.length > 300 ? v.slice(0, 300) + '…' : v)).join('\n')
+          const out = [
+            d.method + ' ' + d.url,
+            'Status: ' + (d.failed ? 'failed, ' + d.failed : d.status ?? 'pending') + '  ·  ' + (d.type) + (d.ms != null ? '  ·  ' + d.ms + ' ms' : '') + (d.size != null ? '  ·  ' + d.size + ' bytes' : ''),
+            '', 'Request headers:', h(d.requestHeaders),
+          ]
+          if (d.postData) out.push('', 'Request body:', d.postData.length > 4000 ? d.postData.slice(0, 4000) + '\n… (cut)' : d.postData)
+          out.push('', 'Response headers:', h(d.responseHeaders) || '  (none)')
+          out.push('', 'Response body:' + (d.bodyNote ? ' ' + d.bodyNote : ''))
+          if (d.body) out.push(d.body.length > 8000 ? d.body.slice(0, 8000) + '\n… (cut)' : d.body)
+          return text(out.join('\n'))
+        }
+        const f = str(args, 'filter')
+        let list = browser.devtools(key).requests
+        if (f) list = list.filter((r) => r.url.includes(f))
+        if (args.apiOnly === true) list = list.filter((r) => r.type === 'fetch' || r.type === 'xhr')
+        if (args.failedOnly === true) list = list.filter((r) => r.failed || (r.status ?? 0) >= 400)
+        if (!list.length) return text('No requests' + (f || args.failedOnly || args.apiOnly ? ' match.' : ' since the last navigation.'))
+        const shown = list.slice(-100)
+        return text(
+          (list.length > shown.length ? '(the last ' + shown.length + ' of ' + list.length + ')\n' : '') +
+            shown
+              .map((r) => r.id + '  ' + r.method + ' ' + (r.failed ? 'FAILED' : r.status ?? '…') + '  ' + r.type + (r.size != null ? '  ' + r.size + 'B' : '') + (r.ms != null ? '  ' + r.ms + 'ms' : '') + '  ' + r.url)
+              .join('\n') +
+            '\nGive an id for its headers and body.',
+        )
+      }
+
+      case STORAGE: {
+        const s = await browser.storage(key)
+        if (!s) return text('This conversation has no page open.')
+        const f = str(args, 'filter').toLowerCase()
+        const hit = (k: string) => !f || k.toLowerCase().includes(f)
+        const cut = (v: string) => (v.length > 400 ? v.slice(0, 400) + '… (' + v.length + ' characters)' : v)
+        const out = ['Storage of ' + (s.origin || s.url)]
+        const cookies = s.cookies.filter((c) => hit(c.name))
+        out.push('', 'Cookies (' + cookies.length + '):')
+        for (const c of cookies) out.push('  ' + c.name + ' = ' + cut(c.value) + '  [' + c.domain + c.path + (c.httpOnly ? ', HttpOnly' : '') + (c.secure ? ', Secure' : '') + (c.expires > 0 ? ', expires ' + new Date(c.expires * 1000).toISOString() : ', session') + ']')
+        for (const [name, list] of [['localStorage', s.local], ['sessionStorage', s.session]] as const) {
+          const l = list.filter((x) => hit(x.key))
+          out.push('', name + ' (' + l.length + '):')
+          for (const x of l) out.push('  ' + x.key + ' = ' + cut(x.value))
+        }
+        return text(out.join('\n'))
+      }
+
+      case RESPONSIVE: {
+        const t = await browser.tab(key)
+        if (t.page.url() === 'about:blank') return text('This conversation\'s tab is empty: open a page with browser_navigate first.', true)
+        const asked = Array.isArray(args.sizes) && args.sizes.length ? (args.sizes as unknown[]).filter((x): x is string => typeof x === 'string') : ['mobile', 'tablet', 'desktop']
+        const sizes: { label: string; width: number; height: number }[] = []
+        for (const a of asked.slice(0, 5)) {
+          const p = PRESETS[a.trim().toLowerCase()]
+          const m = /^(\d{3,4})\s*[x×]\s*(\d{3,4})$/.exec(a.trim())
+          if (p) sizes.push({ label: a.trim().toLowerCase(), ...p })
+          else if (m) sizes.push({ label: m[1] + '×' + m[2], width: Number(m[1]), height: Number(m[2]) })
+          else return text('"' + a + '" is not a size: use a preset (' + Object.keys(PRESETS).join(', ') + ') or "<width>x<height>".', true)
+        }
+        if (sizes.some((z) => z.width < 200 || z.height < 200 || z.width > 3840 || z.height > 2400)) return text('Sizes go from 200×200 to 3840×2400.', true)
+        return await browser.acting(t, async () => {
+          const was = t.page.viewportSize() ?? browser.DEFAULT_VIEWPORT
+          const wasFit = t.fit
+          const content: Block[] = []
+          const lines: string[] = []
+          try {
+            for (const z of sizes) {
+              await browser.resize(t, z.width, z.height)
+              // Layout, then the media queries' own transitions.
+              await t.page.waitForTimeout(350)
+              let png: Buffer
+              if (args.fullPage === true) {
+                const h = await t.page.evaluate<number>('Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)').catch(() => z.height)
+                png = h > SHOT_MAX_H
+                  ? await t.page.screenshot({ fullPage: true, scale: 'css', clip: { x: 0, y: 0, width: z.width, height: SHOT_MAX_H } })
+                  : await t.page.screenshot({ fullPage: true, scale: 'css' })
+              } else png = await t.page.screenshot({ scale: 'css' })
+              const id = browser.saveShot(c.id, png)
+              const line = 'Screenshot shot:' + id + ' of ' + z.label + ' ' + z.width + '×' + z.height + ', ' + t.page.url() + '. The person sees it in the conversation.'
+              lines.push(line)
+              content.push({ type: 'text', text: line }, await forModel(t, png))
+            }
+          } finally {
+            await browser.resize(t, was.width, was.height, wasFit).catch(() => {})
+          }
+          const errors = browser.newErrors(t)
+          if (errors) content.push({ type: 'text', text: errors + ' new console error' + (errors === 1 ? '' : 's') + ': browser_console shows ' + (errors === 1 ? 'it' : 'them') + '.' })
+          return { content }
+        })
+      }
     }
     return text('Unknown browser tool: ' + name, true)
   } catch (e) {

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ChevronDown, ExternalLink, LoaderCircle, Play, SlidersHorizontal, Zap } from '@lucide/vue'
+import { AppWindow, ChevronDown, LoaderCircle, Play, SlidersHorizontal, Zap } from '@lucide/vue'
 import type { DeclaredServer, Topic, Workspace } from '@cockpit/shared'
 import DialogShell from './DialogShell.vue'
 import OverflowMenu from './OverflowMenu.vue'
 import {
   client, guard, refreshCommands, runningServers, runtimeBusy, startTopic, state, stopTopic, switchWorkspaces, toast,
   toggleWorkspaceRuntime, openIn,
-  openLink,
+  previewUrl,
 } from '../core/store.js'
 
 /**
@@ -134,17 +134,20 @@ const opener = computed(() => {
 })
 const openable = computed(() => urlOf(opener.value))
 
-async function openPreview() {
+/** In the Browser tool, beside the servers; ⌥ for the system browser. */
+async function openPreview(e?: MouseEvent) {
   const w = opener.value
-  if (w) await openIn(w.id, 'browser')
+  const url = openable.value
+  if (url) await previewUrl(url, !!e?.altKey)
+  else if (w) await openIn(w.id, 'browser')
 }
 
 /** A row's own address, while it answers and is a page. */
 const rowUrl = (s: Row) => (s.url && s.open && isAlive(s) ? s.url : null)
 
-function openRow(s: Row) {
+function openRow(s: Row, e?: MouseEvent) {
   const url = rowUrl(s)
-  if (url) openLink(url)
+  if (url) void previewUrl(url, !!e?.altKey)
 }
 
 function noteOf(s: Row): string {
@@ -191,11 +194,11 @@ const startSheet = ref(false)
       <span class="div" />
       <button
         class="btn ghost half"
-        :title="'Open ' + openable"
-        :aria-label="'Open ' + openable"
+        :title="'Preview ' + openable + ' (⌥ in your browser)'"
+        :aria-label="'Preview ' + openable"
         @click="openPreview"
       >
-        <ExternalLink />
+        <AppWindow />
       </button>
     </template>
     <template v-if="servers.length">
@@ -224,11 +227,11 @@ const startSheet = ref(false)
           <button
             v-if="rowUrl(s)"
             class="go"
-            :title="'Open ' + rowUrl(s)"
-            :aria-label="'Open ' + rowUrl(s)"
-            @click="openRow(s)"
+            :title="'Preview ' + rowUrl(s) + ' (⌥ in your browser)'"
+            :aria-label="'Preview ' + rowUrl(s)"
+            @click="openRow(s, $event)"
           >
-            <ExternalLink />
+            <AppWindow />
           </button>
         </div>
         <span class="rule" />

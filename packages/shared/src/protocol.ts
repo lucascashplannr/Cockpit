@@ -1482,6 +1482,124 @@ export interface Rpc {
   'browser.close': { params: { key: string }; result: void }
   /** A screenshot an agent took, as base64 PNG; null when it is gone. */
   'browser.shot': { params: { sessionId: string; id: string }; result: string | null }
+  /** The devtools as they stand: what was logged and requested on the tab, newest last. */
+  'browser.devtools': { params: { key: string }; result: BrowserDevtools }
+  /** Forget what the console or the network list holds (the page is untouched). */
+  'browser.clearLog': { params: { key: string; what: 'console' | 'network' }; result: { ok: true } }
+  /** One request in full: headers both ways, what was sent, what came back. Null once it is gone. */
+  'browser.request': { params: { key: string; id: string }; result: BrowserRequestDetail | null }
+  /** The page's cookies, localStorage and sessionStorage. Null with no page. */
+  'browser.storage': { params: { key: string }; result: BrowserStorage | null }
+  /** Set, delete or clear in one of them; answers with the storage after. */
+  'browser.storageEdit': {
+    params: { key: string; area: BrowserStorageArea; op: 'set' | 'delete' | 'clear'; name?: string; value?: string }
+    result: BrowserStorage | null
+  }
+  /** The person's console line, run in the page; it and its answer join the console. */
+  'browser.evaluate': { params: { key: string; expression: string }; result: { ok: boolean; text: string } }
+  /** The element under a point of the page, for the pick overlay. Null over nothing. */
+  'browser.inspect': { params: { key: string; x: number; y: number }; result: BrowserHover | null }
+  /** The element under a point, described for the agent and pictured. Null over nothing. */
+  'browser.pick': { params: { key: string; x: number; y: number }; result: BrowserPicked | null }
+}
+
+export type BrowserStorageArea = 'cookies' | 'local' | 'session'
+
+/** One console line, or one of the core's own notes (a failed request, a dialog, a navigation). */
+export interface BrowserLogLine {
+  id: number
+  at: number
+  level: 'error' | 'warning' | 'info' | 'log' | 'debug' | 'network' | 'dialog' | 'nav' | 'input' | 'result'
+  text: string
+  /** `file:line` the message came from, when the page said. */
+  source?: string
+}
+
+/** One request the page made, as the Network list shows it. */
+export interface BrowserRequest {
+  id: string
+  method: string
+  url: string
+  /** Playwright's resource type: document, script, fetch, xhr, image, stylesheet… */
+  type: string
+  /** Null while it has no answer. */
+  status: number | null
+  mime: string | null
+  start: number
+  /** From start to the last byte; null while it runs. */
+  ms: number | null
+  /** The response body, in bytes; null when not known. */
+  size: number | null
+  /** Why it failed, when it did. */
+  failed?: string
+}
+
+export interface BrowserRequestDetail extends BrowserRequest {
+  requestHeaders: [string, string][]
+  responseHeaders: [string, string][]
+  postData: string | null
+  /** The response, as text, cut when long. Null when it is binary or not kept. */
+  body: string | null
+  bodyNote: string
+}
+
+export interface BrowserDevtools {
+  console: BrowserLogLine[]
+  requests: BrowserRequest[]
+}
+
+export interface BrowserCookie {
+  name: string
+  value: string
+  domain: string
+  path: string
+  /** Seconds since 1970; -1 for a session cookie. */
+  expires: number
+  httpOnly: boolean
+  secure: boolean
+  sameSite: string
+}
+
+export interface BrowserStorage {
+  url: string
+  origin: string
+  cookies: BrowserCookie[]
+  local: { key: string; value: string }[]
+  session: { key: string; value: string }[]
+}
+
+/** What the pick overlay draws over the hovered element: its box, in the page's CSS pixels. */
+export interface BrowserHover {
+  x: number
+  y: number
+  width: number
+  height: number
+  /** `button.save  96×32` */
+  label: string
+}
+
+/** An element the person pointed at, for the conversation. */
+export interface BrowserPicked {
+  url: string
+  title: string
+  /** `button "Save"`: what the chip says. */
+  label: string
+  /** A CSS selector that finds it again; the agent acts on it as `css=<selector>`. */
+  selector: string
+  tag: string
+  role: string | null
+  text: string
+  html: string
+  box: { x: number; y: number; width: number; height: number }
+  viewport: { width: number; height: number }
+  /** The computed styles worth reading, non-default ones only. */
+  styles: Record<string, string>
+  /** The UI component it belongs to, from a dev build's own markers (Vue, React, Svelte). */
+  component: string | null
+  /** Its picture, kept with the tab's screenshots (`browser.shot`). */
+  shot: string | null
+  /** The same picture, base64 PNG, for the chip. */
+  png: string | null
 }
 
 export interface BrowserInput {
@@ -1562,6 +1680,12 @@ export type ServerPush =
   | { t: 'browser-state'; state: BrowserState }
   /** One screencast frame, a base64 JPEG of the page at `width`×`height` CSS pixels. */
   | { t: 'browser-frame'; key: string; data: string; width: number; height: number }
+  /**
+   * What the devtools gained since the last push: console lines, and requests
+   * new or changed (same id = the same request, further along). `reset` drops
+   * the network list first: a new document was loaded.
+   */
+  | { t: 'browser-devtools'; key: string; console: BrowserLogLine[]; requests: BrowserRequest[]; reset?: boolean; cleared?: 'console' | 'network' }
 
 /**
  * A browser tab in the core: one per conversation (its id), or the person's

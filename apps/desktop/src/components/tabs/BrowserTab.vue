@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, ArrowRight, Bot, Expand, Globe, Laptop, Maximize2, Minimize2, Monitor, RotateCw, Smartphone, Tablet, X } from '@lucide/vue'
-import type { BrowserInfo, BrowserInput, BrowserState, Workspace } from '@cockpit/shared'
-import { browserKey, client, onBrowserPush, state } from '../../core/store.js'
+import {
+  AppWindow, ArrowLeft, ArrowRight, Bot, ChevronDown, Expand, ExternalLink, Globe, Laptop, Maximize2, Minimize2, Monitor,
+  PanelBottom, RotateCw, Smartphone, SquareDashedMousePointer, Tablet, X,
+} from '@lucide/vue'
+import type { BrowserHover, BrowserInfo, BrowserInput, BrowserPicked, BrowserState, DeclaredServer, Workspace } from '@cockpit/shared'
+import { browserKey, client, onBrowserPush, openLink, referToAgent, runningServers, state, toast } from '../../core/store.js'
+import BrowserDevtools from './BrowserDevtools.vue'
+import OverflowMenu from '../OverflowMenu.vue'
 
 /**
  * The agent's browser, live.
@@ -15,7 +20,7 @@ import { browserKey, client, onBrowserPush, state } from '../../core/store.js'
  * person's own for the place.
  */
 
-defineProps<{ workspace: Workspace }>()
+const props = defineProps<{ workspace: Workspace }>()
 
 const page = ref<BrowserState | null>(null)
 /** The size of what is drawn, in the page's CSS pixels; the pixels themselves go straight to the canvas. */
@@ -82,6 +87,12 @@ function toggleFull(): void {
 
 // Esc leaves it, unless the page has the keys: there Esc is the page's.
 function onWindowKey(e: KeyboardEvent): void {
+  if (picking.value && e.key === 'Escape') {
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    picking.value = false
+    return
+  }
   if (!full.value || e.key !== 'Escape') return
   if (stage.value?.contains(document.activeElement)) return
   // Taken before the window's own Esc, which would close the whole column.
@@ -118,7 +129,7 @@ function watchKey(k: string | null): void {
       refitSoon()
       if (!editing.value) address.value = m.state.url === 'about:blank' ? '' : m.state.url
       if (!m.state.open) clearFrame()
-    } else {
+    } else if (m.t === 'browser-frame') {
       show(m.data, m.width, m.height)
     }
   })
@@ -246,6 +257,7 @@ function at(e: MouseEvent): { x: number; y: number } {
 const BUTTONS = ['left', 'middle', 'right'] as const
 let lastMove = 0
 function onMove(e: MouseEvent): void {
+  if (picking.value) return inspectAt(at(e))
   // Hover states matter (menus, tooltips), but not at the pointer's full rate.
   const now = performance.now()
   if (now - lastMove < 40) return
@@ -255,9 +267,16 @@ function onMove(e: MouseEvent): void {
 function onDown(e: MouseEvent): void {
   stage.value?.focus()
   e.preventDefault()
+  // Pointing is not clicking: the page is not told.
+  if (picking.value) {
+    if (e.button === 0) void pickAt(at(e), e.shiftKey)
+    else picking.value = false
+    return
+  }
   send({ kind: 'down', ...at(e), button: BUTTONS[e.button] ?? 'left', clicks: e.detail || 1 })
 }
 function onUp(e: MouseEvent): void {
+  if (picking.value) return
   send({ kind: 'up', ...at(e), button: BUTTONS[e.button] ?? 'left', clicks: e.detail || 1 })
 }
 /** A trackpad fires wheel events faster than the screen draws: they go once a frame, added up. */
@@ -288,6 +307,12 @@ const NAMED = new Set([
 ])
 
 async function onKey(e: KeyboardEvent): Promise<void> {
+  if (picking.value && e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    picking.value = false
+    return
+  }
   if (e.isComposing || e.key === 'Dead' || e.key === 'Process') return
   if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return
   const mod = e.metaKey || e.ctrlKey
@@ -313,6 +338,167 @@ async function onKey(e: KeyboardEvent): Promise<void> {
 }
 
 const where = computed(() => info.value?.host ?? 'the core\'s machine')
+
+/* ── the servers to preview ────────────────────────────────────────────── */
+
+/**
+ * Pages the place's dev servers answer at, while they run: this checkout's,
+ * and its neighbours' on the same topic (or on main), so a front end and the
+ * API it calls are one click each. Named servers that are pages first, then a
+ * runtime's own preview address for the ones that name none.
+ */
+const declared = ref<Record<string, DeclaredServer[]>>({})
+const hosts = computed(() => {
+  const ws = props.workspace
+  return state.workspaces.filter((w) => w.projectId === ws.projectId && w.runtime && (w.id === ws.id || w.topicId === ws.topicId))
+})
+watch(
+  () => hosts.value.map((h) => h.id + ':' + h.runtime?.impl).join() + '|' + String(state.declarations ? 1 : 0),
+  async () => {
+    const out: Record<string, DeclaredServer[]> = {}
+    for (const h of hosts.value) out[h.id] = await client.call('runtime.servers', { workspaceId: h.id }).catch(() => [])
+    declared.value = out
+  },
+  { immediate: true },
+)
+const targets = computed(() => {
+  const seen = new Set<string>()
+  const out: { label: string; url: string }[] = []
+  const ws = props.workspace
+  const hs = [...hosts.value].sort((a, b) => (a.id === ws.id ? -1 : b.id === ws.id ? 1 : 0))
+  for (const h of hs) {
+    const live = runningServers(h)
+    const suffix = h.id === ws.id ? '' : ' · ' + h.name
+    for (const s of declared.value[h.id] ?? []) {
+      if (!s.url || !s.open || !live.has(s.name) || seen.has(s.url)) continue
+      seen.add(s.url)
+      out.push({ label: s.name + suffix, url: s.url })
+    }
+    const p = h.runtime?.preview
+    if (p?.kind === 'url' && p.value && !seen.has(p.value) && (h.runtime?.status === 'up' || h.runtime?.status === 'starting')) {
+      seen.add(p.value)
+      out.push({ label: (h.runtime?.impl ?? 'preview') + suffix, url: p.value })
+    }
+  }
+  return out
+})
+const hostOf = (u: string) => u.replace(/^https?:\/\//, '').replace(/\/$/, '')
+
+/** The page in the person's own browser, through the server's preview address when the core is elsewhere. */
+function popOut(): void {
+  const u = page.value?.url
+  if (u && u !== 'about:blank') openLink(u)
+}
+
+/* ── the devtools ──────────────────────────────────────────────────────── */
+
+const devtools = ref(localStorage.getItem('cockpit.devtools.open') === '1')
+watch(devtools, (v) => {
+  localStorage.setItem('cockpit.devtools.open', v ? '1' : '0')
+  if (v) unseen.value = 0
+})
+/** Errors the page logged while the devtools were closed: the toggle says so. */
+const unseen = ref(0)
+let stopErrors: (() => void) | null = null
+watch(
+  key,
+  (k) => {
+    stopErrors?.()
+    stopErrors = null
+    unseen.value = 0
+    if (!k) return
+    stopErrors = onBrowserPush(k, (m) => {
+      if (m.t === 'browser-devtools' && !devtools.value) unseen.value += m.console.filter((l) => l.level === 'error').length
+    })
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => stopErrors?.())
+
+/* ── pointing at an element ────────────────────────────────────────────── */
+
+const picking = ref(false)
+const hover = ref<BrowserHover | null>(null)
+/** The element just picked, outlined a moment so the person sees what went. */
+const flash = ref<BrowserHover | null>(null)
+watch(picking, (v) => {
+  if (!v) hover.value = null
+  else stage.value?.focus()
+})
+watch(open, (v) => {
+  if (!v) picking.value = false
+})
+
+let inspecting = false
+let nextAt: { x: number; y: number } | null = null
+function inspectAt(p: { x: number; y: number }): void {
+  const k = key.value
+  if (!k) return
+  if (inspecting) {
+    nextAt = p
+    return
+  }
+  inspecting = true
+  void client
+    .call('browser.inspect', { key: k, ...p })
+    .then((h) => {
+      if (picking.value) hover.value = h
+    })
+    .catch(() => {})
+    .finally(() => {
+      inspecting = false
+      const n = nextAt
+      nextAt = null
+      if (n && picking.value) inspectAt(n)
+    })
+}
+
+/** A box in the page's pixels, placed over the drawn frame. */
+function boxStyle(b: BrowserHover): Record<string, string> {
+  const v = view.value
+  const s = v.w / v.pw
+  return {
+    left: Math.round(b.x * s) + 'px',
+    top: Math.round(b.y * s) + 'px',
+    width: Math.max(1, Math.round(b.width * s)) + 'px',
+    height: Math.max(1, Math.round(b.height * s)) + 'px',
+  }
+}
+
+async function pickAt(p: { x: number; y: number }, keep: boolean): Promise<void> {
+  const k = key.value
+  if (!k) return
+  const got = await client.call('browser.pick', { key: k, ...p }).catch((e: unknown) => {
+    toast('error', 'Could not read that element', { lines: [e instanceof Error ? e.message : String(e)] })
+    return null
+  })
+  if (!keep) picking.value = false
+  if (!got) return
+  flash.value = { ...got.box, label: got.label }
+  window.setTimeout(() => (flash.value = null), 700)
+  referToAgent(describe(got), 'element', {
+    name: got.label,
+    handle: got.role && got.role !== 'img' ? got.role : got.tag,
+    ...(got.shot ? { shot: got.shot } : {}),
+    ...(got.png ? { preview: 'data:image/png;base64,' + got.png } : {}),
+  })
+}
+
+/** What the agent is told about the element: where, what, how it is styled, its markup. */
+function describe(e: BrowserPicked): string {
+  const lines = [
+    'Page: ' + (e.title ? '"' + e.title + '" ' : '') + e.url + '  (viewport ' + e.viewport.width + '×' + e.viewport.height + ')',
+    'Element: ' + e.label,
+    'Selector: css=' + e.selector,
+  ]
+  if (e.component) lines.push('Component: ' + e.component)
+  lines.push('Box: x ' + e.box.x + ', y ' + e.box.y + ', ' + e.box.width + '×' + e.box.height)
+  if (e.text) lines.push('Text: ' + e.text)
+  const st = Object.entries(e.styles)
+  if (st.length) lines.push('Computed styles:', ...st.map(([k, v]) => '  ' + k + ': ' + v))
+  lines.push('HTML:', e.html)
+  return lines.join('\n')
+}
 </script>
 
 <template>
@@ -323,6 +509,12 @@ const where = computed(() => info.value?.host ?? 'the core\'s machine')
       <button class="icon-btn" :disabled="!open" title="Back" aria-label="Back" @click="go('back')"><ArrowLeft class="sm" /></button>
       <button class="icon-btn" :disabled="!open" title="Forward" aria-label="Forward" @click="go('forward')"><ArrowRight class="sm" /></button>
       <button class="icon-btn" :disabled="!open" title="Reload" aria-label="Reload" @click="go('reload')"><RotateCw class="sm" /></button>
+      <OverflowMenu v-if="targets.length" class="servers" label="Preview a running server">
+        <template #trigger><AppWindow /><ChevronDown class="chev" /></template>
+        <button v-for="t in targets" :key="t.url" @click="go(t.url)">
+          <AppWindow /> {{ t.label }} <span class="kb">{{ hostOf(t.url) }}</span>
+        </button>
+      </OverflowMenu>
       <form class="addr" @submit.prevent="go(address)">
         <Globe class="xs" />
         <input
@@ -362,6 +554,27 @@ const where = computed(() => info.value?.host ?? 'the core\'s machine')
       </div>
       <button
         class="icon-btn"
+        :class="{ on: picking }"
+        :disabled="!open"
+        :title="picking ? 'Stop pointing (Esc)' : 'Point at an element to add it to the conversation (⇧-click to pick several)'"
+        aria-label="Point at an element"
+        @click="picking = !picking"
+      >
+        <SquareDashedMousePointer class="sm" />
+      </button>
+      <button
+        class="icon-btn dt"
+        :class="{ on: devtools }"
+        :title="devtools ? 'Hide the devtools' : 'Console, network and storage' + (unseen ? ' · ' + unseen + ' new error' + (unseen === 1 ? '' : 's') : '')"
+        aria-label="Devtools"
+        @click="devtools = !devtools"
+      >
+        <PanelBottom class="sm" />
+        <i v-if="unseen && !devtools" class="dot" />
+      </button>
+      <button v-if="open" class="icon-btn pop" title="Open in your browser" aria-label="Open in your browser" @click="popOut"><ExternalLink class="sm" /></button>
+      <button
+        class="icon-btn"
         :title="full ? 'Back to the column (Esc)' : 'Almost full screen'"
         :aria-label="full ? 'Back to the column' : 'Almost full screen'"
         @click="toggleFull"
@@ -372,17 +585,24 @@ const where = computed(() => info.value?.host ?? 'the core\'s machine')
     </div>
 
     <div ref="stage" class="stage" tabindex="0" @keydown="onKey">
-      <canvas
-        v-if="open && frame"
-        ref="canvas"
-        class="frame"
-        :style="{ width: view.w + 'px', height: view.h + 'px' }"
-        @mousemove="onMove"
-        @mousedown="onDown"
-        @mouseup="onUp"
-        @wheel="onWheel"
-        @contextmenu.prevent
-      ></canvas>
+      <div v-if="open && frame" class="framebox" :class="{ picking }" :style="{ width: view.w + 'px', height: view.h + 'px' }">
+        <canvas
+          ref="canvas"
+          class="frame"
+          :style="{ width: view.w + 'px', height: view.h + 'px' }"
+          @mousemove="onMove"
+          @mousedown="onDown"
+          @mouseup="onUp"
+          @mouseleave="hover = null"
+          @wheel="onWheel"
+          @contextmenu.prevent
+        ></canvas>
+        <!-- Drawn here, not in the page: the page is never touched by pointing. -->
+        <div v-if="picking && hover" class="hl" :style="boxStyle(hover)">
+          <span class="tag" :class="{ below: hover.y < 24 }">{{ hover.label }}</span>
+        </div>
+        <div v-if="flash" class="hl flash" :style="boxStyle(flash)" />
+      </div>
       <div v-else-if="info && !info.executable" class="empty">
         <Globe />
         <strong>No browser on {{ where }}</strong>
@@ -391,9 +611,15 @@ const where = computed(() => info.value?.host ?? 'the core\'s machine')
       <div v-else-if="!open" class="empty">
         <Globe />
         <strong>No page yet</strong>
-        <span>Type an address, or ask the agent to check its work.</span>
+        <span v-if="!targets.length">Type an address, start a server, or ask the agent to check its work.</span>
+        <div v-else class="targets">
+          <button v-for="t in targets" :key="t.url" class="btn" @click="go(t.url)">
+            <AppWindow /> {{ t.label }} <span class="kb">{{ hostOf(t.url) }}</span>
+          </button>
+        </div>
       </div>
     </div>
+    <BrowserDevtools v-if="devtools" :tab-key="key" :url="page?.url ?? ''" @close="devtools = false" />
   </div>
   </Teleport>
 </template>
@@ -404,6 +630,12 @@ const where = computed(() => info.value?.host ?? 'the core\'s machine')
   flex-direction: column;
   min-height: 0;
   height: 100%;
+  container-type: inline-size;
+}
+/* A narrow column keeps the address readable: the sizes and the pop-out are
+   in the near-full-screen view, which is wide. */
+@container (max-width: 560px) {
+  .ehead .seg, .ehead .pop { display: none; }
 }
 /* Over the whole window, short of its edges: the window is still there, and
    the top margin leaves the traffic lights theirs. */
@@ -434,7 +666,7 @@ const where = computed(() => info.value?.host ?? 'the core\'s machine')
 }
 .addr {
   flex: 1;
-  min-width: 0;
+  min-width: 110px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -488,4 +720,51 @@ const where = computed(() => info.value?.host ?? 'the core\'s machine')
 }
 .stage:focus-visible .frame { box-shadow: 0 0 0 1px var(--accent), var(--shadow-md); }
 .stage .empty { margin: auto; }
+.framebox { position: relative; flex: none; }
+.framebox.picking .frame { cursor: crosshair; }
+.hl {
+  position: absolute;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: 0 0 0 1px var(--accent);
+  border-radius: 2px;
+}
+.hl .tag {
+  position: absolute;
+  left: -1px;
+  bottom: 100%;
+  margin-bottom: 3px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--accent);
+  color: var(--accent-text, #fff);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.hl .tag.below { bottom: auto; top: 100%; margin: 3px 0 0; }
+.hl.flash { animation: picked 0.7s ease-out forwards; }
+@keyframes picked {
+  from { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+  to { background: transparent; box-shadow: 0 0 0 1px transparent; }
+}
+.dt { position: relative; }
+.dt .dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.servers { flex: none; }
+.servers :deep(> button) { gap: 2px; height: 26px; padding: 0 5px; }
+.servers :deep(> button .lucide) { width: 14px; height: 14px; }
+.servers :deep(> button .chev) { width: 11px; height: 11px; }
+.servers :deep(.menu) { left: 0; right: auto; min-width: 240px; }
+.targets .kb { margin-left: auto; padding-left: 12px; color: var(--text-dim); font-family: var(--mono); font-size: 11px; }
+.targets { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; min-width: 240px; }
+.targets .btn { display: flex; align-items: center; gap: 8px; justify-content: flex-start; }
 </style>

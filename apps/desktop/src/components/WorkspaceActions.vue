@@ -1,15 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  AppWindow, ArrowDownToLine, ArrowUpFromLine, ChevronDown, CirclePlay, CircleStop, ExternalLink,
+  AppWindow, ArrowDownToLine, ArrowUpFromLine, ChevronDown, CirclePlay, CircleStop,
   FileCode, Check, GitCommitHorizontal, GitCompareArrows, LoaderCircle, SlidersHorizontal, Terminal, Undo2,
 } from '@lucide/vue'
 import OverflowMenu from './OverflowMenu.vue'
 import {
   activeWorkspace, askCommand, chooseCommand, chooseServer, chosenCommand, chosenServer, client,
   busyVerb, busyWord, gitBusy, guard, openCommit, openDeclarations, requestPlan, runningServers, runtimeBusy, state, stillBusy,
-  pushCount, toggleWorkspaceRuntime, openIn,
-  openLink,
+  pushCount, toggleWorkspaceRuntime, openIn, previewUrl,
 } from '../core/store.js'
 
 /**
@@ -335,9 +334,9 @@ const portOf = (s: Served) => (alive.value.has(s.name) && s.port ? s.port : null
 /** A row's own address, while it answers and is a page. */
 const rowUrl = (s: Served) => (s.url && s.open && alive.value.has(s.name) ? s.url : null)
 
-function openRow(s: Served) {
+function openRow(s: Served, e?: MouseEvent) {
   const url = rowUrl(s)
-  if (url) openLink(url)
+  if (url) void previewUrl(url, !!e?.altKey)
 }
 
 /** One path for the bar and the row alike, so they cannot come to disagree
@@ -353,10 +352,12 @@ async function openIde() {
   await openIn(ws.id, 'ide')
 }
 
-async function openPreview() {
+/** In the Browser tool, beside the servers; ⌥ for the system browser. */
+async function openPreview(e?: MouseEvent) {
+  const url = openable.value
   const ws = w.value
-  if (!ws) return
-  await openIn(ws.id, 'browser')
+  if (!url) return ws ? openIn(ws.id, 'browser') : undefined
+  await previewUrl(url, !!e?.altKey)
 }
 
 async function undo() {
@@ -535,11 +536,11 @@ async function undo() {
         <span class="div" />
         <button
           class="btn ghost half"
-          :title="'Open ' + openable"
-          :aria-label="'Open ' + openable"
+          :title="'Preview ' + openable + ' (⌥ in your browser)'"
+          :aria-label="'Preview ' + openable"
           @click="openPreview"
         >
-          <ExternalLink />
+          <AppWindow />
         </button>
       </div>
 
@@ -576,11 +577,11 @@ async function undo() {
           <span class="div" />
           <button
             class="btn ghost half"
-            :title="'Open ' + openable"
-            :aria-label="'Open ' + openable"
+            :title="'Preview ' + openable + ' (⌥ in your browser)'"
+            :aria-label="'Preview ' + openable"
             @click="openPreview"
           >
-            <ExternalLink />
+            <AppWindow />
           </button>
         </template>
         <span class="div" />
@@ -610,11 +611,11 @@ async function undo() {
             <button
               v-if="rowUrl(s)"
               class="go"
-              :title="'Open ' + rowUrl(s)"
-              :aria-label="'Open ' + rowUrl(s)"
-              @click="openRow(s)"
+              :title="'Preview ' + rowUrl(s) + ' (⌥ in your browser)'"
+              :aria-label="'Preview ' + rowUrl(s)"
+              @click="openRow(s, $event)"
             >
-              <ExternalLink />
+              <AppWindow />
             </button>
           </div>
           <!-- Its own half of the sheet. This menu is about servers, so the way

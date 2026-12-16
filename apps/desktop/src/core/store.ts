@@ -865,7 +865,7 @@ export function onProcOutput(procId: string, fn: (d: string) => void): () => voi
 
 /* ── the agent's browser ─────────────────────────────────────────────────── */
 
-export type BrowserPush = Extract<ServerPush, { t: 'browser-state' | 'browser-frame' }>
+export type BrowserPush = Extract<ServerPush, { t: 'browser-state' | 'browser-frame' | 'browser-devtools' }>
 const browserListeners = new Map<string, Set<(m: BrowserPush) => void>>()
 
 /** Frames and state for one browser tab, while this window watches it. */
@@ -883,11 +883,51 @@ export function onBrowserPush(key: string, fn: (m: BrowserPush) => void): () => 
  * Which browser tab the Browser tool shows: the open conversation's, which is
  * the one its agent drives, or with none open the person's own for the place.
  */
+/**
+ * Something from the Browser tool (a picked element, a console line, a
+ * request), into the reply box as a chip at its caret. The box belongs to the
+ * conversation's column, so the tool only hands it over; the column is
+ * brought back on screen if the review had taken the whole window.
+ */
+type Referral = { text: string; from: QuoteSource; extra: ReferExtra }
+const referralListeners = new Set<(r: Referral) => void>()
+export function onReferral(fn: (r: Referral) => void): () => void {
+  referralListeners.add(fn)
+  return () => referralListeners.delete(fn)
+}
+export function referToAgent(text: string, from: QuoteSource, extra: ReferExtra = {}): void {
+  if (state.view === 'review') setView('split')
+  void nextTick(() => {
+    if (!referralListeners.size) {
+      toast('warn', 'Nowhere to add it', { lines: ['Open a conversation, then add it again.'] })
+      return
+    }
+    for (const fn of referralListeners) fn({ text, from, extra })
+  })
+}
+
 export const browserKey = computed<string | null>(() => {
   const c = openThreadFor(activeAgentScope.value)
   if (c) return c.id
   return activeWorkspace.value ? 'place:' + activeWorkspace.value.id : null
 })
+
+/**
+ * A dev server's page, in the Browser tool: it runs where the servers run
+ * (core `browser.ts`), so `localhost` is theirs even on a server-hosted core,
+ * and it is the page the conversation's agent drives. ⌥ (or `external`) sends
+ * it to the system browser instead, as before.
+ */
+export async function previewUrl(url: string, external = false): Promise<void> {
+  if (external) return openLink(url)
+  goTo('browser')
+  await nextTick()
+  const key = browserKey.value
+  if (!key) return openLink(url)
+  await client.call('browser.navigate', { key, url }).catch((e: unknown) => {
+    toast('error', 'Could not open the preview', { lines: [url, e instanceof Error ? e.message : String(e)] })
+  })
+}
 
 export function onTermData(termId: string, fn: (d: string) => void): () => void {
   const arr = termListeners.get(termId) ?? []
@@ -3722,6 +3762,18 @@ export interface DraftFile {
   pending?: boolean
   /** How a command's run ended, for a `terminal` one; see `terminalRan`. */
   exit?: number
+  /** A picked element's screenshot id in the browser (`quoted: 'element'`). */
+  shot?: string
+  /** A picked element's picture as a data URL, for its chip and tile. */
+  preview?: string
+}
+
+/** What a reference from outside the thread brings besides its text: its name, its chip's word, a picture. */
+export interface ReferExtra {
+  name?: string
+  handle?: string
+  shot?: string
+  preview?: string
 }
 
 /** What the thumbnail's `src` is. Built here so nothing has to be revoked. */
@@ -3891,16 +3943,16 @@ export function isLongPaste(text: string): boolean {
  * and the chip is what lets the sentence point at them. It answers to `ref`,
  * and the engine is told whose words they were rather than handed them as new.
  */
-export function attachText(text: string, quoted?: QuoteSource): DraftFile | null {
+export function attachText(text: string, quoted?: QuoteSource, extra: ReferExtra = {}): DraftFile | null {
   if (agentFiles.value.length >= MAX_FILES) {
     toast('error', MAX_FILES + ' files is the limit for one turn')
     return null
   }
-  const handle = handleFor(quoted ? 'ref' : 'paste', agentFiles.value.map((f) => f.handle))
+  const handle = handleFor(extra.handle || (quoted ? 'ref' : 'paste'), agentFiles.value.map((f) => f.handle))
   const bytes = new TextEncoder().encode(text)
   const f: DraftFile = {
     id: 'df_' + Math.random().toString(36).slice(2, 10),
-    name: handle + '.txt',
+    name: extra.name || handle + '.txt',
     handle,
     mediaType: 'text/plain',
     bytes: bytes.length,
@@ -3908,6 +3960,8 @@ export function attachText(text: string, quoted?: QuoteSource): DraftFile | null
     pasted: true,
     text,
     ...(quoted ? { quoted } : {}),
+    ...(extra.shot ? { shot: extra.shot } : {}),
+    ...(extra.preview ? { preview: extra.preview } : {}),
   }
   agentFiles.value = [...agentFiles.value, f]
   return f
@@ -4137,6 +4191,7 @@ function wire(files: DraftFile[]): AttachmentInput[] {
     data: f.data,
     ...(f.pasted ? { pasted: true } : {}),
     ...(f.pasted && f.quoted ? { quoted: f.quoted } : {}),
+    ...(f.pasted && f.quoted === 'element' && f.shot ? { shot: f.shot } : {}),
   }))
 }
 
