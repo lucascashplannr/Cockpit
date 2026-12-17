@@ -45,6 +45,8 @@ export interface HostInfo {
   coreLog: string
   electron: string
   platform: string
+  /** The Intel build running under Rosetta on Apple Silicon. */
+  intelOnArm?: boolean
 }
 
 /** The end of a log file. `missing` when nothing has written it yet. */
@@ -8809,7 +8811,16 @@ export async function closeTopic(topicId: string, removeWorktrees: boolean): Pro
 
 void host?.info?.().then((i) => {
   state.hostInfo = i
+  if (i.intelOnArm) {
+    toast('warn', 'This is the Intel build of Cockpit', {
+      lines: ['On this Mac, Cockpit-' + i.version + '-arm64.dmg runs it and its browser 2 to 3 times faster'],
+      action: { label: 'Download', run: () => openLink(RELEASES) },
+    })
+  }
 })
+
+/** Where the installers are. */
+export const RELEASES = 'https://github.com/lucascashplannr/Cockpit/releases/latest'
 
 /**
  * The service this window is talking to was started by a different app — in

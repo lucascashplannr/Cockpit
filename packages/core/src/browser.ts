@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname, platform } from 'node:os'
 import { join } from 'node:path'
 import type { BrowserContext, CDPSession, Page, Request } from 'playwright-core'
@@ -178,6 +179,51 @@ function inContainer(): boolean {
   return existsSync('/.dockerenv') || existsSync('/run/.containerenv')
 }
 
+/**
+ * The browser as this Mac's own code, whatever this core is.
+ *
+ * The Intel build of Cockpit runs under Rosetta on Apple Silicon, and a
+ * universal Chromium started from a translated process is given its Intel
+ * half: every page's script then runs translated, two to three times slower.
+ * `arch -arm64` picks the native half; Playwright's pipe passes through it.
+ */
+function nativeOf(exe: string): string {
+  if (process.platform !== 'darwin' || process.arch !== 'x64' || !translated() || !hasArm64(exe)) return exe
+  const sh = join(ROOT, 'native-browser.sh')
+  writeFileSync(sh, `#!/bin/sh\nexec /usr/bin/arch -arm64 '${exe.replaceAll("'", `'\\''`)}' "$@"\n`)
+  chmodSync(sh, 0o755)
+  return sh
+}
+
+/** This process is Intel code running under Rosetta. */
+function translated(): boolean {
+  try {
+    return execFileSync('/usr/sbin/sysctl', ['-in', 'sysctl.proc_translated'], { encoding: 'utf8' }).trim() === '1'
+  } catch {
+    return false
+  }
+}
+
+/** A Mach-O universal binary with an arm64 slice, read from its header. */
+export function hasArm64(exe: string): boolean {
+  let fd: number | undefined
+  try {
+    fd = openSync(exe, 'r')
+    const b = Buffer.alloc(4096)
+    const n = readSync(fd, b, 0, b.length, 0)
+    const magic = b.readUInt32BE(0)
+    if (magic !== 0xcafebabe && magic !== 0xcafebabf) return false
+    const size = magic === 0xcafebabe ? 20 : 32
+    const count = b.readUInt32BE(4)
+    for (let i = 0; i < count && 8 + (i + 1) * size <= n; i++) if (b.readUInt32BE(8 + i * size) === 0x0100000c) return true
+    return false
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
 async function ensureContext(): Promise<BrowserContext> {
   if (context) return context
   if (launching) return launching
@@ -201,7 +247,7 @@ async function ensureContext(): Promise<BrowserContext> {
     // sandbox on a server.
     if (platform() === 'linux' && inContainer()) args.push('--no-sandbox', '--disable-dev-shm-usage')
     const ctx = await chromium.launchPersistentContext(PROFILE, {
-      executablePath: exe,
+      executablePath: nativeOf(exe),
       headless: true,
       viewport: DEFAULT_VIEWPORT,
       // Drawn at 2x: the window that watches is on a Retina screen, and a 1x

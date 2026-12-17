@@ -44,6 +44,12 @@ mac:
     - target: zip
       arch: [arm64, x64]
 
+# Both installers say which Mac they are for. By default the Intel one has no
+# suffix, so `Cockpit-x.y.z.dmg` reads as the one to take, and on Apple Silicon
+# it runs under Rosetta, its browser with it, two to three times slower.
+dmg:
+  artifactName: ${productName}-${version}-${arch}.${ext}
+
 win:
   icon: build/icon.png
   target:

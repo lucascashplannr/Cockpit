@@ -581,6 +581,8 @@ ipcMain.handle('host:info', () => ({
   coreLog: CORE_LOG,
   electron: process.versions.electron,
   platform: process.platform,
+  // The Intel build on Apple Silicon: everything it runs is translated.
+  intelOnArm: app.runningUnderARM64Translation === true,
 }))
 
 ipcMain.handle('host:appLog', (_e, bytes) => {

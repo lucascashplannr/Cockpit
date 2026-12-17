@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Check, ChevronRight, FolderOpen, FolderUp, Laptop, Pencil, Plus, RefreshCw, Server, Trash2 } from '@lucide/vue'
 import { HISTORY_DAYS } from '@cockpit/shared'
 import {
-  coreTarget, forgetServer, hostName, openMove, readLogs, refreshEverything, refreshStatus, remoteCore, restartCore, revealLabel, revealLogs, saveServer,
+  RELEASES, coreTarget, forgetServer, hostName, openLink, openMove, readLogs, refreshEverything, refreshStatus, remoteCore, restartCore, revealLabel, revealLogs, saveServer,
   savedServers, saveSettings, serviceStale, state, useServer,
 } from '../core/store.js'
 import type { LogTail, SavedServer } from '../core/store.js'
@@ -326,6 +326,10 @@ async function reread(): Promise<void> {
           {{ s.version }}, {{ build(s.build) }}. Up {{ since(s.startedAt) }}
           {{ remoteCore ? 'on ' + hostName() : 'on port ' + (s.port ?? h?.port) }}.
         </span>
+        <span v-if="h?.intelOnArm" class="d warn" title="The Apple Silicon build runs it and its browser 2 to 3 times faster">
+          Intel build, running under Rosetta.
+          <a href="#" @click.prevent="openLink(RELEASES)">Get the Apple Silicon one</a>
+        </span>
       </div>
       <button v-if="!reachable && remoteCore && !coreTarget.fromEnv" class="btn" :disabled="hostBusy" @click="switchTo(null)">
         Use this machine
@@ -435,6 +439,7 @@ async function reread(): Promise<void> {
 .t { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
 .d { font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); }
 .d.warn { color: var(--warn); }
+.d a { color: inherit; text-decoration: underline; }
 .grow { flex: 1; }
 .d.bad { color: var(--danger); }
 .row > .head-row { flex: 1; min-width: 0; }
