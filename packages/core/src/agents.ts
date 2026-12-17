@@ -152,13 +152,15 @@ export const DEFAULT_TOOLS = [
  * its own work has taken that decision away. Add, because what goes into the
  * commit is that same decision. When the person asks for any of the three, the
  * agent proposes it on its recap card and Cockpit runs it on their click
- * (`agentGit.ts`).
+ * (`agentGit.ts`). Worktree add, because a worktree on a branch no topic owns
+ * is listed as a topic: an agent's throwaway preview checkout showed up in the
+ * topic list as work the person never started (`gitHook.WORKTREE_REFUSAL`).
  *
  * Refused at the call rather than hidden from the model: it is told no, and
  * the turn carries what it asked for, so the thread can say which line was
  * crossed instead of merely that something was.
  */
-export const DEFAULT_DENY = ['Bash(git push:*)', 'Bash(git commit:*)', 'Bash(git add:*)']
+export const DEFAULT_DENY = ['Bash(git push:*)', 'Bash(git commit:*)', 'Bash(git add:*)', 'Bash(git worktree add:*)']
 
 /**
  * The historical name. `agents.allow` in a manifest is read as the tool set,
@@ -445,6 +447,7 @@ function pathsIn(input: Record<string, unknown>): string[] {
  */
 const SHELL_RULES = [
   'You never run git add, git commit or git push here; when the person asks for one, it goes on your recap card (see "Staging, committing, pushing").',
+  'You never make a git worktree either: a separate checkout is a Topic, which only the person creates. To try or preview something, change the checkout you are in (it can be undone) and run its dev server there.',
   'Bash in this session runs behind a permission check that reads each command before running it.',
   'A command containing command substitution — $(…) or backticks — cannot be read that way and is',
   'refused with "Contains command_substitution". Retrying it with dangerouslyDisableSandbox does not',
