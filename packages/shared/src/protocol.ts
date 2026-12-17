@@ -1471,7 +1471,8 @@ export interface Rpc {
   /** The agent's browser (core browser.ts): which Chromium, and whether it is up. */
   'browser.info': { params: Record<string, never>; result: BrowserInfo }
   /** Start getting `browser-state` / `browser-frame` for a tab, on this socket only. */
-  'browser.watch': { params: { key: string }; result: { ok: true } }
+  /** `lossless`: a window on the core's own machine, sent exact frames while the page moves. */
+  'browser.watch': { params: { key: string; lossless?: boolean }; result: { ok: true } }
   'browser.unwatch': { params: { key: string }; result: { ok: true } }
   /** Open a URL (or back / forward / reload) in a tab, made if there is none. */
   'browser.navigate': { params: { key: string; url: string }; result: BrowserState }

@@ -57,6 +57,8 @@ interface Watcher {
   send(msg: Record<string, unknown>): void
   /** The socket's own backlog: frames are held, not queued, while it is full. */
   backlog(): number
+  /** A window on this machine: the socket is free, so every frame can be exact. */
+  lossless?: boolean
 }
 
 interface Tab {
@@ -644,13 +646,39 @@ const BEHIND = 1_500_000
 async function startCast(t: Tab): Promise<void> {
   if (t.casting || t.page.isClosed()) return
   t.casting = true
+  const c = castOf(t)
+  c.format = formatFor(t)
   try {
     const cdp = await cdpOf(t)
-    await cdp.send('Page.startScreencast', { format: 'jpeg', quality: CAST_QUALITY, maxWidth: 3840, maxHeight: 2400, everyNthFrame: 1 })
+    await cdp.send('Page.startScreencast', {
+      format: c.format,
+      ...(c.format === 'jpeg' ? { quality: CAST_QUALITY } : {}),
+      maxWidth: 3840,
+      maxHeight: 2400,
+      everyNthFrame: 1,
+    })
     sharpen(t)
   } catch {
     t.casting = false
   }
+}
+
+/**
+ * PNG when every window watching is on this machine. A moving page is then as
+ * sharp as a still one, and nothing changes when it stops: no soft frames, no
+ * sharp one landing a moment later. About 700 KB a frame at 2x, which a local
+ * socket and the window's decoder (8 ms) take at 60 a second; a window on a
+ * network gets JPEG and the settle capture.
+ */
+function formatFor(t: Tab): 'png' | 'jpeg' {
+  return t.watchers.size && [...t.watchers].every((w) => w.lossless) ? 'png' : 'jpeg'
+}
+
+/** A window came or went: the cast changes format if the windows now call for another. */
+async function recast(t: Tab): Promise<void> {
+  if (!t.casting || castOf(t).format === formatFor(t)) return
+  await stopCast(t)
+  await startCast(t)
 }
 
 type CastFrame = { data: string; sessionId: number; metadata: { deviceWidth: number; deviceHeight: number } }
@@ -666,14 +694,15 @@ function onFrame(t: Tab, cdp: CDPSession, f: CastFrame): void {
   c.lastCast = f.data
   c.seq++
   clearTimeout(c.settle)
-  c.native ??= jpegWidth(f.data) >= f.metadata.deviceWidth * 1.5
+  c.native ??= frameWidth(f.data) >= f.metadata.deviceWidth * 1.5
   // Pixels seen a moment ago, already taken sharp: a caret blinking in a
   // focused field, a spinner's frames. Sent sharp at once, nothing captured.
   const known = c.sharp.get(f.data)
   const frame = known ?? { t: 'browser-frame', key: t.key, data: f.data, width: Math.round(f.metadata.deviceWidth), height: Math.round(f.metadata.deviceHeight) }
   for (const w of t.watchers) if (w.backlog() < BEHIND) w.send(frame)
   void ackWhenTaken(t, cdp, f.sessionId)
-  if (!known) c.settle = setTimeout(() => sharpen(t), SETTLE_MS)
+  // Exact already: nothing to settle into.
+  if (!known && c.format !== 'png') c.settle = setTimeout(() => sharpen(t), SETTLE_MS)
 }
 
 /** The next frame is made once the window has the last: a slow link gets fewer, never older, frames. */
@@ -694,11 +723,14 @@ interface Cast {
   sharp: Map<string, Record<string, unknown>>
   /** The cast is 2x itself; known from its first frame. */
   native?: boolean
+  format?: 'png' | 'jpeg'
 }
 
-/** A JPEG's width in pixels, read from its frame header near the start; 0 if not found. */
-export function jpegWidth(b64: string): number {
+/** A frame's width in pixels, read from its PNG or JPEG header; 0 if not found. */
+export function frameWidth(b64: string): number {
   const b = Buffer.from(b64.slice(0, 8192), 'base64')
+  // PNG: the signature, then IHDR, whose first field is the width.
+  if (b.length >= 24 && b.readUInt32BE(0) === 0x89504e47) return b.readUInt32BE(16)
   let i = 2
   while (i + 8 < b.length && b[i] === 0xff) {
     const mk = b[i + 1]!
@@ -791,6 +823,7 @@ export function watch(key: string, w: Watcher): () => void {
     t.watchers.add(w)
     t.usedAt = Date.now()
     void startCast(t)
+    void recast(t)
     pushState(t)
     // A frame now, not at the next change: a still page sends none.
     sharpen(t)
@@ -803,6 +836,7 @@ export function watch(key: string, w: Watcher): () => void {
     if (!now) return
     now.watchers.delete(w)
     if (!now.watchers.size) void stopCast(now)
+    else void recast(now)
   }
 }
 

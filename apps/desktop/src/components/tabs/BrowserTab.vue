@@ -5,7 +5,7 @@ import {
   Minimize2, Monitor, PanelBottom, RotateCw, Smartphone, SquareDashedMousePointer, Tablet, X,
 } from '@lucide/vue'
 import type { BrowserHover, BrowserInfo, BrowserInput, BrowserPicked, BrowserState, DeclaredServer, Workspace } from '@cockpit/shared'
-import { browserKey, client, onBrowserPush, openLink, referToAgent, runningServers, state, toast } from '../../core/store.js'
+import { browserKey, client, onBrowserPush, openLink, referToAgent, remoteCore, runningServers, state, toast } from '../../core/store.js'
 import BrowserDevtools from './BrowserDevtools.vue'
 import OverflowMenu from '../OverflowMenu.vue'
 
@@ -134,33 +134,37 @@ function watchKey(k: string | null): void {
       show(m.data, m.width, m.height)
     }
   })
-  void client.call('browser.watch', { key: k }).catch(() => {})
+  // On this machine the socket is free: every frame exact, moving or still.
+  void client.call('browser.watch', { key: k, lossless: !remoteCore }).catch(() => {})
 }
 
 /*
  * Frames come at up to 60 a second while a page scrolls. Each is decoded off
- * the main thread before it is shown, one that is overtaken while decoding is
- * dropped, and it is drawn onto one canvas kept at 2x: 2x JPEG while the page
- * moves, a lossless 2x PNG once it settles.
+ * the main thread (an ImageBitmap: 6 to 8 ms, half what an <img> takes), one
+ * that is overtaken while decoding is dropped, and it is drawn onto one canvas
+ * kept at 2x. PNG throughout when the core is on this machine; over a network,
+ * JPEG while the page moves and one PNG once it settles.
  */
 let asked = 0
 let drawn = 0
-let last: HTMLImageElement | null = null
+let last: ImageBitmap | null = null
 /** Nothing drawn, and a frame of the page before, still decoding, is not drawn after. */
 function clearFrame(): void {
   frame.value = null
+  last?.close()
   last = null
   drawn = ++asked
 }
 function show(data: string, width: number, height: number): void {
   const n = ++asked
-  const im = new Image()
-  // JPEG while the page moves, PNG once it settles.
-  im.src = (data.startsWith('iVBOR') ? 'data:image/png;base64,' : 'data:image/jpeg;base64,') + data
-  im.decode()
-    .then(() => {
-      if (n < drawn) return
+  const bin = atob(data)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  createImageBitmap(new Blob([bytes], { type: data.startsWith('iVBOR') ? 'image/png' : 'image/jpeg' }))
+    .then((im) => {
+      if (n < drawn) return im.close()
       drawn = n
+      if (last !== im) last?.close()
       last = im
       const f = frame.value
       if (!f || f.width !== width || f.height !== height) frame.value = { width, height }
@@ -168,7 +172,7 @@ function show(data: string, width: number, height: number): void {
     })
     .catch(() => {})
 }
-function draw(im: HTMLImageElement): void {
+function draw(im: ImageBitmap): void {
   const c = canvas.value
   const f = frame.value
   if (!c || !f) return
@@ -262,23 +266,37 @@ function at(e: MouseEvent): { x: number; y: number } {
 }
 
 const BUTTONS = ['left', 'middle', 'right'] as const
-let lastMove = 0
 /** The cursor the page shows under the pointer: a hand over a link, a bar over text. */
 const cursor = ref('default')
+/**
+ * The pointer goes to the page once a screen frame, where it is by then, and
+ * never while the last move is unanswered: hover follows the hand without a
+ * queue building up behind it.
+ */
+let moveTo: { x: number; y: number } | null = null
+let moving = false
 function onMove(e: MouseEvent): void {
   if (picking.value) return inspectAt(at(e))
-  // Hover states matter (menus, tooltips), but not at the pointer's full rate.
-  const now = performance.now()
-  if (now - lastMove < 40) return
-  lastMove = now
+  const first = !moveTo
+  moveTo = at(e)
+  if (first && !moving) requestAnimationFrame(sendMove)
+}
+function sendMove(): void {
+  const p = moveTo
   const k = key.value
-  if (!k || !open.value) return
+  moveTo = null
+  if (!p || !k || !open.value) return
+  moving = true
   void client
-    .call('browser.input', { key: k, input: { kind: 'move', ...at(e) } })
+    .call('browser.input', { key: k, input: { kind: 'move', ...p } })
     .then((r) => {
       if (r && r.cursor) cursor.value = r.cursor
     })
     .catch(() => {})
+    .finally(() => {
+      moving = false
+      if (moveTo) requestAnimationFrame(sendMove)
+    })
 }
 function onDown(e: MouseEvent): void {
   stage.value?.focus()

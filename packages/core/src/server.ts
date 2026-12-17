@@ -1712,7 +1712,7 @@ const handlers: Record<string, Handler> = {
   // The agent's browser (browser.ts). A window watches one tab at a time per
   // Browser tool; frames and state come to that socket only.
   'browser.info': (): BrowserInfo => ({ ...browser.info(), host: hostname() }),
-  'browser.watch': (p: { key: string }, ws: WebSocket) => {
+  'browser.watch': (p: { key: string; lossless?: boolean }, ws: WebSocket) => {
     const key = browserKey(p)
     const mine = watchesOf(ws)
     if (mine.has(key)) return { ok: true }
@@ -1721,6 +1721,7 @@ const handlers: Record<string, Handler> = {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
       },
       backlog: () => ws.bufferedAmount,
+      lossless: p.lossless === true,
     })
     mine.set(key, stop)
     return { ok: true }
