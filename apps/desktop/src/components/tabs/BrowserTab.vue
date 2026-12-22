@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AppWindow, ArrowLeft, ArrowRight, Bot, ChevronDown, CircleAlert, Expand, ExternalLink, Globe, Laptop, LoaderCircle, Maximize2,
   Minimize2, Monitor, PanelBottom, RotateCw, Smartphone, SquareDashedMousePointer, Tablet, X,
@@ -128,7 +128,7 @@ function watchKey(k: string | null): void {
     if (m.t === 'browser-state') {
       page.value = m.state
       refitSoon()
-      if (!editing.value) address.value = m.state.url === 'about:blank' ? '' : m.state.url
+      if (!editing.value) address.value = m.state.url === 'about:blank' ? '' : hostOf(m.state.url)
       if (!m.state.open) clearFrame()
     } else if (m.t === 'browser-frame') {
       show(m.data, m.width, m.height)
@@ -449,9 +449,22 @@ const hostOf = (u: string) => u.replace(/^https?:\/\//, '').replace(/\/$/, '')
 
 /** The page in the person's own browser, through the server's preview address when the core is elsewhere. */
 function popOut(): void {
-  const u = page.value?.url
-  if (u && u !== 'about:blank') openLink(u)
+  if (pageUrl.value) openLink(pageUrl.value)
 }
+
+/** The address of a page there is one of. Shown short, edited whole. */
+const pageUrl = computed(() => {
+  const p = page.value
+  return p?.open && p.url && p.url !== 'about:blank' ? p.url : null
+})
+async function editAddress(e: FocusEvent): Promise<void> {
+  editing.value = true
+  if (pageUrl.value) address.value = pageUrl.value
+  await nextTick()
+  ;(e.target as HTMLInputElement).select()
+}
+
+const dims = (s: { width: number; height: number }) => s.width + '×' + s.height
 
 /* ── the devtools ──────────────────────────────────────────────────────── */
 
@@ -462,6 +475,11 @@ watch(devtools, (v) => {
 })
 /** Errors the page logged while the devtools were closed: the toggle says so. */
 const unseen = ref(0)
+const devtoolsTitle = computed(() =>
+  devtools.value
+    ? 'Hide the devtools'
+    : 'Console, network and storage' + (unseen.value ? ' · ' + unseen.value + ' new error' + (unseen.value === 1 ? '' : 's') : ''),
+)
 let stopErrors: (() => void) | null = null
 watch(
   key,
@@ -568,42 +586,52 @@ function describe(e: BrowserPicked): string {
   <Teleport to="body" :disabled="!full">
   <div v-if="full" class="scrim" @click="toggleFull" />
   <div class="browser" :class="{ full }">
+    <!-- What a hand reaches for stays on the bar at every width; the rest is
+         named in the menu, and comes out beside it where there is room. -->
     <div class="ehead">
-      <button class="icon-btn" :disabled="!open" title="Back" aria-label="Back" @click="go('back')"><ArrowLeft class="sm" /></button>
-      <button class="icon-btn" :disabled="!open" title="Forward" aria-label="Forward" @click="go('forward')"><ArrowRight class="sm" /></button>
+      <button class="icon-btn" :disabled="!open" title="Back (⌘[)" aria-label="Back" @click="go('back')"><ArrowLeft class="sm" /></button>
+      <button class="icon-btn roomy" :disabled="!open" title="Forward (⌘])" aria-label="Forward" @click="go('forward')"><ArrowRight class="sm" /></button>
       <button v-if="page?.loading" class="icon-btn" title="Stop loading" aria-label="Stop loading" @click="go('stop')"><X class="sm" /></button>
       <button v-else class="icon-btn" :disabled="!open" title="Reload (⌘R)" aria-label="Reload" @click="go('reload')"><RotateCw class="sm" /></button>
-      <OverflowMenu v-if="targets.length" class="servers" label="Preview a running server">
-        <template #trigger><AppWindow /><ChevronDown class="chev" /></template>
-        <button v-for="t in targets" :key="t.url" @click="go(t.url)">
-          <AppWindow /> {{ t.label }} <span class="kb">{{ hostOf(t.url) }}</span>
+
+      <!-- One field for where the page is: the servers it can go to, the
+           address, and the way out to the person's own browser. -->
+      <div class="addr">
+        <OverflowMenu v-if="targets.length" class="servers" label="Go to a running server">
+          <template #trigger>
+            <LoaderCircle v-if="page?.loading" class="spin" />
+            <CircleAlert v-else-if="page?.error" class="bad" />
+            <AppWindow v-else />
+            <ChevronDown class="chev" />
+          </template>
+          <button v-for="t in targets" :key="t.url" @click="go(t.url)">
+            <AppWindow /> {{ t.label }} <span class="kb">{{ hostOf(t.url) }}</span>
+          </button>
+        </OverflowMenu>
+        <LoaderCircle v-else-if="page?.loading" class="xs spin lead" />
+        <CircleAlert v-else-if="page?.error" class="xs bad lead" />
+        <Globe v-else class="xs lead" />
+        <form @submit.prevent="go(address)">
+          <input
+            ref="addressInput"
+            v-model="address"
+            spellcheck="false"
+            autocomplete="off"
+            :placeholder="'Address on ' + where"
+            :title="[page?.title, pageUrl].filter(Boolean).join('\n') || undefined"
+            @focus="editAddress"
+            @blur="editing = false; address = pageUrl ? hostOf(pageUrl) : address"
+            @keydown.esc="($event.target as HTMLInputElement).blur()"
+          />
+        </form>
+        <button v-if="pageUrl" class="icon-btn pop" title="Open in your browser" aria-label="Open in your browser" @click="popOut">
+          <ExternalLink class="sm" />
         </button>
-      </OverflowMenu>
-      <form class="addr" @submit.prevent="go(address)">
-        <LoaderCircle v-if="page?.loading" class="xs spin" />
-        <CircleAlert v-else-if="page?.error" class="xs bad" />
-        <Globe v-else class="xs" />
-        <input
-          ref="addressInput"
-          v-model="address"
-          spellcheck="false"
-          autocomplete="off"
-          :placeholder="'Address on ' + where"
-          :title="page?.title || undefined"
-          @focus="editing = true; ($event.target as HTMLInputElement).select()"
-          @blur="editing = false; address = page?.url && page.url !== 'about:blank' ? page.url : address"
-          @keydown.esc="($event.target as HTMLInputElement).blur()"
-        />
-      </form>
+      </div>
+
       <span v-if="page?.acting" class="acting" title="The agent is using this page"><Bot class="sm" /></span>
-      <div class="seg" role="group" aria-label="Page size">
-        <button
-          :class="{ on: size === 'fit' }"
-          :disabled="!open"
-          :title="'Fit this space · ' + fitSize.width + '×' + fitSize.height"
-          aria-label="Fit"
-          @click="fit"
-        >
+      <div class="seg roomy" role="group" aria-label="Page size">
+        <button :class="{ on: size === 'fit' }" :disabled="!open" :title="'Fit this space · ' + dims(fitSize)" aria-label="Fit" @click="fit">
           <Expand />
         </button>
         <button
@@ -611,13 +639,12 @@ function describe(e: BrowserPicked): string {
           :key="s.id"
           :class="{ on: size === s.id }"
           :disabled="!open"
-          :title="s.label + ' · ' + s.width + '×' + s.height"
+          :title="s.label + ' · ' + dims(s)"
           :aria-label="s.label"
           @click="resize(s)"
         >
           <component :is="s.icon" />
         </button>
-
       </div>
       <button
         class="icon-btn"
@@ -629,26 +656,35 @@ function describe(e: BrowserPicked): string {
       >
         <SquareDashedMousePointer class="sm" />
       </button>
-      <button
-        class="icon-btn dt"
-        :class="{ on: devtools }"
-        :title="devtools ? 'Hide the devtools' : 'Console, network and storage' + (unseen ? ' · ' + unseen + ' new error' + (unseen === 1 ? '' : 's') : '')"
-        aria-label="Devtools"
-        @click="devtools = !devtools"
-      >
+      <button class="icon-btn dt roomy" :class="{ on: devtools }" :title="devtoolsTitle" aria-label="Devtools" @click="devtools = !devtools">
         <PanelBottom class="sm" />
         <i v-if="unseen && !devtools" class="dot" />
       </button>
-      <button v-if="open" class="icon-btn pop" title="Open in your browser" aria-label="Open in your browser" @click="popOut"><ExternalLink class="sm" /></button>
-      <button
-        class="icon-btn"
-        :title="full ? 'Back to the column (Esc)' : 'Almost full screen'"
-        :aria-label="full ? 'Back to the column' : 'Almost full screen'"
-        @click="toggleFull"
-      >
-        <component :is="full ? Minimize2 : Maximize2" class="sm" />
+      <!-- The way back stays out while it is lifted over the window. -->
+      <button v-if="full" class="icon-btn" title="Back to the column (Esc)" aria-label="Back to the column" @click="toggleFull">
+        <Minimize2 class="sm" />
       </button>
-      <button v-if="open" class="icon-btn" title="Close this page" aria-label="Close this page" @click="closePage"><X class="sm" /></button>
+      <span class="rest">
+        <OverflowMenu label="Page size, devtools and more">
+          <button class="tight" :disabled="!open" @click="go('forward')"><ArrowRight /> Forward <span class="kb">⌘]</span></button>
+          <span class="rule tight" />
+          <button class="tight" :class="{ sel: size === 'fit' }" :disabled="!open" @click="fit">
+            <Expand /> Fit this space <span class="kb">{{ dims(fitSize) }}</span>
+          </button>
+          <button v-for="s in SIZES" :key="s.id" class="tight" :class="{ sel: size === s.id }" :disabled="!open" @click="resize(s)">
+            <component :is="s.icon" /> {{ s.label }} <span class="kb">{{ dims(s) }}</span>
+          </button>
+          <span class="rule tight" />
+          <button class="tight" :title="devtoolsTitle" @click="devtools = !devtools">
+            <PanelBottom /> {{ devtools ? 'Hide the devtools' : 'Devtools' }}
+            <span v-if="unseen && !devtools" class="kb bad">{{ unseen }} error{{ unseen === 1 ? '' : 's' }}</span>
+          </button>
+          <button v-if="!full" @click="toggleFull"><Maximize2 /> Almost full screen</button>
+          <span class="rule" :class="{ tight: full }" />
+          <button :disabled="!open" @click="closePage"><X /> Close this page</button>
+        </OverflowMenu>
+        <i v-if="unseen && !devtools" class="dot tight" />
+      </span>
     </div>
 
     <div ref="stage" class="stage" tabindex="0" @keydown="onKey">
@@ -705,11 +741,6 @@ function describe(e: BrowserPicked): string {
   height: 100%;
   container-type: inline-size;
 }
-/* A narrow column keeps the address readable: the sizes and the pop-out are
-   in the near-full-screen view, which is wide. */
-@container (max-width: 560px) {
-  .ehead .seg, .ehead .pop { display: none; }
-}
 /* Over the whole window, short of its edges: the window is still there, and
    the top margin leaves the traffic lights theirs. */
 .browser.full {
@@ -739,28 +770,30 @@ function describe(e: BrowserPicked): string {
 }
 .addr {
   flex: 1;
-  min-width: 110px;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
+  height: 28px;
   margin: 0 4px;
-  padding: 0 8px;
   border-radius: var(--radius-sm);
   background: var(--bg-sunken);
   color: var(--text-dim);
 }
+.addr:has(input:focus) { box-shadow: 0 0 0 1px var(--accent); }
+.addr .lead { flex: none; margin-left: 8px; }
+.addr form { flex: 1; min-width: 0; display: flex; }
 .addr input {
   flex: 1;
   min-width: 0;
+  height: 28px;
   border: 0;
   background: none;
   outline: none;
-  padding: 0;
+  padding: 0 6px;
   font-size: var(--fs-xs);
+  text-overflow: ellipsis;
   color: var(--text);
 }
-.addr:focus-within { box-shadow: 0 0 0 1px var(--accent); }
 .acting {
   flex: none;
   display: inline-flex;
@@ -840,8 +873,16 @@ function describe(e: BrowserPicked): string {
   from { background: color-mix(in srgb, var(--accent) 35%, transparent); }
   to { background: transparent; box-shadow: 0 0 0 1px transparent; }
 }
+/* Out on the bar where there is room, in the menu where there is not:
+   never in both. */
+@container (min-width: 561px) { .ehead .tight { display: none; } }
+@container (max-width: 560px) { .ehead .roomy { display: none; } }
+.rest { position: relative; flex: none; }
+.rest .sel, .rest .sel .lucide { color: var(--accent); }
+.rest .kb.bad { color: var(--danger); }
 .dt { position: relative; }
-.dt .dot {
+.dt .dot, .rest .dot {
+  pointer-events: none;
   position: absolute;
   top: 4px;
   right: 4px;
@@ -851,7 +892,7 @@ function describe(e: BrowserPicked): string {
   background: var(--danger);
 }
 .servers { flex: none; }
-.servers :deep(> button) { gap: 2px; height: 26px; padding: 0 5px; }
+.servers :deep(> button) { gap: 2px; height: 28px; padding: 0 4px 0 7px; border-color: transparent; background: none; box-shadow: none; }
 .servers :deep(> button .lucide) { width: 14px; height: 14px; }
 .servers :deep(> button .chev) { width: 11px; height: 11px; }
 .servers :deep(.menu) { left: 0; right: auto; min-width: 240px; }

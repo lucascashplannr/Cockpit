@@ -297,6 +297,45 @@ export function stopLabelled(workspaceId: string, names: string[]): number {
   return n
 }
 
+/** How long a server has to leave on SIGTERM, and then on SIGKILL. */
+const TERM_GRACE_MS = 5_000
+const KILL_GRACE_MS = 1_000
+
+/** What a stop is about to end: taken before it, for `gone` to wait on. */
+export function targetsOf(workspaceId: string, names?: string[]): { id: string; pid: number | null }[] {
+  return listForWorkspace(workspaceId)
+    .filter((p) => !names?.length || names.includes(p.label))
+    .map((p) => ({ id: p.id, pid: p.pid }))
+}
+
+/**
+ * §8 — resolves once these processes, and everything under them, have ended.
+ *
+ * SIGTERM only asks. A stop that answered on the line after it had the next
+ * probe find the server still there and call it running, so the switch stayed
+ * on "Stop" until it was pressed again. What ignores the asking is killed.
+ */
+export async function gone(targets: { id: string; pid: number | null }[]): Promise<boolean> {
+  const left = () => targets.filter((t) => live.has(t.id) || groupAlive(t.pid))
+  const wait = async (ms: number): Promise<boolean> => {
+    const until = Date.now() + ms
+    while (left().length) {
+      if (Date.now() >= until) return false
+      await new Promise((r) => setTimeout(r, 40))
+    }
+    return true
+  }
+  if (await wait(TERM_GRACE_MS)) return true
+  for (const t of left()) killTree(t.pid ?? undefined, 'SIGKILL')
+  return wait(KILL_GRACE_MS)
+}
+
+/** The wrapper may leave first: the group is alive while the server under it is. */
+function groupAlive(pid: number | null): boolean {
+  if (!pid) return false
+  return isAlive(process.platform === 'win32' ? pid : -pid)
+}
+
 /**
  * The labels this workspace has a live process for.
  *
@@ -335,7 +374,7 @@ function stopAdopted(ids: string[]): number {
   return n
 }
 
-function killTree(pid: number | undefined): void {
+function killTree(pid: number | undefined, signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM'): void {
   if (!pid) return
   if (process.platform === 'win32') {
     // No process groups here, and the pid is `cmd.exe` wrapping `npm` wrapping
@@ -350,10 +389,10 @@ function killTree(pid: number | undefined): void {
   try {
     // Negative pid targets the detached process group, so a `npm run dev`
     // wrapper does not leave the real server behind.
-    process.kill(-pid, 'SIGTERM')
+    process.kill(-pid, signal)
   } catch {
     try {
-      process.kill(pid, 'SIGTERM')
+      process.kill(pid, signal)
     } catch {
       /* already gone */
     }

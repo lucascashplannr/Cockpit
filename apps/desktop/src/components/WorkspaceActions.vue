@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  AppWindow, ArrowDownToLine, ArrowUpFromLine, ChevronDown, CirclePlay, CircleStop,
-  FileCode, Check, GitCommitHorizontal, GitCompareArrows, LoaderCircle, SlidersHorizontal, Terminal, Undo2,
+  ArrowDownToLine, ArrowUpFromLine, ChevronDown, CirclePlay, CircleStop,
+  ExternalLink, FileCode, Check, GitCommitHorizontal, GitCompareArrows, Globe, LoaderCircle, SlidersHorizontal, Terminal, Undo2,
 } from '@lucide/vue'
 import OverflowMenu from './OverflowMenu.vue'
+import ServerLinks from './ServerLinks.vue'
 import {
   activeWorkspace, askCommand, chooseCommand, chooseServer, chosenCommand, chosenServer, client,
   busyVerb, busyWord, gitBusy, guard, openCommit, openDeclarations, requestPlan, runningServers, runtimeBusy, state, stillBusy,
-  pushCount, toggleWorkspaceRuntime, openIn, previewUrl,
+  pushCount, toggleWorkspaceRuntime, openIn, openLink, previewUrl,
 } from '../core/store.js'
 
 /**
@@ -334,11 +335,6 @@ const portOf = (s: Served) => (alive.value.has(s.name) && s.port ? s.port : null
 /** A row's own address, while it answers and is a page. */
 const rowUrl = (s: Served) => (s.url && s.open && alive.value.has(s.name) ? s.url : null)
 
-function openRow(s: Served, e?: MouseEvent) {
-  const url = rowUrl(s)
-  if (url) void previewUrl(url, !!e?.altKey)
-}
-
 /** One path for the bar and the row alike, so they cannot come to disagree
  *  about what starting a server means or what to say when it fails. */
 async function toggleRuntime() {
@@ -350,14 +346,6 @@ async function openIde() {
   const ws = w.value
   if (!ws) return
   await openIn(ws.id, 'ide')
-}
-
-/** In the Browser tool, beside the servers; ⌥ for the system browser. */
-async function openPreview(e?: MouseEvent) {
-  const url = openable.value
-  const ws = w.value
-  if (!url) return ws ? openIn(ws.id, 'browser') : undefined
-  await previewUrl(url, !!e?.altKey)
 }
 
 async function undo() {
@@ -470,9 +458,10 @@ async function undo() {
         </button>
         <span class="rule" />
       </template>
-      <button v-if="preview && preview.kind === 'url'" @click="openPreview">
-        <AppWindow /> Open the preview
-      </button>
+      <template v-if="openable">
+        <button @click="openLink(openable)"><ExternalLink /> Open in your browser</button>
+        <button @click="previewUrl(openable)"><Globe /> Open in the Browser tool</button>
+      </template>
       <button v-if="!w?.remote" @click="openIde">
         <FileCode /> Open in the editor <span class="kb">O</span>
       </button>
@@ -534,14 +523,7 @@ async function undo() {
           <span class="vl">{{ switchLabel }}</span>
         </button>
         <span class="div" />
-        <button
-          class="btn ghost half"
-          :title="'Preview ' + openable + ' (⌥ in your browser)'"
-          :aria-label="'Preview ' + openable"
-          @click="openPreview"
-        >
-          <AppWindow />
-        </button>
+        <ServerLinks :url="openable!" />
       </div>
 
       <!-- §8 — and the split one wherever the servers have names.
@@ -575,14 +557,7 @@ async function undo() {
              output rather than the address it printed. -->
         <template v-if="openable">
           <span class="div" />
-          <button
-            class="btn ghost half"
-            :title="'Preview ' + openable + ' (⌥ in your browser)'"
-            :aria-label="'Preview ' + openable"
-            @click="openPreview"
-          >
-            <AppWindow />
-          </button>
+          <ServerLinks :url="openable" />
         </template>
         <span class="div" />
         <OverflowMenu class="pick" label="Pick what this switch starts" :disabled="busy || !!pending">
@@ -608,15 +583,7 @@ async function undo() {
               <Check v-if="target === s.name" class="tick" aria-label="on the button" />
             </button>
             <!-- Where it answers, on its own row — the topic's menu does the same. -->
-            <button
-              v-if="rowUrl(s)"
-              class="go"
-              :title="'Preview ' + rowUrl(s) + ' (⌥ in your browser)'"
-              :aria-label="'Preview ' + rowUrl(s)"
-              @click="openRow(s, $event)"
-            >
-              <AppWindow />
-            </button>
+            <ServerLinks v-if="rowUrl(s)" :url="rowUrl(s)!" />
           </div>
           <!-- Its own half of the sheet. This menu is about servers, so the way
                out of it is about servers: the commands were a second list to
@@ -732,8 +699,6 @@ async function undo() {
 
 /* The way to the address, as a half of the switch's chip: a glyph, no word.
    Last in the chip when there is no list after it, so it rounds that end. */
-.verbs .split .btn.half { padding: 0 6px; }
-.verbs .split .btn.half:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 
 /* ── the split Run (§8) ──────────────────────────────────────────────
  *
@@ -833,9 +798,6 @@ async function undo() {
 /* A server row is the pick and, while it serves a page, the way to it. */
 .srow { display: flex; align-items: center; gap: 1px; }
 .srow .one { flex: 1; min-width: 0; }
-.menu .srow .go { flex: none; padding: 0 7px; color: var(--text-dim); }
-.menu .srow .go:hover { color: var(--text); }
-.menu .srow .go .lucide { width: 13px; height: 13px; }
 .pt { margin-left: -4px; font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 
 /* Where a project-level command runs, at the right edge of its own row. The

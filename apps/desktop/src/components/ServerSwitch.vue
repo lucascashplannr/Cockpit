@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { AppWindow, ChevronDown, LoaderCircle, Play, SlidersHorizontal, Zap } from '@lucide/vue'
+import { ChevronDown, LoaderCircle, Play, SlidersHorizontal, Zap } from '@lucide/vue'
 import type { DeclaredServer, Topic, Workspace } from '@cockpit/shared'
 import DialogShell from './DialogShell.vue'
 import OverflowMenu from './OverflowMenu.vue'
+import ServerLinks from './ServerLinks.vue'
 import {
   client, guard, refreshCommands, runningServers, runtimeBusy, startTopic, state, stopTopic, switchWorkspaces, toast,
-  toggleWorkspaceRuntime, openIn,
-  previewUrl,
+  toggleWorkspaceRuntime,
 } from '../core/store.js'
 
 /**
@@ -134,21 +134,8 @@ const opener = computed(() => {
 })
 const openable = computed(() => urlOf(opener.value))
 
-/** In the Browser tool, beside the servers; ⌥ for the system browser. */
-async function openPreview(e?: MouseEvent) {
-  const w = opener.value
-  const url = openable.value
-  if (url) await previewUrl(url, !!e?.altKey)
-  else if (w) await openIn(w.id, 'browser')
-}
-
 /** A row's own address, while it answers and is a page. */
 const rowUrl = (s: Row) => (s.url && s.open && isAlive(s) ? s.url : null)
-
-function openRow(s: Row, e?: MouseEvent) {
-  const url = rowUrl(s)
-  if (url) void previewUrl(url, !!e?.altKey)
-}
 
 function noteOf(s: Row): string {
   if (s.unresolved.length) return 'nothing named ' + s.unresolved.map((u) => '{{' + u + '}}').join(', ')
@@ -192,14 +179,7 @@ const startSheet = ref(false)
     </button>
     <template v-if="openable">
       <span class="div" />
-      <button
-        class="btn ghost half"
-        :title="'Preview ' + openable + ' (⌥ in your browser)'"
-        :aria-label="'Preview ' + openable"
-        @click="openPreview"
-      >
-        <AppWindow />
-      </button>
+      <ServerLinks :url="openable" />
     </template>
     <template v-if="servers.length">
       <span class="div" />
@@ -224,15 +204,7 @@ const startSheet = ref(false)
             <span v-if="s.inStart" class="auto" title="Starts with Start all"><Zap aria-label="starts with Start all" /></span>
             <span v-if="noteOf(s)" class="sc">{{ noteOf(s) }}</span>
           </button>
-          <button
-            v-if="rowUrl(s)"
-            class="go"
-            :title="'Preview ' + rowUrl(s) + ' (⌥ in your browser)'"
-            :aria-label="'Preview ' + rowUrl(s)"
-            @click="openRow(s, $event)"
-          >
-            <AppWindow />
-          </button>
+          <ServerLinks v-if="rowUrl(s)" :url="rowUrl(s)!" />
         </div>
         <span class="rule" />
         <button @click="startSheet = true"><SlidersHorizontal /> Start all settings</button>
@@ -295,8 +267,6 @@ const startSheet = ref(false)
 .srv.btn.solo:hover:not(:disabled) { background: var(--hover); }
 .split :deep(.btn) { border-radius: 0; }
 .split .btn.run { padding: 0 6px 0 8px; border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
-.split .btn.half { padding: 0 6px; }
-.split .btn.half:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .split .div { flex: none; width: 1px; height: 12px; background: var(--line); }
 .split :deep(.pick .btn) { padding: 0 4px; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .split :deep(.pick .lucide) { width: 13px; height: 13px; }
@@ -319,9 +289,6 @@ const startSheet = ref(false)
 .srow { display: flex; align-items: center; gap: 1px; }
 .srow .one { flex: 1; min-width: 0; }
 .menu .srow .one .spin { width: var(--ic-sm); height: var(--ic-sm); color: var(--accent); }
-.menu .srow .go { flex: none; padding: 0 7px; color: var(--text-dim); }
-.menu .srow .go:hover { color: var(--text); }
-.menu .srow .go .lucide { width: 13px; height: 13px; }
 .pt { margin-left: -4px; font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .sc { margin-left: auto; padding-left: 14px; font-size: 11px; color: var(--text-dim); }
 

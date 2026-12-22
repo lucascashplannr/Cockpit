@@ -666,12 +666,15 @@ export async function stop(topicId: string): Promise<{ ok: boolean; detail: stri
   const f = store.get(topicId)
   if (!f) throw new Error('unknown topic: ' + topicId)
 
-  const details: string[] = []
-  for (const w of workspacesOf(topicId).filter((x) => x.runtime)) {
-    const res = await runtime.down(w)
-    details.push(w.name + ': ' + res.detail)
-    await registry.probeWorkspace(w.id)
-  }
+  // Together: each waits for its servers to end, and one slow to leave should
+  // not hold up asking the others.
+  const details = await Promise.all(
+    workspacesOf(topicId).filter((x) => x.runtime).map(async (w) => {
+      const res = await runtime.down(w)
+      await registry.probeWorkspace(w.id)
+      return w.name + ': ' + res.detail
+    }),
+  )
   store.patch(topicId, (x) => {
     x.state = 'stopped'
   })

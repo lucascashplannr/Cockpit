@@ -920,11 +920,10 @@ export const browserKey = computed<string | null>(() => {
 /**
  * A dev server's page, in the Browser tool: it runs where the servers run
  * (core `browser.ts`), so `localhost` is theirs even on a server-hosted core,
- * and it is the page the conversation's agent drives. ⌥ (or `external`) sends
- * it to the system browser instead, as before.
+ * and it is the page the conversation's agent drives. The system browser is
+ * `openLink`, on the button beside it (ServerLinks).
  */
-export async function previewUrl(url: string, external = false): Promise<void> {
-  if (external) return openLink(url)
+export async function previewUrl(url: string): Promise<void> {
   goTo('browser')
   await nextTick()
   const key = browserKey.value

@@ -852,12 +852,15 @@ export function clearLogs(ws: Workspace) {
 export async function down(ws: Workspace, names?: string[]) {
   const rt = runtimeFor(ws)
   if (!rt) return { ok: false, detail: 'no runtime for this workspace' }
-  const res = await rt.down(ws, names)
+  const going = sup.targetsOf(ws.id, names)
+  let res = await rt.down(ws, names)
   // The sweep behind the runtime's own `down` exists because a runtime may
   // detach what it started; narrowed with `names`, so stopping one server no
   // longer takes the rest of the workspace down with it.
   if (names?.length) sup.stopLabelled(ws.id, names)
   else sup.stopWorkspace(ws.id)
+  // Answered once they have ended, so the probe that follows sees them gone.
+  if (!(await sup.gone(going))) res = { ok: false, detail: 'some servers of ' + ws.name + ' would not stop' }
   append({
     type: 'runtime.down',
     workspaceId: ws.id,
