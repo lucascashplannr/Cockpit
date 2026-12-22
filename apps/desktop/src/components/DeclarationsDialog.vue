@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { ArrowLeft, Check, FolderOpen, Pencil, Plus, Server, SlidersHorizontal, Terminal, Trash2, X } from '@lucide/vue'
+import { ArrowLeft, Check, FolderOpen, Pencil, Plus, Server, SlidersHorizontal, Terminal, Trash2, X, Zap } from '@lucide/vue'
 import DialogShell from './DialogShell.vue'
-import type { Declaration } from '@cockpit/shared'
+import StartAllDialog from './StartAllDialog.vue'
+import type { Declaration, GuessedServer } from '@cockpit/shared'
 import {
   askDeleteDeclaration, askForgetGuess, closeDeclarations, loadDeclarations, saveDeclaration, state,
 } from '../core/store.js'
@@ -87,7 +88,6 @@ const title = computed(() => {
 const inScope = (kind: Declaration['kind']) =>
   (d.value?.declarations ?? []).filter((x) => x.kind === kind && x.repo === scope.value)
 
-const servers = computed(() => inScope('server'))
 const commands = computed(() => inScope('command'))
 
 /**
@@ -98,13 +98,35 @@ const commands = computed(() => inScope('command'))
  * the whole complaint. Confirm opens the form on the equivalent declaration —
  * the line is read before it is written; Delete stops the guessing.
  */
-const guess = computed(() => (d.value?.guesses ?? []).find((g) => g.repo === scope.value) ?? null)
+const guessIn = (repo: string) => (d.value?.guesses ?? []).find((g) => g.repo === repo) ?? null
+
+/**
+ * Opened on no repository in particular: the servers of the whole project, by
+ * where they run. A new one says where it goes in the form.
+ */
+const whole = computed(() => !locked.value && section.value === 'server')
+const groups = computed(() =>
+  scopes.value
+    .filter((s) => whole.value || s.repo === scope.value)
+    .map((s) => ({
+      ...s,
+      servers: (d.value?.declarations ?? []).filter((x) => x.kind === 'server' && x.repo === s.repo),
+      guess: guessIn(s.repo),
+    }))
+    .filter((g) => g.servers.length || g.guess),
+)
+
+/**
+ * The sheet of servers alone, which also leads to Start all's own sheet: what
+ * a server is belongs to its repository, what Start all starts is a selection
+ * over the project.
+ */
+const serversOnly = computed(() => section.value === 'server')
 /** Is the confirmed draft the form is holding: saving it is what confirms. */
 const confirming = ref(false)
 
-function confirmGuess(): void {
-  const g = guess.value
-  if (!g?.draft) return
+function confirmGuess(g: GuessedServer): void {
+  if (!g.draft) return
   void edit(null, 'server', g.draft)
   confirming.value = true
 }
@@ -143,7 +165,6 @@ function lineOf(x: Declaration): string {
 
 /** Only the surprising half is worth a chip; the default is silence. */
 function tagOf(x: Declaration): string {
-  if (x.kind === 'server') return x.inStart ? '' : 'not on Start'
   if (x.ask.length) return 'asks ' + x.ask.length
   return x.confirm ? 'confirms' : ''
 }
@@ -206,7 +227,8 @@ function stepBack(): void {
 
 /** Escape peels one layer, as it does everywhere else in the window. */
 function dismiss(): void {
-  if (editing.value) back()
+  if (state.declareStart) state.declareStart = false
+  else if (editing.value) back()
   else if (fromProject.value) toProject()
   else close()
 }
@@ -332,7 +354,7 @@ onMounted(() => {
              folder, and the folder is the part that surprises people — unless
              the way in already chose it, and then showing the choice again is
              offering to undo the click that got you here. -->
-        <div v-if="!locked" class="scopes">
+        <div v-if="!locked && !whole" class="scopes">
           <button
             v-for="s in scopes"
             :key="s.repo"
@@ -348,7 +370,7 @@ onMounted(() => {
              It was a bare `…/Init/Init` at the top of the sheet — the loudest
              thing above the list and an answer to a question nobody could
              tell it was answering. -->
-        <p class="where" :title="folderOf">
+        <p v-if="!whole" class="where" :title="folderOf">
           <FolderOpen class="sm" />
           <span class="wl">Runs in</span>
           <code class="mono">{{ folderShort }}</code>
@@ -362,31 +384,32 @@ onMounted(() => {
           <!-- One card per declaration, and the row itself is not a target:
                editing and deleting are both buttons, so there is no part of
                this that does something without saying which thing. -->
-          <div v-if="servers.length || guess" class="rows">
+          <template v-for="g in groups" :key="g.repo">
+          <h3 v-if="whole" class="where" :title="g.path"><FolderOpen class="sm" /> {{ g.repo || g.label }}</h3>
+          <div class="rows">
             <!-- What Start runs here today, guessed: dashed, because nothing
                  has been written down, and with the file it was read from. -->
-            <div v-if="guess" class="row guessed">
+            <div v-if="g.guess" class="row guessed">
               <span class="chip warn">guessed</span>
-              <code class="mono line" :title="'Read from ' + guess.from">{{ guess.line }}</code>
-              <span class="gfrom">from {{ guess.from }}</span>
+              <code class="mono line" :title="'Read from ' + g.guess.from">{{ g.guess.line }}</code>
+              <span class="gfrom">from {{ g.guess.from }}</span>
               <span class="acts">
                 <button
-                  v-if="guess.draft"
+                  v-if="g.guess.draft"
                   class="btn ghost gok"
                   title="Write it down as a server — you see the line before it is saved"
-                  @click="confirmGuess"
+                  @click="confirmGuess(g.guess)"
                 >
                   <Check class="sm" /> Confirm
                 </button>
-                <button class="icon-btn del" title="Delete the guess — no more Start here until one is declared" @click="askForgetGuess(guess)">
+                <button class="icon-btn del" title="Delete the guess — no more Start here until one is declared" @click="askForgetGuess(g.guess)">
                   <Trash2 class="sm" />
                 </button>
               </span>
             </div>
-            <div v-for="x in servers" :key="x.name" class="row">
+            <div v-for="x in g.servers" :key="x.name" class="row">
               <span class="nm">{{ x.name }}</span>
               <code class="mono line">{{ lineOf(x) }}</code>
-              <span v-if="tagOf(x)" class="chip">{{ tagOf(x) }}</span>
               <span class="acts">
                 <button class="icon-btn" :title="'Edit ' + x.name" @click="edit(x)">
                   <Pencil class="sm" />
@@ -397,7 +420,8 @@ onMounted(() => {
               </span>
             </div>
           </div>
-          <p v-else class="none">Nothing declared here yet. A server is something that stays up.</p>
+          </template>
+          <p v-if="!groups.length" class="none">Nothing declared here yet. A server is something that stays up.</p>
           <button class="btn ghost addb" @click="edit(null, 'server')">
             <Plus class="sm" /> Add a server
           </button>
@@ -493,9 +517,10 @@ onMounted(() => {
             <button class="btn ghost addb" @click="addPair('env')"><Plus class="sm" /> Add a variable</button>
           </div>
 
-          <label class="opt">
+          <!-- In Start all's own sheet where that is one click away; here only in the sheet of everything. -->
+          <label v-if="!serversOnly" class="opt">
             <input v-model="editing.inStart" type="checkbox" />
-            <span class="lab">Start it with one click</span>
+            <span class="lab">Starts with Start all</span>
           </label>
           <label v-if="editing.url.trim()" class="opt" title="Off for an API: the address is still used to check it and to wire other servers">
             <input v-model="editing.open" type="checkbox" />
@@ -560,6 +585,9 @@ onMounted(() => {
       >
         <Trash2 class="sm" /> Delete
       </button>
+      <button v-if="!editing && serversOnly" class="btn ghost start" @click="state.declareStart = true">
+        <Zap class="sm" /> Start all settings
+      </button>
       <span class="grow" />
       <template v-if="editing">
         <button class="btn ghost" @click="back">Cancel</button>
@@ -570,6 +598,7 @@ onMounted(() => {
       <button v-else class="btn ghost" @click="fromProject ? toProject() : close()">Done</button>
     </template>
   </DialogShell>
+  <StartAllDialog v-if="state.declareOpen && state.declareStart && state.declareProjectId" :project-id="state.declareProjectId" />
 </template>
 
 <style scoped>
@@ -808,5 +837,6 @@ h3 .lucide { width: 13px; height: 13px; }
    target. Unscoped it shrank the thing it was meant to enlarge. */
 .del { color: var(--text-dim); }
 .del:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
+.btn.start .lucide,
 .btn.del .lucide { width: 13px; height: 13px; }
 </style>

@@ -604,6 +604,8 @@ export const state = reactive({
    * sheet is a step into them, so it leads with a way back instead of an icon.
    */
   declareFromProject: false,
+  /** Start all's own sheet, over the one of servers. */
+  declareStart: false,
   declarations: null as Declarations | null,
   /** The project `declarations` were read for — two sheets can ask for two. */
   declarationsFor: null as string | null,
@@ -5447,6 +5449,7 @@ export function openDeclarations(
   state.declareSection = section ?? null
   state.declareProjectId = projectId
   state.declareFromProject = false
+  state.declareStart = false
   state.declareOpen = true
   void loadDeclarations()
 }
@@ -5465,6 +5468,7 @@ export function openProjectDeclarations(projectId: string): void {
 export function closeDeclarations(back = false): void {
   if (state.declareFromProject && !back) state.editingProjectId = null
   state.declareOpen = false
+  state.declareStart = false
   state.declareSection = null
   state.declareProjectId = null
   state.declareFromProject = false

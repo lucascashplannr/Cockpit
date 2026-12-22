@@ -2,18 +2,18 @@
 import { computed, ref, watch } from 'vue'
 import { ChevronDown, LoaderCircle, Play, SlidersHorizontal, Zap } from '@lucide/vue'
 import type { DeclaredServer, Topic, Workspace } from '@cockpit/shared'
-import DialogShell from './DialogShell.vue'
 import OverflowMenu from './OverflowMenu.vue'
 import ServerLinks from './ServerLinks.vue'
+import ServerOpen from './ServerOpen.vue'
 import {
-  client, guard, refreshCommands, runningServers, runtimeBusy, startTopic, state, stopTopic, switchWorkspaces, toast,
+  client, openDeclarations, runningServers, runtimeBusy, startTopic, state, stopTopic, switchWorkspaces,
   toggleWorkspaceRuntime,
 } from '../core/store.js'
 
 /**
  * §8 — what a topic or the project runs: one switch for the whole stack, and
  * beside it the stack by name. Each row starts or stops one server and says
- * whether Start includes it — written to the manifest, so it holds everywhere.
+ * whether Start includes it, which Manage servers sets.
  *
  * A topic switches through `topic.start` (it settles port conflicts with other
  * topics); the project switches the checkouts it is given.
@@ -100,23 +100,6 @@ async function toggleServer(s: Row) {
   await toggleWorkspaceRuntime(live(s), s.name)
 }
 
-/** On or off `start:` — the project's list, so every topic's. */
-async function setOnStart(s: Row) {
-  // Ticked at once: the core re-reads the whole project before it answers,
-  // and a check that lags by seconds gets clicked a second time.
-  const wanted = !s.inStart
-  s.inStart = wanted
-  const res = await guard(() =>
-    client.call('declare.setStart', { projectId: s.ws.projectId, name: s.name, inStart: wanted }),
-  )
-  if (!res || !res.ok) {
-    s.inStart = !wanted
-    if (res) toast('error', res.detail)
-    return
-  }
-  await Promise.all([load(), refreshCommands()])
-}
-
 const urlOf = (w: Workspace | null | undefined) => {
   const p = w?.runtime?.preview
   return (p?.kind === 'url' && p.value) || null
@@ -151,8 +134,15 @@ const ordered = computed(() => [
   ...servers.value.filter((x) => !isAlive(x)),
 ])
 
-/** The sheet where Start all's list is set — a setting, not a daily act. */
-const startSheet = ref(false)
+/**
+ * One way in: how each server runs, and from there which of them Start all
+ * starts. On the one place that declares them, or every place when several do.
+ */
+function manage(): void {
+  const only = hosts.value.length === 1 ? hosts.value[0]! : null
+  const scope = only ? (only.id === props.folder?.id ? '' : only.repoName) : undefined
+  openDeclarations(scope, 'server', hosts.value[0]?.projectId)
+}
 </script>
 
 <template>
@@ -179,7 +169,7 @@ const startSheet = ref(false)
     </button>
     <template v-if="openable">
       <span class="div" />
-      <ServerLinks :url="openable" />
+      <ServerOpen :url="openable" />
     </template>
     <template v-if="servers.length">
       <span class="div" />
@@ -207,28 +197,10 @@ const startSheet = ref(false)
           <ServerLinks v-if="rowUrl(s)" :url="rowUrl(s)!" />
         </div>
         <span class="rule" />
-        <button @click="startSheet = true"><SlidersHorizontal /> Start all settings</button>
+        <button @click="manage"><SlidersHorizontal /> Manage servers</button>
       </OverflowMenu>
     </template>
   </div>
-  <!-- Out of the bar: it is a container, and a fixed box inside one is
-       positioned against it rather than the window. -->
-  <Teleport to="body">
-    <!-- Settings' own sheet, row and Off/On switch (SettingsDialog). Saves
-         as you go, like Settings. -->
-    <DialogShell v-if="startSheet" title="Start all" @close="startSheet = false">
-      <div v-for="s in servers" :key="s.ws.id + s.name" class="row">
-        <div class="txt">
-          <span class="t">{{ s.name }}</span>
-          <span class="d">{{ s.ws.name }}</span>
-        </div>
-        <div class="seg">
-          <button :class="{ on: !s.inStart }" @click="s.inStart && setOnStart(s)">Off</button>
-          <button :class="{ on: s.inStart }" @click="!s.inStart && setOnStart(s)">On</button>
-        </div>
-      </div>
-    </DialogShell>
-  </Teleport>
 </template>
 
 <style scoped>
@@ -291,21 +263,6 @@ const startSheet = ref(false)
 .menu .srow .one .spin { width: var(--ic-sm); height: var(--ic-sm); color: var(--accent); }
 .pt { margin-left: -4px; font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .sc { margin-left: auto; padding-left: 14px; font-size: 11px; color: var(--text-dim); }
-
-/* The sheet: Settings' row — what it is, then the control (SettingsDialog). */
-.row {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 14px 0;
-  border-bottom: 1px solid var(--line-overlay);
-}
-.row:first-child { padding-top: 0; }
-.row:last-child { border-bottom: none; }
-.row > .seg { flex: none; }
-.txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.t { font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
-.d { font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); }
 
 /* Narrow bar: the switch drops its word — its icon is a play triangle and
    nothing else here is. */

@@ -3,9 +3,9 @@ import { ExternalLink, Globe } from '@lucide/vue'
 import { openLink, previewUrl } from '../core/store.js'
 
 /**
- * §8 — the two ways to a running server, side by side wherever one is named:
+ * §8 — the two ways to a running server, side by side on its row in a menu:
  * the person's own browser first, then Cockpit's Browser tool (its tab's
- * globe). Two buttons and not one with a modifier: both are daily.
+ * globe). On the bar they are one button (ServerOpen).
  */
 defineProps<{ url: string }>()
 </script>

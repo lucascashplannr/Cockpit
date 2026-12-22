@@ -150,6 +150,7 @@ function onKey(e: KeyboardEvent) {
     else if (state.usageOpen) state.usageOpen = false
     // Before project settings: the sheet stepped into from them sits on top,
     // and Escape takes it back to them rather than past them.
+    else if (state.declareStart) state.declareStart = false
     else if (state.declareOpen) closeDeclarations(state.declareFromProject)
     else if (state.editingProjectId) state.editingProjectId = null
     else if (state.detailsFor) state.detailsFor = null

@@ -6,6 +6,7 @@ import {
 } from '@lucide/vue'
 import OverflowMenu from './OverflowMenu.vue'
 import ServerLinks from './ServerLinks.vue'
+import ServerOpen from './ServerOpen.vue'
 import {
   activeWorkspace, askCommand, chooseCommand, chooseServer, chosenCommand, chosenServer, client,
   busyVerb, busyWord, gitBusy, guard, openCommit, openDeclarations, requestPlan, runningServers, runtimeBusy, state, stillBusy,
@@ -523,7 +524,7 @@ async function undo() {
           <span class="vl">{{ switchLabel }}</span>
         </button>
         <span class="div" />
-        <ServerLinks :url="openable!" />
+        <ServerOpen :url="openable!" />
       </div>
 
       <!-- §8 — and the split one wherever the servers have names.
@@ -557,7 +558,7 @@ async function undo() {
              output rather than the address it printed. -->
         <template v-if="openable">
           <span class="div" />
-          <ServerLinks :url="openable" />
+          <ServerOpen :url="openable" />
         </template>
         <span class="div" />
         <OverflowMenu class="pick" label="Pick what this switch starts" :disabled="busy || !!pending">
