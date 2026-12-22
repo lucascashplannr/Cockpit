@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isAgentKind, newId } from '@cockpit/shared'
@@ -8,6 +8,7 @@ import { COCKPIT_HOME, loadConfig } from './config.js'
 import { run, which } from './exec.js'
 import { allProjects, getProject } from './registry.js'
 import * as secrets from './secrets.js'
+import { removeAccountDir, shareDir, shareFile } from './shareFolder.js'
 import * as trackerCredential from './tickets/credential.js'
 import { whoAmI } from './tickets/jira.js'
 import * as trello from './tickets/trello.js'
@@ -129,7 +130,7 @@ const SHARED: Record<'claude' | 'codex', { dirs: string[]; files: string[] }> = 
   codex: { dirs: ['sessions', 'prompts'], files: ['config.toml', 'AGENTS.md'] },
 }
 
-/** Made or mended: a link that is missing is added, one that is there is left alone. */
+/** Made or mended: a link that is missing is added, one that is there is left alone, a folder in its place is folded in. */
 function prepareDir(kind: 'claude' | 'codex', id: string): string {
   const dir = dirOf(id)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -141,27 +142,13 @@ function prepareDir(kind: 'claude' | 'codex', id: string): string {
     // another account would not find them. The rest only if they exist, so
     // nothing is added to the machine's folder that it did not have.
     if (d === SHARED[kind].dirs[0]) mkdirSync(target, { recursive: true })
-    if (existsSync(target)) linkIfAbsent(target, join(dir, d))
+    if (existsSync(target)) shareDir(target, join(dir, d))
   }
   for (const f of SHARED[kind].files) {
     const target = join(base, f)
-    if (existsSync(target)) linkIfAbsent(target, join(dir, f))
+    if (existsSync(target)) shareFile(target, join(dir, f))
   }
   return dir
-}
-
-function linkIfAbsent(target: string, at: string): void {
-  try {
-    lstatSync(at)
-    return
-  } catch {
-    /* absent: link it */
-  }
-  try {
-    symlinkSync(target, at)
-  } catch {
-    /* a folder the engine made first stays its own */
-  }
 }
 
 /**
@@ -362,7 +349,7 @@ export async function remove(id: string): Promise<{ ok: true } | { ok: false; re
       if (bin) await run(bin, a.kind === 'claude' ? ['auth', 'logout'] : ['logout'], { env: envFor(a.kind, a.id), timeoutMs: 20_000 })
       // Only this account's own files: the links into the machine's folder
       // are removed as links, never followed.
-      rmSync(dirOf(a.id), { recursive: true, force: true })
+      removeAccountDir(dirOf(a.id))
     } else {
       await secrets.remove(tokenKey(a.id))
     }
@@ -767,7 +754,7 @@ export function cancel(id: string): void {
 
 /** A new account whose sign-in never finished: nothing of it is kept. */
 function dropFresh(id: string): void {
-  rmSync(dirOf(id), { recursive: true, force: true })
+  removeAccountDir(dirOf(id))
   update((f) => {
     f.accounts = f.accounts.filter((x) => x.id !== id)
   })
