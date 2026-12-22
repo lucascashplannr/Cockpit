@@ -1327,6 +1327,12 @@ export interface AttachmentInput {
   shot?: string
 }
 
+/** The model and effort a turn was run at, as the composer said. */
+export interface TurnPick {
+  model: string
+  effort: string
+}
+
 export interface AgentTurn {
   id: string
   seq: number
@@ -1334,6 +1340,8 @@ export interface AgentTurn {
   startedAt: number
   endedAt: number | null
   status: 'running' | 'done' | 'failed'
+  /** Absent on a turn from before it was kept, and on one the engine woke up into. */
+  pick?: TurnPick
   /**
    * §16 — whether the tree as it stood before this turn was captured, and can
    * therefore be put back.
@@ -2276,6 +2284,12 @@ export interface CockpitSettings {
    * See `CONTEXT_LIMITS`.
    */
   contextLimit: number | null
+  /**
+   * A conversation left alone while its context is larger than this is
+   * summarised shortly before the engine's cache expires. Null is never.
+   * See `PAUSE_LIMITS`.
+   */
+  pauseLimit: number | null
   /** The terminal tab's shell. Null is the login shell (`$SHELL`). */
   shell: string | null
   /** §13 — how long the journal and Undo's snapshots are kept, in days. */
@@ -2305,7 +2319,7 @@ export function normalizePortRange(v: unknown): [number, number] | null {
 }
 
 /** The context limit a new machine starts on. */
-export const CONTEXT_LIMIT_DEFAULT = 200_000
+export const CONTEXT_LIMIT_DEFAULT = 300_000
 
 /**
  * The context limits on offer, smallest first; null is the model's whole window.
@@ -2325,6 +2339,35 @@ export function normalizeContextLimit(v: unknown): number | null {
   if (v === null) return null
   if (typeof v !== 'number' || !Number.isFinite(v)) return CONTEXT_LIMIT_DEFAULT
   return Math.min(1_000_000, Math.max(100_000, Math.round(v)))
+}
+
+/**
+ * The sizes past which a pause gets a conversation summarised; null is never.
+ *
+ * The engine's cache lasts an hour. Picked up after that, the whole context is
+ * written again at twenty times the price of reading it, so a long one is
+ * summarised while it can still be read cheaply. Over two weeks of real turns
+ * half the conversations left for an hour were never opened again, and their
+ * summaries are paid for nothing: below ~150k that eats what the rest save.
+ */
+export const PAUSE_LIMITS = [null, 50_000, 100_000, 150_000, 200_000, 300_000] as const
+export const PAUSE_LIMIT_DEFAULT = 150_000
+
+export function normalizePauseLimit(v: unknown): number | null {
+  if (v === null) return null
+  if (typeof v !== 'number' || !Number.isFinite(v)) return PAUSE_LIMIT_DEFAULT
+  return Math.min(1_000_000, Math.max(20_000, Math.round(v)))
+}
+
+/** §6 — one summary the engine wrote of a conversation, and works from since. */
+export interface ConversationCompaction {
+  at: number
+  /** Markdown, as the agent reads it. */
+  text: string
+  /** Tokens in the context before it. */
+  before: number
+  /** The one the agent is working from now. */
+  current: boolean
 }
 
 /** §7 — how a project comes into existence. Three sources, one layout. */

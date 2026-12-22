@@ -12,7 +12,7 @@ import * as terminals from './terminals.js'
 import * as browser from './browser.js'
 import * as watcher from './watcher.js'
 import * as remote from './remote.js'
-import { pushTopics, pushWorkspaces, startServer } from './server.js'
+import { compactPaused, pushTopics, pushWorkspaces, startServer } from './server.js'
 import { coreToken } from './auth.js'
 import { keepOwnLog } from './logfile.js'
 
@@ -121,6 +121,10 @@ async function main(): Promise<void> {
     })
   }, 60_000)
 
+  // §6 — its own clock: the pass above waits on git, and this one has a
+  // window of a few minutes per conversation.
+  const pauses = setInterval(compactPaused, 60_000)
+
   browser.pruneShots()
   const daily = setInterval(() => {
     browser.pruneShots()
@@ -133,6 +137,7 @@ async function main(): Promise<void> {
   const shutdown = (signal: string) => {
     append({ type: 'core.stopping', actor: { kind: 'system' }, payload: { signal } })
     clearInterval(slow)
+    clearInterval(pauses)
     clearInterval(daily)
     watcher.stop()
     remote.stopPoll()

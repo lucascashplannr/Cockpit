@@ -1,7 +1,7 @@
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { COMMIT_RULES_DEFAULTS, CONTEXT_LIMIT_DEFAULT, normalizeCommitRules, normalizeContextLimit, normalizeMarkStatuses, REPO_FEATURES } from '@cockpit/shared'
+import { COMMIT_RULES_DEFAULTS, CONTEXT_LIMIT_DEFAULT, normalizeCommitRules, normalizeContextLimit, normalizeMarkStatuses, normalizePauseLimit, PAUSE_LIMIT_DEFAULT, REPO_FEATURES } from '@cockpit/shared'
 import type { CommitRules, FeatureSwitches, MarkStatus, ProjectSettings, RemoteRepo, TrackerChoice } from '@cockpit/shared'
 
 /**
@@ -112,6 +112,8 @@ export interface LocalConfig {
   commitRules: CommitRules
   /** How far a conversation's context grows before the engine summarises it. See `CONTEXT_LIMITS`. */
   contextLimit: number | null
+  /** Past this, a conversation left alone is summarised before its cache expires. See `PAUSE_LIMITS`. */
+  pauseLimit: number | null
   shell: string | null
   journalRetentionDays: number
   /** The statuses on offer, in order. See `CockpitSettings.statuses`. */
@@ -135,6 +137,7 @@ const DEFAULTS: LocalConfig = {
   ide: process.env.COCKPIT_IDE ?? 'code',
   commitRules: COMMIT_RULES_DEFAULTS,
   contextLimit: CONTEXT_LIMIT_DEFAULT,
+  pauseLimit: PAUSE_LIMIT_DEFAULT,
   shell: null,
   journalRetentionDays: 30,
   statuses: normalizeMarkStatuses(null),
@@ -165,6 +168,7 @@ export function loadConfig(): LocalConfig {
     cache.commitRules = normalizeCommitRules(parsed.commitRules)
     // A config written before the limit existed gets the default, not the whole window.
     cache.contextLimit = 'contextLimit' in parsed ? normalizeContextLimit(parsed.contextLimit) : CONTEXT_LIMIT_DEFAULT
+    cache.pauseLimit = normalizePauseLimit(parsed.pauseLimit)
     // A config written before the list existed gets the four that were built in.
     cache.statuses = normalizeMarkStatuses(parsed.statuses)
   } catch {

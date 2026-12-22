@@ -213,8 +213,13 @@
  * `browser.pick`, the `browser-devtools` push, and the `element` / `devtools`
  * quote sources. An older core has none of them: the pick would do nothing
  * and the panels would stay empty with no one to say why.
+ *
+ * 2.62 — a model or effort sent with a turn applies to that turn, not to the
+ * next launch, and `AgentTurn.pick` keeps it.
+ * 2.63 — `agent.compactions`: the summaries a conversation was compacted to.
+ * `CockpitSettings.pauseLimit`, and `why` on `agent.compacted`.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 61 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 63 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

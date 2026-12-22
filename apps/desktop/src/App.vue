@@ -27,6 +27,7 @@ import TopicDialog from './components/TopicDialog.vue'
 import MoveDialog from './components/MoveDialog.vue'
 import GroupDialog from './components/GroupDialog.vue'
 import MarkDialog from './components/MarkDialog.vue'
+import SummaryDialog from './components/agent/SummaryDialog.vue'
 import Toast from './components/Toast.vue'
 import ReviewTools from './components/ReviewTools.vue'
 import TrafficLights from './components/TrafficLights.vue'
@@ -144,6 +145,7 @@ function onKey(e: KeyboardEvent) {
     else if (state.diagramView) state.diagramView = null
     else if (state.newProjectOpen) state.newProjectOpen = false
     else if (state.addRepoProjectId) state.addRepoProjectId = null
+    else if (state.summaryOf) state.summaryOf = null
     else if (state.settingsOpen) state.settingsOpen = false
     else if (state.usageOpen) state.usageOpen = false
     // Before project settings: the sheet stepped into from them sits on top,
@@ -432,6 +434,7 @@ onUnmounted(() => {
     <MoveDialog />
     <GroupDialog />
     <MarkDialog />
+    <SummaryDialog />
     <!-- After every sheet: it is opened from them, so it sits over them. -->
     <FolderBrowser v-if="state.folderPick" />
     <Toast />

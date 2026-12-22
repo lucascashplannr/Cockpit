@@ -282,7 +282,7 @@ type Item =
    *  thread rather than only in a toast that has since gone. */
   | { kind: 'revert'; id: string; files: number; workspaces: number; redo: boolean }
   /** `/compact` — the window before and after the engine summarised it. */
-  | { kind: 'compact'; id: string; before: number; after: number }
+  | { kind: 'compact'; id: string; at: number; before: number; after: number; why?: 'asked' | 'limit' | 'pause' }
   /** §6 — the memory made shorter after this turn, and whether it was taken back. */
   | { kind: 'tidy'; id: string; tidyId: string; before: number; after: number; entries: number; retired: number; undone: boolean }
   /** §6 — a line the agent put in the shared memory, or the state it set. §9 — or a docs flag. */
@@ -316,7 +316,7 @@ type Row =
   | { kind: 'call'; id: string; call: Extract<Item, { kind: 'tool' }> }
   | { kind: 'group'; id: string; calls: Extract<Item, { kind: 'tool' }>[] }
   | { kind: 'revert'; id: string; files: number; workspaces: number; redo: boolean }
-  | { kind: 'compact'; id: string; before: number; after: number }
+  | { kind: 'compact'; id: string; at: number; before: number; after: number; why?: 'asked' | 'limit' | 'pause' }
   | { kind: 'tidy'; id: string; tidyId: string; before: number; after: number; entries: number; retired: number; undone: boolean }
   /** `cont`: under a note of the same section just above, so the label is not said twice. */
   | { kind: 'memory'; id: string; section: string; text: string; flag?: boolean; replaces?: string; cont?: boolean }
@@ -544,8 +544,8 @@ function bucketize(sessionId: string, turns: AgentTurn[]): Item[][] {
       continue
     }
     if (e.type === 'agent.compacted') {
-      const p = e.payload as { before?: number; after?: number }
-      into.push({ kind: 'compact', id: e.id, before: Number(p?.before ?? 0), after: Number(p?.after ?? 0) })
+      const p = e.payload as { before?: number; after?: number; why?: 'asked' | 'limit' | 'pause' }
+      into.push({ kind: 'compact', id: e.id, at: e.ts, before: Number(p?.before ?? 0), after: Number(p?.after ?? 0), why: p?.why })
       continue
     }
     if (e.type === 'agent.tool_use') {
@@ -1846,6 +1846,13 @@ const crowded = computed(() => ctx.value?.warn ?? false)
 /** Either answer is a turn of its own, so neither goes while one is running. */
 const crowdBusy = computed(() => !!selected.value && isBusy(selected.value))
 
+/** Who asked for a compaction, for the tooltip on its line. */
+function compactWhy(why?: 'asked' | 'limit' | 'pause'): string {
+  if (why === 'pause') return 'Left for almost an hour: summarised while it was still cheap to read (Settings, Agents)'
+  if (why === 'limit') return 'It reached the context limit (Settings, Agents)'
+  return 'The agent carries on from a summary of the conversation'
+}
+
 /** `/compact`, sent the way the typed command is. */
 function compactNow(): void {
   const s = selected.value
@@ -2314,11 +2321,12 @@ function ago(ts: number): string {
                 v-else-if="r.kind === 'compact'"
                 class="undone compacted memo squeeze"
                 :data-anchor="r.id"
-                :title="'The context went from ' + k(r.before) + ' to ' + k(r.after) + ' tokens'"
+                :title="compactWhy(r.why)"
               >
                 <FoldVertical class="sm" />
                 <span class="memo-sec">Compacted</span>
-                <span class="memo-tx">{{ k(r.before) }} → {{ k(r.after) }} tokens</span>
+                <span class="memo-tx">{{ r.why === 'pause' ? 'after a pause, ' : '' }}{{ k(r.before) }} → {{ k(r.after) }} tokens</span>
+                <button v-if="selected" class="lnk" title="What the agent carried on from" @click="state.summaryOf = { sessionId: selected.id, at: r.at }">Summary</button>
               </p>
               <p
                 v-else-if="r.kind === 'tidy'"

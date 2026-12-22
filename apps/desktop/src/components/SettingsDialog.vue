@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { COMMIT_TYPES, CONTEXT_LIMITS, CONTEXT_LIMIT_DEFAULT, commitMax, normalizeCommitRules, normalizePortRange } from '@cockpit/shared'
+import { COMMIT_TYPES, CONTEXT_LIMITS, CONTEXT_LIMIT_DEFAULT, PAUSE_LIMITS, PAUSE_LIMIT_DEFAULT, commitMax, normalizeCommitRules, normalizePortRange } from '@cockpit/shared'
 import type { CockpitSettings, CommitRules, EngineModel } from '@cockpit/shared'
 import {
   Activity, Bell, BellOff, Bot, ChevronRight, ListChecks, Sparkles, FolderOpen, FolderTree, GitCommitHorizontal, Hand, KeyRound, MonitorCog, Moon, SlidersHorizontal, Sun,
@@ -64,6 +64,20 @@ const LIMITS = CONTEXT_LIMITS.map((n) => ({
 
 async function setContextLimit(n: number | null) {
   if (state.settings && n !== state.settings.contextLimit) await saveSettings({ contextLimit: n })
+}
+
+/** The sizes past which a pause gets a conversation summarised; null is never. */
+const PAUSES = PAUSE_LIMITS.map((n) => ({
+  value: n,
+  label: n === null ? 'Never' : n / 1000 + 'k',
+  title:
+    n === null
+      ? 'Left as it is, however long the pause'
+      : 'Summarised when left past ' + n / 1000 + 'k tokens' + (n === PAUSE_LIMIT_DEFAULT ? ' (the default)' : ''),
+}))
+
+async function setPauseLimit(n: number | null) {
+  if (state.settings && n !== state.settings.pauseLimit) await saveSettings({ pauseLimit: n })
 }
 
 /** Out of step with this window, or not answering: the rail's dot says so too. */
@@ -348,6 +362,27 @@ function blurOnEnter(e: KeyboardEvent) {
             :class="{ on: (state.settings?.contextLimit ?? null) === o.value, def: o.value === CONTEXT_LIMIT_DEFAULT }"
             :title="o.title"
             @click="setContextLimit(o.value)"
+          >
+            {{ o.label }}
+          </button>
+        </div>
+      </div>
+
+      <div class="row stack">
+        <div class="txt">
+          <span
+            class="t"
+            title="The engine forgets a conversation it has not read for an hour, and reading it all again is the expensive part. A few minutes before that, a large one is summarised while it is still cheap. One marked Done is left alone."
+          >Summarise after a pause</span>
+          <span class="d">Left for almost an hour past this size, so coming back costs less.</span>
+        </div>
+        <div class="seg wide">
+          <button
+            v-for="o in PAUSES"
+            :key="String(o.value)"
+            :class="{ on: (state.settings?.pauseLimit ?? null) === o.value, def: o.value === PAUSE_LIMIT_DEFAULT }"
+            :title="o.title"
+            @click="setPauseLimit(o.value)"
           >
             {{ o.label }}
           </button>

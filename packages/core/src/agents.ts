@@ -6,8 +6,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { open, readFile, realpath, stat } from 'node:fs/promises'
 import { CLAUDE_MODELS, FAMILY_ORDER, MEMORY_OFF, QUESTION_TOOL, WAKE_PROMPT, commandIn, commandPrompt, conversationRef, newId } from '@cockpit/shared'
 import type {
-  AgentAnswers, AgentLoadout, EngineModel, AgentScope, Attachment, ContextBreakdown, AttachmentInput, CockpitEvent, Conversation, ConversationMark, ConversationMarkKind, AgentTurn, LoadoutChoice, MemorySource, PeerMessage, PermissionMode,
-  PermissionRequest, QueuedAsk, TurnUsage, BackgroundTask,
+  AgentAnswers, AgentLoadout, EngineModel, AgentScope, Attachment, ContextBreakdown, AttachmentInput, CockpitEvent, Conversation, ConversationCompaction, ConversationMark, ConversationMarkKind, AgentTurn, LoadoutChoice, MemorySource, PeerMessage, PermissionMode,
+  PermissionRequest, QueuedAsk, TurnPick, TurnUsage, BackgroundTask,
 } from '@cockpit/shared'
 import * as accounts from './accounts.js'
 import { getDb } from './db.js'
@@ -25,7 +25,8 @@ import * as memoryTidy from './memoryTidy.js'
 import * as branchMap from './branchMap.js'
 import * as wrapTools from './wrapTools.js'
 import { DRAW_RULES } from './drawRules.js'
-import { restoredCost } from './engineTranscript.js'
+import { compactionsIn, restoredCost, rewound } from './engineTranscript.js'
+import * as compactHook from './compactHook.js'
 import * as agentGit from './agentGit.js'
 import * as gitHook from './gitHook.js'
 import * as peersTools from './peersTools.js'
@@ -86,9 +87,8 @@ export interface LaunchContext {
   deny: string[]
   /**
    * Which model, and how hard it is asked to think. Both are the engine's own
-   * flags; neither is persisted on the conversation, because the window is
-   * where the choice is made and remembered — passing it on resume as well
-   * keeps a thread on the model it was started with without a schema change.
+   * flags, and both can be changed on a running process (`applyPick`). The
+   * window is where the choice is made and remembered.
    */
   model?: string
   effort?: string
@@ -285,8 +285,12 @@ export interface NormalizedEvent {
    * finished, which is the only thing the meter is asking.
    */
   contextTokens?: number
+  /** `context` only — the model that made this call. */
+  model?: string
   /** `context` only — how much of `contextTokens` came back out of the cache. */
   contextCached?: number
+  /** `compacted` only — the engine did it by itself, at the context limit. */
+  auto?: boolean
   /** `compacted` only — how full the window was before the summary. */
   preTokens?: number
   /**
@@ -302,6 +306,8 @@ export interface NormalizedEvent {
     window: number
     cumulativeCostUsd: number
     model: string
+    /** Every model this process has used, by the name its messages carry. See `answeredBy`. */
+    models: Record<string, { model: string; window: number }>
   }
 }
 
@@ -360,6 +366,8 @@ export interface EngineSpec {
     /** `refusal`: what the engine is told when the answer is no. */
     answer(requestId: string, allow: boolean, input: Record<string, unknown>, refusal?: string): string
     setMode(requestId: string, mode: PermissionMode): string
+    /** The model from the next call on. Its cache is per model: the context is written again. */
+    setModel?(requestId: string, model: string): string
     /** Launch settings changed on a running process; null puts a key back to the engine's own. */
     applySettings?(requestId: string, settings: Record<string, unknown>): string
     /** §6 — ask what fills the window. The id must start with `ctx_`: that is how the answer is told apart. */
@@ -531,7 +539,11 @@ function launchSettings(choice: LoadoutChoice | null | undefined, contextLimit?:
     pluginConfigs: { 'cc-plugin-agents-md@builtin': { options: { instructionFiles: 'claude-md-and-agents-md' } } },
     // §16 — a shell `git add/commit/push` is refused with a sentence that sends
     // the agent to its recap card, before the deny rule refuses it in silence.
-    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: JSON.stringify(gitHook.refusalHook()) }] }] },
+    // §6 — what every summary of the conversation is asked to keep.
+    hooks: {
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: JSON.stringify(gitHook.refusalHook()) }] }],
+      PreCompact: [{ hooks: [{ type: 'command', command: JSON.stringify(compactHook.keepHook()) }] }],
+    },
     // The engine's own prompt asks for a Co-Authored-By line on every commit,
     // and the agent carried it into the messages it proposes. A commit here is
     // the person's, written to Settings → Commit messages: no trailer. Both
@@ -793,9 +805,9 @@ const claudeEngine: EngineSpec = {
     // would go on reading the last call before it — a window at 80% that is
     // in fact at 5%.
     if (type === 'system' && o.subtype === 'compact_boundary') {
-      const m = (o.compact_metadata ?? {}) as { pre_tokens?: unknown; post_tokens?: unknown }
+      const m = (o.compact_metadata ?? {}) as { trigger?: unknown; pre_tokens?: unknown; post_tokens?: unknown }
       const n = (v: unknown): number => (typeof v === 'number' && isFinite(v) ? v : 0)
-      return [{ kind: 'compacted', preTokens: n(m.pre_tokens), contextTokens: n(m.post_tokens) }]
+      return [{ kind: 'compacted', auto: m.trigger === 'auto', preTokens: n(m.pre_tokens), contextTokens: n(m.post_tokens) }]
     }
 
     // Background work. Reported as it starts and once as it ends; `task_updated`
@@ -895,6 +907,7 @@ const claudeEngine: EngineSpec = {
       const msg = o.message as
         | {
             id?: string
+            model?: string
             content?: { type: string; text?: string; id?: string; name?: string; input?: unknown }[]
             usage?: Record<string, unknown>
           }
@@ -911,6 +924,7 @@ const claudeEngine: EngineSpec = {
           contextTokens:
             n(mu.input_tokens) + n(mu.cache_read_input_tokens) + n(mu.cache_creation_input_tokens),
           contextCached: n(mu.cache_read_input_tokens),
+          model: msg?.model,
         })
       }
       // Every block, not the first one that matches: an assistant message
@@ -1057,6 +1071,8 @@ const claudeEngine: EngineSpec = {
         request_id: requestId,
         request: { subtype: 'set_permission_mode', mode },
       }),
+    setModel: (requestId, model) =>
+      JSON.stringify({ type: 'control_request', request_id: requestId, request: { subtype: 'set_model', model } }),
     applySettings: (requestId, settings) =>
       JSON.stringify({
         type: 'control_request',
@@ -1122,12 +1138,15 @@ function usageIn(o: Record<string, unknown>): NormalizedEvent['usage'] | null {
   // conversation's, which is the largest one on offer.
   let window = 0
   let model = ''
+  const models: Record<string, { model: string; window: number }> = {}
   const mu = o.modelUsage as Record<string, { contextWindow?: unknown; canonicalModel?: unknown }> | undefined
   for (const [key, v] of Object.entries(mu ?? {})) {
     const w = n(v?.contextWindow)
+    const name = typeof v?.canonicalModel === 'string' ? v.canonicalModel : key
+    models[key] = models[name] = { model: name, window: w }
     if (w > window) {
       window = w
-      model = typeof v?.canonicalModel === 'string' ? v.canonicalModel : key
+      model = name
     }
   }
 
@@ -1139,7 +1158,19 @@ function usageIn(o: Record<string, unknown>): NormalizedEvent['usage'] | null {
     window,
     cumulativeCostUsd: n(o.total_cost_usd),
     model,
+    models,
   }
+}
+
+/**
+ * The usage under the model that answered. `modelUsage` covers the whole life
+ * of the process, so once a conversation has changed model it names several,
+ * and the largest window no longer tells which one this turn ran on.
+ */
+function answeredBy(u: NonNullable<NormalizedEvent['usage']>, model: string): NonNullable<NormalizedEvent['usage']> {
+  const bare = (id: string): string => id.replace(/\[.*\]$/, '')
+  const hit = model ? Object.entries(u.models).find(([id]) => bare(id) === bare(model))?.[1] : undefined
+  return hit?.window ? { ...u, ...hit } : u
 }
 
 function denialsIn(o: Record<string, unknown>): string[] {
@@ -1292,6 +1323,8 @@ interface QueuedTurn {
   files: Attachment[]
   /** Asked at Ultracode — decided per turn, since the keyword travels with it. */
   ultracode: boolean
+  /** The composer as it stood when this was said. See `pickFor`. */
+  opts?: EngineOptions
 }
 
 interface Live {
@@ -1299,8 +1332,13 @@ interface Live {
   spec: EngineSpec
   child: ChildProcess
   buffer: string
-  /** The effort the process was launched at was Ultracode. See `ULTRACODE`. */
+  /** The process was launched at Ultracode. See `ULTRACODE`. */
   ultracode: boolean
+  /** The model and effort it runs at now, so a change is sent once. */
+  model: string
+  effort: string
+  /** The model named by its latest call: the one whose cache is warm. */
+  answering: string
   /** Where the tokens arriving right now belong (§3.3). */
   streamingId: string | null
   /**
@@ -1689,6 +1727,7 @@ export function turnsOf(sessionId: string): AgentTurn[] {
       endedAt: r.ended_at === null ? null : Number(r.ended_at),
       status: String(r.status) as AgentTurn['status'],
       usage: usageOf(r),
+      pick: readPick(r.pick),
       attachments: attachmentsOf(r),
       restorable: withCheckpoint.has(id),
       forgettable: forgettable[i]!,
@@ -2122,8 +2161,12 @@ export function takesTurns(sessionId: string): boolean {
   return !!l && !l.leaving
 }
 
-/** Once a process being let go has gone, or one on its way has arrived; at once when neither. */
+/**
+ * Once a process being let go has gone, or one on its way has arrived; at once
+ * when neither. A pause summary being written is given up, not waited for.
+ */
 export async function settled(sessionId: string): Promise<void> {
+  await dropPauseSummary(sessionId)
   await booted(sessionId)
   const l = live.get(sessionId)
   if (l?.leaving) await l.leaving
@@ -2499,6 +2542,45 @@ function engineEffort(effort: string | undefined): string | undefined {
   return effort === ULTRACODE ? 'max' : effort
 }
 
+function readPick(raw: unknown): TurnPick | undefined {
+  if (typeof raw !== 'string' || !raw) return undefined
+  try {
+    return JSON.parse(raw) as TurnPick
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The model and effort of one turn, as the composer has them. Null when there
+ * is nothing to say: a caller that sent no options, an engine that takes none.
+ */
+function pickFor(session: Conversation, opts?: EngineOptions): TurnPick | null {
+  if (session.engine !== 'claude' || !opts) return null
+  return { model: opts.model ?? '', effort: engineEffort(opts.effort) ?? '' }
+}
+
+function writePick(turnId: string, pick: TurnPick | null): void {
+  if (pick) getDb().prepare('UPDATE agent_turns SET pick = ? WHERE id = ?').run(JSON.stringify(pick), turnId)
+}
+
+/**
+ * A running process moved to the turn's model and effort, before the turn is
+ * written. The effort keeps the prompt cache; a model writes it again.
+ */
+function applyPick(l: Live, pick: TurnPick | null): void {
+  const c = l.spec.control
+  if (!pick || !c?.setModel || !c.applySettings) return
+  if (pick.model && pick.model !== l.model) {
+    l.child.stdin?.write(c.setModel(newId('model_'), pick.model) + '\n')
+    l.model = pick.model
+  }
+  if (pick.effort && pick.effort !== l.effort) {
+    l.child.stdin?.write(c.applySettings(newId('effort_'), { effortLevel: pick.effort }) + '\n')
+    l.effort = pick.effort
+  }
+}
+
 function withUltracode(
   spec: EngineSpec,
   segs: attachments.TurnSegment[],
@@ -2766,6 +2848,40 @@ const MAP_WAIT = 5_000
  */
 const REACHED = new Set<NormalizedEvent['kind']>(['ready', 'message_start', 'progress', 'delta', 'text', 'tool', 'permission', 'end', 'error'])
 
+/**
+ * What a conversation's process is started with. In one place because a pause
+ * summary is started with it too: the engine's cache is keyed by the tools and
+ * the system prompt these make, and one flag apart reads nothing back.
+ */
+function launchContext(
+  session: Conversation,
+  docsInfo: ReturnType<typeof docs.docsFor>,
+  remoteRules: string,
+  allow: string[] | undefined,
+  pick: { model: string; effort: string } | null,
+  permissionMode: PermissionMode,
+): LaunchContext {
+  const here = session.paths.filter((p) => !remote.isRemote(p))
+  const cwd = here[0] ?? session.paths[0]!
+  const docsOutside = !!docsInfo && !session.paths.some((p) => isInside(p, docsInfo.path))
+  return {
+    // §7 — the engine runs in the first path; the rest have to be handed over
+    // explicitly, or a two-repo scope reaches exactly one repository.
+    extraDirs: [...here.filter((p) => p !== cwd), ...(docsOutside ? [docsInfo!.path] : [])],
+    remote: !!remoteRules,
+    tools: allow?.length ? allow : DEFAULT_TOOLS,
+    deny: DEFAULT_DENY,
+    model: pick?.model || undefined,
+    effort: pick?.effort || undefined,
+    permissionMode,
+    memory: session.memory !== MEMORY_OFF,
+    docs: !!docsInfo,
+    tickets: ticketTools.available(session),
+    settings: launchSettings(session.choice, session.engine === 'claude' ? loadConfig().contextLimit : null),
+    instructions: [addedInstructions(here.filter((p) => p !== cwd), session.choice), remoteRules].filter(Boolean).join('\n\n'),
+  }
+}
+
 /** `launch`, from the snapshot to the engine's process. Not awaited by the window. */
 async function boot(
   session: Conversation,
@@ -2815,27 +2931,32 @@ async function boot(
   // there is that snapshot what the start waits for, as it always was.
   if (!b.stopped && (b.mode ?? modeOf(opts)) === 'bypassPermissions') await far.catch(() => {})
   if (b.stopped) return
+  const pick = pickFor(session, opts)
+  writePick(turnId, pick)
   // §9 — the project's docs, when it has them: named in the opening, and
   // readable even when they are a repository of their own outside the scope.
   const projectId = session.workspaceIds.map((id) => getWorkspace(id)?.projectId).find(Boolean)
   const docsInfo = docs.docsFor(projectId ?? null, session.choice)
-  const docsOutside = !!docsInfo && !session.paths.some((p) => isInside(p, docsInfo.path))
-  // §7 — the engine runs in the first path; the rest have to be handed over
-  // explicitly, or a two-repo scope reaches exactly one repository.
   const contextLimit = loadConfig().contextLimit
-  const ctx: LaunchContext = {
-    extraDirs: [...here.filter((p) => p !== cwd), ...(docsOutside ? [docsInfo!.path] : [])],
-    remote: !!remoteRules,
-    tools: allow?.length ? allow : DEFAULT_TOOLS,
-    deny: DEFAULT_DENY,
-    model: opts?.model,
-    effort: engineEffort(opts?.effort),
-    permissionMode: b.mode ?? modeOf(opts),
-    memory: session.memory !== MEMORY_OFF,
-    docs: !!docsInfo,
-    tickets: ticketTools.available(session),
-    settings: launchSettings(session.choice, spec.id === 'claude' ? contextLimit : null),
-    instructions: [addedInstructions(here.filter((p) => p !== cwd), session.choice), remoteRules].filter(Boolean).join('\n\n'),
+  const ctx = launchContext(session, docsInfo, remoteRules, allow, pick, b.mode ?? modeOf(opts))
+  // §16 — resuming at a message from before a summary: the engine is given
+  // the conversation as it was then (`rewound`), and its turns follow.
+  const source = forkFrom ?? session.engineSessionId
+  if (resuming && at && source && spec.id === 'claude') {
+    const cut = await rewound(cwd, source, at)
+    if (b.stopped) return
+    if (cut) {
+      getDb()
+        .prepare('UPDATE agent_turns SET anchor_session = ? WHERE session_id = ? AND anchor_session = ? AND undone_by IS NULL')
+        .run(cut, session.id, source)
+      if (forkFrom) {
+        getDb().prepare('UPDATE agent_sessions SET fork_engine = ? WHERE id = ?').run(cut, session.id)
+        forkFrom = cut
+      } else {
+        session.engineSessionId = cut
+        persist(session)
+      }
+    }
   }
   // The turn in the order it was written: the words, each attachment at the
   // point its `#handle` put it, and whatever nobody pointed at at the end.
@@ -2911,6 +3032,9 @@ async function boot(
     child,
     buffer: '',
     ultracode,
+    model: ctx.model ?? '',
+    effort: ctx.effort ?? '',
+    answering: '',
     streamingId: null,
     queue: [],
     usage: null,
@@ -3302,6 +3426,7 @@ async function boot(
           if (typeof ev.contextTokens === 'number' && ev.contextTokens > 0) {
             l.context = ev.contextTokens
             l.contextCached = ev.contextCached ?? 0
+            if (ev.model) l.answering = ev.model
           }
           break
 
@@ -3316,7 +3441,7 @@ async function boot(
             type: 'agent.compacted',
             actor,
             workspaceId,
-            payload: { before: ev.preTokens ?? 0, after: ev.contextTokens ?? 0 },
+            payload: { before: ev.preTokens ?? 0, after: ev.contextTokens ?? 0, why: ev.auto ? 'limit' : 'asked' },
           })
           changed = true
           break
@@ -3329,7 +3454,7 @@ async function boot(
           // conversation's cost over a denominator that was never turns.
           session.turns++
           if (l.usage) {
-            writeTurnUsage(session.id, l.usage, l.costSoFar, l.context, l.contextCached)
+            writeTurnUsage(session.id, answeredBy(l.usage, l.answering), l.costSoFar, l.context, l.contextCached)
             l.costSoFar = l.usage.cumulativeCostUsd
             l.usage = null
           }
@@ -3478,7 +3603,7 @@ function wake(l: Live): void {
 async function flushQueue(l: Live): Promise<void> {
   if (l.busy || !l.queue.length) return
   clearIdleTimer(l)
-  const { prompt, files, ultracode } = l.queue.shift()!
+  const { prompt, files, ultracode, opts } = l.queue.shift()!
   const encode = l.spec.encodeTurn
   if (!encode) return
   // Everything that decides whether another flush may start happens before the
@@ -3498,6 +3623,12 @@ async function flushQueue(l: Live): Promise<void> {
   // A repository on another machine: its remote tools wait for it, not the turn (`boot`).
   remoteTools.holdUntil(l.session.id, checkpointTurn(l.session, turnId, reason, 'far'))
   await checkpointTurn(l.session, turnId, reason, 'here')
+  // Stopped while that was going on: its process is on its way out, and what
+  // is written to it now has no reader.
+  if (l.child.killed || !l.child.stdin?.writable) return
+  const pick = pickFor(l.session, opts)
+  writePick(turnId, pick)
+  applyPick(l, pick)
   const command = commandIn(prompt)?.command.run === 'engine'
   const news = command ? '' : agentGit.takeNews(l.session.id) + memoryNews(l) + peersNews(l) + takeInbox(l.session.id)
   const segs = withUltracode(
@@ -3889,6 +4020,7 @@ export async function remove(
   // `/clear` is the decision to let it go: an open conversation between turns
   // is released first. One mid-turn is still refused — that is a Stop.
   if (l && opts.letGo && l.session.status === 'idle') await release(l)
+  await dropPauseSummary(sessionId)
   if (live.has(sessionId) || booting.has(sessionId)) {
     return { ok: false, reason: 'it is still running — stop it first' }
   }
@@ -4124,6 +4256,7 @@ export async function setAccount(sessionId: string, accountId: string | null): P
   const next = accounts.validAgentAccount(s.engine, accountId)
   if (next === false) return { ok: false, reason: 'That account does not run ' + s.engine + '.' }
   if (next === s.account) return { ok: true }
+  await dropPauseSummary(sessionId)
   // Its engine is being started as the account it has: changed now, the
   // process would run as one and the conversation say the other.
   if (booting.has(sessionId)) return { ok: false, reason: 'It is still starting. Change the account once it is done.' }
@@ -4207,6 +4340,7 @@ export async function undo(
     return { ok: false, detail: redo ? 'there is nothing to bring back' : 'that turn cannot be undone' }
 
   if (!redo && t.forgettable && l) await release(l)
+  await dropPauseSummary(sessionId)
 
   // The files first: they are the half that can fail, and a conversation
   // taken back over files that stayed put would be two different states.
@@ -4579,9 +4713,8 @@ export async function send(
   prompt: string,
   incoming: AttachmentInput[] = [],
   /**
-   * What the composer is set to now. Model, effort and plan are launch flags
-   * and wait for the next launch; Ultracode is a word in the turn, so it is
-   * honoured from this one.
+   * What the composer is set to now, for this turn: the model and effort are
+   * settled as it goes in (`pickFor`), Ultracode is a word in it.
    */
   opts?: EngineOptions,
 ): Promise<{ ok: true; queued: boolean } | { ok: false; reason: string }> {
@@ -4611,12 +4744,12 @@ export async function send(
   if (opts) switchMode(l, modeOf(opts))
   clearMark(sessionId)
   if (l.busy) {
-    l.queue.push({ prompt: text, files, ultracode })
+    l.queue.push({ prompt: text, files, ultracode, opts })
     agentBus.emit('changed')
     return { ok: true, queued: true }
   }
   clearIdleTimer(l)
-  l.queue.push({ prompt: text, files, ultracode })
+  l.queue.push({ prompt: text, files, ultracode, opts })
   // Not awaited: the turn is open (and busy) before flushQueue's first await,
   // and what follows is the checkpoint, which the engine waits for and the
   // window does not. Awaited, the box held the words for as long as a
@@ -4653,6 +4786,215 @@ export function applyContextLimit(limit: number | null): void {
     l.child.stdin?.write(l.spec.control.applySettings(newId('limit_'), { autoCompactWindow: limit }) + '\n')
     l.contextLimit = limit
   }
+}
+
+/* ── §6 — a conversation left alone, summarised before its cache expires ──
+ *
+ * The engine keeps a context cached for an hour. Picked up later than that,
+ * all of it is written again at twenty times the price of reading it. So a
+ * large one is compacted shortly before the hour, while it can still be read
+ * cheaply, and whoever comes back starts from the summary.
+ *
+ * Not a turn: nobody asked, nothing is edited, so there is no question in the
+ * thread, no lease on the folder and no snapshot. A process of its own runs
+ * `/compact` on the conversation and goes. Anything said meanwhile wins:
+ * the summary is dropped, and the transcript is as it was.
+ */
+
+/** Late enough that most pauses are over, early enough to be done within the hour. */
+const PAUSE_MS = 50 * 60_000
+const PAUSE_END_MS = 56 * 60_000
+/** Longer than any summary measured; past it, something is stuck. */
+const SUMMARY_MS = 5 * 60_000
+
+interface PauseSummary {
+  stopped: boolean
+  child: ChildProcess | null
+  gone: Promise<void>
+}
+const pauseSummaries = new Map<string, PauseSummary>()
+/** The turn each conversation was last tried after: a failure is not repeated every minute. */
+const pauseTried = new Map<string, string>()
+
+async function dropPauseSummary(sessionId: string): Promise<void> {
+  const s = pauseSummaries.get(sessionId)
+  if (!s) return
+  s.stopped = true
+  s.child?.kill('SIGTERM')
+  await s.gone
+}
+
+let sweeping = false
+
+/** One pass over what has been left alone. `allowOf` is the project's own tool set, part of the cache's key. */
+export async function compactPaused(allowOf: (c: Conversation) => string[] | undefined): Promise<void> {
+  const limit = loadConfig().pauseLimit
+  if (sweeping || limit === null) return
+  sweeping = true
+  try {
+    const now = Date.now()
+    const rows = getDb()
+      .prepare(
+        `SELECT s.id AS id, t.id AS turn FROM agent_sessions s
+           JOIN agent_turns t ON t.session_id = s.id AND t.seq = (SELECT MAX(seq) FROM agent_turns WHERE session_id = s.id)
+          WHERE s.engine = 'claude' AND s.hidden_at IS NULL AND s.engine_session_id IS NOT NULL
+            AND t.status = 'done' AND t.undone_by IS NULL AND t.context_tokens >= ?
+            AND t.ended_at BETWEEN ? AND ?`,
+      )
+      .all(limit, now - PAUSE_END_MS, now - PAUSE_MS) as { id: string; turn: string }[]
+    for (const r of rows) {
+      const c = get(r.id)
+      // Marked done, it is not expected back, and its summary would be paid for nothing.
+      if (!c || c.mark?.kind === 'done' || pauseTried.get(r.id) === r.turn) continue
+      if (live.has(r.id) || booting.has(r.id) || pauseSummaries.has(r.id)) continue
+      pauseTried.set(r.id, r.turn)
+      await summarisePaused(c, allowOf(c))
+    }
+  } finally {
+    sweeping = false
+  }
+}
+
+function summarisePaused(session: Conversation, allow: string[] | undefined): Promise<void> {
+  const s: PauseSummary = { stopped: false, child: null, gone: Promise.resolve() }
+  pauseSummaries.set(session.id, s)
+  s.gone = writePauseSummary(session, allow, s)
+    .catch((e) => {
+      process.stderr.write('[cockpit-core] a pause summary failed: ' + String(e) + '\n')
+    })
+    .finally(() => pauseSummaries.delete(session.id))
+  return s.gone
+}
+
+async function writePauseSummary(session: Conversation, allow: string[] | undefined, s: PauseSummary): Promise<void> {
+  const spec = claudeEngine
+  const control = spec.control!
+  const engineId = session.engineSessionId!
+  const here = session.paths.filter((p) => !remote.isRemote(p))
+  const cwd = here[0] ?? session.paths[0]!
+  const remoteRules = await remoteTools.rules(session).catch(() => '')
+  if (s.stopped) return
+  // As the last turn ran: another model reads none of its cache.
+  const last = getDb()
+    .prepare("SELECT id, model, pick FROM agent_turns WHERE session_id = ? AND undone_by IS NULL ORDER BY seq DESC LIMIT 1")
+    .get(session.id) as { id: string; model: string; pick: string | null } | undefined
+  if (!last) return
+  const pick = readPick(last.pick)
+  const projectId = session.workspaceIds.map((id) => getWorkspace(id)?.projectId).find(Boolean)
+  const ctx = launchContext(
+    session,
+    docs.docsFor(projectId ?? null, session.choice),
+    remoteRules,
+    allow,
+    { model: pick?.model || last.model, effort: pick?.effort ?? '' },
+    'acceptEdits',
+  )
+  const costBefore = restoredCost(cwd, engineId)
+  const child = spawn(spec.bin, spec.buildResumeArgs('', engineId, ctx), {
+    cwd,
+    env: engineEnv('claude', session.account),
+    stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  s.child = child
+  const say = (line: string): void => {
+    if (child.stdin?.writable) child.stdin.write(line + '\n')
+  }
+  let before = 0
+  let after = 0
+  let done = false
+  let cost = 0
+  let breakdown: ContextBreakdown | null = null
+
+  const on = (ev: NormalizedEvent): void => {
+    const requestId = ev.requestId ?? ''
+    switch (ev.kind) {
+      case 'mcp': {
+        const id = (ev.message as { id?: unknown } | undefined)?.id
+        const failed = (e: unknown) => ({ jsonrpc: '2.0', id, error: { code: -32603, message: (e as Error).message } })
+        if (ev.server !== memoryTools.SERVER) return say(control.unsupported(requestId))
+        // Only ever asked for the list of tools: a summary calls none.
+        void Promise.resolve()
+          .then(() => memoryTools.handle(session, new Set(), ev.message as never))
+          .catch(failed)
+          .then((r) => say(control.mcp!(requestId, r)))
+        return
+      }
+      case 'permission':
+        return say(control.answer(requestId, false, ev.input ?? {}, 'Only a summary is being written.'))
+      case 'hook':
+        return say(control.hook!(requestId, ''))
+      case 'control':
+        return say(control.unsupported(requestId))
+      case 'compacted':
+        done = true
+        before = ev.preTokens ?? 0
+        after = ev.contextTokens ?? 0
+        return
+      case 'usage':
+        cost = Math.max(0, (ev.usage?.cumulativeCostUsd ?? 0) - costBefore)
+        return
+      case 'end':
+        if (done) say(control.contextUsage!(newId('ctx_')))
+        else child.stdin?.end()
+        return
+      case 'context_usage':
+        breakdown = ev.breakdown ?? null
+        child.stdin?.end()
+        return
+    }
+  }
+
+  await new Promise<void>((over) => {
+    const stuck = setTimeout(() => child.kill('SIGTERM'), SUMMARY_MS)
+    let buffer = ''
+    child.stdout?.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf8')
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) if (line.trim()) for (const ev of spec.parse(line)) on(ev)
+    })
+    const finish = (): void => {
+      clearTimeout(stuck)
+      over()
+    }
+    child.stdin?.on('error', () => {})
+    child.on('close', finish)
+    child.on('error', finish)
+    say(control.open(true))
+    say(spec.encodeTurn!('/compact', []))
+  })
+  // Given up or failed before the summary was written: nothing has changed.
+  if (!done) return
+
+  // What it opened with may have been summarised away: the next launch says it whole.
+  handedOver.delete(session.id)
+  // On the turn it followed: that is where the meter reads the level, and the
+  // money was spent on this conversation.
+  const level = (breakdown as ContextBreakdown | null)?.total || after
+  getDb()
+    .prepare('UPDATE agent_turns SET context_tokens = ?, context_cached = 0, cost_usd = cost_usd + ? WHERE id = ?')
+    .run(level, cost, last.id)
+  if (breakdown) writeBreakdown(session.id, breakdown)
+  append({
+    type: 'agent.compacted',
+    actor: { kind: 'agent', engine: session.engine, sessionId: session.id },
+    workspaceId: session.workspaceIds[0] ?? null,
+    payload: { before, after: level, why: 'pause', costUsd: cost },
+  })
+  agentBus.emit('changed')
+}
+
+/** §6 — every summary of a conversation, the one it works from now marked. */
+export async function compactions(sessionId: string): Promise<ConversationCompaction[]> {
+  const c = get(sessionId)
+  if (!c || c.engine !== 'claude') return []
+  const forking = pendingFork(sessionId)
+  const source = forking?.engine ?? c.engineSessionId
+  if (!source) return []
+  const at = resumePoint(sessionId, source)
+  if (at === null) return []
+  const cwd = c.paths.find((p) => !remote.isRemote(p)) ?? c.paths[0]!
+  return compactionsIn(cwd, source, at ?? forking?.at)
 }
 
 /**

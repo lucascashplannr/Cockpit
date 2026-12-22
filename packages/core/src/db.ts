@@ -443,6 +443,8 @@ function migrate(d: Db): void {
   addColumn(d, 'agent_sessions', 'fork_engine', 'TEXT')
   addColumn(d, 'agent_sessions', 'fork_at', 'TEXT')
   addColumn(d, 'agent_turns', 'branched', 'INTEGER NOT NULL DEFAULT 0')
+  // The model and effort the turn was run at, as JSON.
+  addColumn(d, 'agent_turns', 'pick', 'TEXT')
   // Where a person says a conversation stands — Brainstorm, To review, On hold, Done, or
   // a note alone — as JSON. Nullable: an older core reads nothing.
   addColumn(d, 'agent_sessions', 'mark', 'TEXT')

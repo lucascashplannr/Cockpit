@@ -524,6 +524,8 @@ export const state = reactive({
   groupDialog: null as { projectId: string; groupId: string | null; pick: string[] } | null,
   /** The sheet that sets a conversation's or a topic's status and note. */
   markDialog: null as { on: MarkOn; id: string } | null,
+  /** §6 — the summary being read: the one in use, or the one written at `at`. */
+  summaryOf: null as { sessionId: string; at?: number } | null,
   pendingPlan: null as PlanPreview | null,
   /**
    * §4 — what produced the plan on screen, and against which base.
@@ -2576,7 +2578,8 @@ function loadComposer(): void {
       defaults?: number
     } | null
     if (!raw) return
-    if (raw.model) state.engineOptions.model = raw.model
+    // 'auto' was a choice here for a while: no engine has a model of that name.
+    if (raw.model && raw.model !== 'auto') state.engineOptions.model = raw.model
     // A composer saved before `DEFAULT_EFFORT` existed cannot say whether its
     // `high` was chosen or merely inherited, and every one of them holds the
     // old default. Read as inherited, so the fix reaches the people who have

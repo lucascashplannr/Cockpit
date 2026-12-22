@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronRight } from '@lucide/vue'
+import { ChevronRight, FoldVertical } from '@lucide/vue'
 import { modelLabel } from '@cockpit/shared'
-import type { ContextBreakdown, Conversation } from '@cockpit/shared'
-import { client } from '../../core/store.js'
+import type { ContextBreakdown, Conversation, ConversationCompaction } from '@cockpit/shared'
+import { client, state } from '../../core/store.js'
 import { CROWDED, useContextLevel } from './contextLevel.js'
 
 /**
@@ -107,6 +107,21 @@ async function loadBreakdown(): Promise<void> {
   const id = props.session.id
   const b = await client.call('agent.context', { sessionId: id }).catch(() => null)
   if (props.session.id === id) breakdown.value = b
+}
+
+/**
+ * The summary the agent works from, once there is one. Asked for with the
+ * panel: an older core has no answer, and then there is no row.
+ */
+const summary = ref<ConversationCompaction | null>(null)
+async function loadSummary(): Promise<void> {
+  const id = props.session.id
+  const list = await client.call('agent.compactions', { sessionId: id }).catch(() => [])
+  if (props.session.id === id) summary.value = list.find((c) => c.current) ?? null
+}
+function readSummary(): void {
+  open.value = false
+  state.summaryOf = { sessionId: props.session.id }
 }
 
 /** The section stays as it was left, across conversations and restarts. */
@@ -241,6 +256,7 @@ function onKey(ev: KeyboardEvent): void {
 watch(open, (isOpen) => {
   if (isOpen) {
     void loadBreakdown()
+    void loadSummary()
     now.value = Date.now()
     clock = window.setInterval(() => (now.value = Date.now()), 30_000)
     document.addEventListener('mousedown', onDocDown)
@@ -253,8 +269,13 @@ watch(open, (isOpen) => {
   }
 })
 watch(() => [u.value?.breakdownAt, props.session.id], () => {
-  if (open.value) void loadBreakdown()
-  else breakdown.value = null
+  if (open.value) {
+    void loadBreakdown()
+    void loadSummary()
+  } else {
+    breakdown.value = null
+    summary.value = null
+  }
 })
 onBeforeUnmount(() => {
   if (clock !== null) clearInterval(clock)
@@ -396,6 +417,13 @@ function secs(from: number, to: number | null): string {
         </div>
       </section>
 
+      <button v-if="summary" class="disc sum" title="What the agent works from, with what was said since" @click="readSummary">
+        <FoldVertical class="fv" />
+        Summary in use
+        <span class="ago">{{ ago(summary.at) }}</span>
+        <ChevronRight class="chev sm" />
+      </button>
+
       <dl class="facts">
         <dt>Spent</dt>
         <dd>
@@ -536,6 +564,9 @@ function secs(from: number, to: number | null): string {
   text-align: left;
 }
 .disc:hover { color: var(--text); }
+.disc.sum { padding-left: 11px; border-top: 1px solid var(--line-overlay); }
+.fv { width: 12px; height: 12px; flex: none; color: var(--accent); }
+.ago { margin-left: auto; font-weight: 400; color: var(--text-dim); }
 .chev { width: 14px; height: 14px; flex: none; color: var(--text-dim); transition: transform var(--dur-1) var(--ease-soft); }
 .chev.sm { width: 12px; height: 12px; }
 .chev.down { transform: rotate(90deg); }

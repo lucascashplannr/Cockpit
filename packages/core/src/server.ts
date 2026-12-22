@@ -4,7 +4,7 @@ import { WebSocketServer, WebSocket } from 'ws'
 import { hostname } from 'node:os'
 import {
   CLOSE_TOKEN_REFUSED, featureOn, MEMORIZE_PROMPT, MEMORY_NEW, MEMORY_OFF, PROJECT_MEMORY, PROTOCOL_VERSION, contractText, documentPrompt, handoffPrompt, isHandoff,
-  groupMemoryId, isMemorize, normalizeCommitRules, normalizeContextLimit, normalizeMarkStatuses, normalizePortRange, topicMemoryId,
+  groupMemoryId, isMemorize, normalizeCommitRules, normalizeContextLimit, normalizeMarkStatuses, normalizePauseLimit, normalizePortRange, topicMemoryId,
 } from '@cockpit/shared'
 import type {
   AgentAnswers, AgentScope, AttachmentInput, BrowserInfo, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, DeployNote, RpcRequest, RpcResponse,
@@ -146,6 +146,7 @@ function configView(): ConfigView {
     ide: c.ide,
     commitRules: normalizeCommitRules(c.commitRules),
     contextLimit: c.contextLimit,
+    pauseLimit: c.pauseLimit,
     shell: c.shell ?? null,
     journalRetentionDays: c.journalRetentionDays,
     portRange: c.portRange,
@@ -383,6 +384,13 @@ function allowFor(projectId?: string): string[] | undefined {
   const { manifest } = readManifest(project.manifestPath)
   const allow = manifest?.agents?.allow
   return allow?.length ? allow : undefined
+}
+
+/** §6 — conversations left alone, summarised before their cache expires. Run every minute. */
+export function compactPaused(): void {
+  void agents.compactPaused((c) => allowFor(registry.getWorkspace(c.workspaceIds[0] ?? '')?.projectId)).catch((e) => {
+    process.stderr.write('[cockpit-core] a pause summary failed: ' + String(e) + '\n')
+  })
 }
 
 type Handler = (params: never, ws: WebSocket) => unknown | Promise<unknown>
@@ -694,6 +702,7 @@ const handlers: Record<string, Handler> = {
       if (p.commitRules) c.commitRules = normalizeCommitRules({ ...c.commitRules, ...p.commitRules })
       // Read by each launch: a conversation already running keeps its own until it is let go.
       if ('contextLimit' in p) c.contextLimit = normalizeContextLimit(p.contextLimit)
+      if ('pauseLimit' in p) c.pauseLimit = normalizePauseLimit(p.pauseLimit)
       // Read by each terminal as it opens; one already open keeps its shell.
       if ('shell' in p) c.shell = p.shell?.trim() || null
       // At least a day: the next prune runs on it, and nothing lives shorter than a day here.
@@ -1605,6 +1614,7 @@ const handlers: Record<string, Handler> = {
    */
   'agent.transcript': (p: { sessionId: string }) => agents.transcript(p.sessionId),
   'agent.context': (p: { sessionId: string }) => agents.contextBreakdown(p.sessionId),
+  'agent.compactions': (p: { sessionId: string }) => agents.compactions(p.sessionId),
   /**
    * §3.7 — what reverting to a turn would throw away, before it is thrown.
    */

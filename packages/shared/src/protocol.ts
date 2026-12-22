@@ -8,7 +8,7 @@ import type { CockpitEvent } from './events.js'
 import type { EngineModel } from './engine-models.js'
 import type {
   AddRepoSource, AgentAnswers, AgentLoadout, AgentScope, AttachmentInput, BranchRef, Conversation, ConversationMark, ConversationMarkKind, ConversationSummary, LoadoutChoice, PermissionMode, SkillInfo, SkillWhere,
-  CockpitSettings, ConflictFile, ContextBreakdown, ConflictProposal, ReviewStatus,
+  CockpitSettings, ConflictFile, ContextBreakdown, ConversationCompaction, ConflictProposal, ReviewStatus,
   CommandRunResult, CommitDetail, CommitGraph, FileBlame, CommitPreview, CoreStatus, Declaration, Declarations, DeclaredCommand,
   DeclaredServer, MovedProject, MoveJob, MovePlan,
   DatabasePlan,
@@ -73,7 +73,7 @@ export interface ServerBoardRow {
  * something the window is the source of truth for anyway.
  */
 export interface EngineOptions {
-  /** An alias the engine understands: `opus`, `sonnet`, `haiku`. */
+  /** An id or alias the engine understands: `opus`, `sonnet`, `haiku`. */
   model?: string
   /**
    * `low` | `medium` | `high` | `xhigh` | `max` | `ultracode`. The last is not
@@ -81,8 +81,8 @@ export interface EngineOptions {
    */
   effort?: string
   /**
-   * Who approves tool calls. Unlike the model and the effort it can change
-   * mid-conversation: the engine is told on the next turn.
+   * Who approves tool calls. Unlike the model and the effort, which wait for
+   * the next turn, it applies to the one in flight.
    */
   permissionMode?: PermissionMode
   /** The old spelling of `permissionMode: 'plan'`, still read. */
@@ -1307,7 +1307,7 @@ export interface Rpc {
       sessionId: string
       prompt: string
       attachments?: AttachmentInput[]
-      /** The composer as it is now; Ultracode and the mode take effect mid-conversation. */
+      /** The composer as it is now: it applies to this turn. */
       options?: EngineOptions
     }
     result: { ok: true; queued: boolean } | { ok: false; reason: string }
@@ -1373,6 +1373,8 @@ export interface Rpc {
   'agent.transcript': { params: { sessionId: string }; result: CockpitEvent[] }
   /** §6 — what fills the window, as of the end of the last turn that said. */
   'agent.context': { params: { sessionId: string }; result: ContextBreakdown | null }
+  /** §6 — every summary the engine wrote of the conversation, oldest first. */
+  'agent.compactions': { params: { sessionId: string }; result: ConversationCompaction[] }
   /**
    * §3.7 — what going back to a turn would change, per repository, before it
    * changes anything. An undo that says "this will revert 12 files, +340 −18"
