@@ -6,6 +6,7 @@ import {
 } from '@lucide/vue'
 import type { BrowserHover, BrowserInfo, BrowserInput, BrowserPicked, BrowserState, DeclaredServer, Workspace } from '@cockpit/shared'
 import { browserKey, client, onBrowserPush, openLink, referToAgent, remoteCore, runningServers, state, toast } from '../../core/store.js'
+import type { BrowserPush } from '../../core/store.js'
 import BrowserDevtools from './BrowserDevtools.vue'
 import OverflowMenu from '../OverflowMenu.vue'
 
@@ -123,6 +124,7 @@ function watchKey(k: string | null): void {
   watching = k
   page.value = null
   clearFrame()
+  held.clear()
   if (!k) return
   stopPush = onBrowserPush(k, (m) => {
     if (m.t === 'browser-state') {
@@ -131,11 +133,14 @@ function watchKey(k: string | null): void {
       if (!editing.value) address.value = m.state.url === 'about:blank' ? '' : hostOf(m.state.url)
       if (!m.state.open) clearFrame()
     } else if (m.t === 'browser-frame') {
-      show(m.data, m.width, m.height)
+      void show(m).finally(() => {
+        // Drawn, or passed over: either way the core may send another.
+        if (m.n !== undefined) void client.call('browser.seen', { key: k, n: m.n }).catch(() => {})
+      })
     }
   })
   // On this machine the socket is free: every frame exact, moving or still.
-  void client.call('browser.watch', { key: k, lossless: !remoteCore }).catch(() => {})
+  void client.call('browser.watch', { key: k, lossless: !remoteCore, remote: remoteCore }).catch(() => {})
 }
 
 /*
@@ -143,8 +148,13 @@ function watchKey(k: string | null): void {
  * the main thread (an ImageBitmap: 6 to 8 ms, half what an <img> takes), one
  * that is overtaken while decoding is dropped, and it is drawn onto one canvas
  * kept at 2x. PNG throughout when the core is on this machine; over a network,
- * JPEG while the page moves and one PNG once it settles.
+ * JPEG while the page moves and one PNG once it settles, and each is answered
+ * so the core never sends more than this window draws.
  */
+type Frame = Extract<BrowserPush, { t: 'browser-frame' }>
+/** The last sharp frames from a core on a network, which names one again (a blinking caret) instead of sending it. */
+const held = new Map<number, Uint8Array<ArrayBuffer>>()
+const HELD = 4
 let asked = 0
 let drawn = 0
 let last: ImageBitmap | null = null
@@ -155,12 +165,28 @@ function clearFrame(): void {
   last = null
   drawn = ++asked
 }
-function show(data: string, width: number, height: number): void {
+function bytesOf(m: Frame): Uint8Array<ArrayBuffer> | null {
+  if (m.data !== undefined) {
+    const bin = atob(m.data)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return bytes
+  }
+  const bytes = m.image ?? (m.sharp !== undefined ? held.get(m.sharp) : undefined)
+  if (bytes && m.sharp !== undefined) {
+    held.delete(m.sharp)
+    held.set(m.sharp, bytes)
+    for (const s of held.keys()) if (held.size > HELD) held.delete(s)
+  }
+  return bytes ?? null
+}
+function show(m: Frame): Promise<void> {
+  const { width, height } = m
   const n = ++asked
-  const bin = atob(data)
-  const bytes = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-  createImageBitmap(new Blob([bytes], { type: data.startsWith('iVBOR') ? 'image/png' : 'image/jpeg' }))
+  const bytes = bytesOf(m)
+  if (!bytes) return Promise.resolve()
+  // 0x89: a PNG's first byte.
+  return createImageBitmap(new Blob([bytes], { type: bytes[0] === 0x89 ? 'image/png' : 'image/jpeg' }))
     .then((im) => {
       if (n < drawn) return im.close()
       drawn = n

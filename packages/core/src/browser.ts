@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname, platform } from 'node:os'
 import { join } from 'node:path'
 import type { BrowserContext, CDPSession, Page, Request } from 'playwright-core'
@@ -53,12 +53,34 @@ const BODY_MAX = 256 * 1024
 
 export type LogLine = BrowserLogLine
 
-interface Watcher {
+export interface Watcher {
   send(msg: Record<string, unknown>): void
   /** The socket's own backlog: frames are held, not queued, while it is full. */
   backlog(): number
   /** A window on this machine: the socket is free, so every frame can be exact. */
   lossless?: boolean
+  /** A window on another machine: its frames are bytes, and paced by what it says it has drawn. */
+  link?: Link
+}
+
+/** The live view's way to a window on a network. */
+export interface Link {
+  /** A frame's header, then its image as it is (base64 in JSON would be a third more). */
+  sendBytes(head: Record<string, unknown>, image: Buffer): void
+  /** Frames sent and not drawn yet, and when each left; the `timed` ones tell how the link does. */
+  flight: Map<number, { at: number; sharp: boolean; timed: boolean }>
+  sent: number
+  /** The newest frame, waiting for room: a newer one takes its place. */
+  next: Frame | null
+  /** The sharp frames the window still holds, oldest first. */
+  kept: number[]
+  /** How long a moving frame takes to be drawn: lately, and at its best. */
+  delay: number
+  best: number
+}
+
+export function linkOf(sendBytes: Link['sendBytes']): Link {
+  return { sendBytes, flight: new Map(), sent: 0, next: null, kept: [], delay: 0, best: Infinity }
 }
 
 interface Tab {
@@ -79,6 +101,8 @@ interface Tab {
   fit: boolean
   /** A move or a wheel queued and not applied yet: the next one joins it rather than queue behind it. */
   queued: BrowserInput | null
+  /** Wheel events the page has been given and not painted yet. */
+  wheels: Set<Promise<void>>
   /** The Network list, oldest first, and each entry's request for its detail. */
   net: BrowserRequest[]
   reqs: Map<string, Request>
@@ -87,6 +111,8 @@ interface Tab {
   error: string | null
   /** The address that failed, which the error page stands in for. */
   failedUrl: string | null
+  /** When the person last pressed a key in it. */
+  typedAt: number
   /** When the cursor under the person's pointer was last read. */
   cursorAt: number
   /** What the watchers have not been sent yet; flushed a few times a second. */
@@ -226,6 +252,23 @@ export function hasArm64(exe: string): boolean {
   }
 }
 
+/**
+ * A Linux GPU this process may use. Headless Chromium paints on the CPU unless
+ * told otherwise; on a home server's Intel graphics a page scrolls at 55
+ * frames a second rather than 40, and answers sooner while a sharp frame is
+ * taken. In a container the device has to be handed in, and the EGL driver
+ * installed (deploy/docker-compose.yml, deploy/Dockerfile).
+ */
+function hasGpu(): boolean {
+  if (platform() !== 'linux') return false
+  try {
+    accessSync('/dev/dri/renderD128', constants.R_OK | constants.W_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function ensureContext(): Promise<BrowserContext> {
   if (context) return context
   if (launching) return launching
@@ -243,11 +286,15 @@ async function ensureContext(): Promise<BrowserContext> {
     // A screen at 2x, not only a page emulating one: headless then paints, and
     // casts, at 2x, so the live view is sharp while it moves and needs no
     // second capture when it stops. What the agent is given stays 1x.
-    const args: string[] = ['--force-device-scale-factor=' + SHARP_SCALE]
+    // On Linux, a server most often, there is no GPU to paint with: at 2x a
+    // scroll ran at 9 to 16 frames a second, at 1x at 50. There the page moves
+    // at 1x and its sharp frame comes when it stops.
+    const args: string[] = ['--force-device-scale-factor=' + (platform() === 'linux' ? 1 : SHARP_SCALE)]
     // Docker's default seccomp profile refuses the namespaces Chromium's
     // sandbox is made of, and /dev/shm there is 64 MB. The container is the
     // sandbox on a server.
     if (platform() === 'linux' && inContainer()) args.push('--no-sandbox', '--disable-dev-shm-usage')
+    if (hasGpu()) args.push('--use-angle=gl-egl', '--ignore-gpu-blocklist')
     const ctx = await chromium.launchPersistentContext(PROFILE, {
       executablePath: nativeOf(exe),
       headless: true,
@@ -356,7 +403,7 @@ async function makeTab(key: string, had: Tab | undefined): Promise<Tab> {
   pendingWatchers.delete(key)
   const t: Tab = {
     key, page, cdp: null, casting: false, watchers, log: [], logRead: 0, usedAt: Date.now(), acting: 0,
-    inputs: Promise.resolve(), fit: true, queued: null, net: [], reqs: new Map(), loading: false, error: null, failedUrl: null, cursorAt: 0,
+    inputs: Promise.resolve(), fit: true, queued: null, wheels: new Set(), net: [], reqs: new Map(), loading: false, error: null, failedUrl: null, typedAt: 0, cursorAt: 0,
     pend: { console: [], requests: new Map(), reset: false, timer: null },
   }
   tabs.set(key, t)
@@ -623,8 +670,18 @@ function pushState(t: Tab, extra: Partial<BrowserState> = {}): void {
 const SHARP_SCALE = 2
 /** Chromium's own frames while the page moves: at 2x pixels, 70 keeps up near 150 KB a frame. */
 const CAST_QUALITY = 70
+/** The same at 1x, best first: a link that falls behind gets the next one down. */
+const SOFT_QUALITY = [60, 40, 25]
 /** No paint for this long and the page is still: time for the sharp frame. */
 const SETTLE_MS = 120
+/** The same when the sharp frame is painted anew: up to 200 ms, which must not land between two keystrokes. */
+const SETTLE_SOFT_MS = 250
+/** And while the person types: a pause between words is not the end. */
+const SETTLE_TYPING_MS = 700
+/** Frames on their way to a window on a network. More would be a queue: smooth, and late. */
+const IN_FLIGHT = 2
+/** A frame unanswered for this long is not waited for. */
+const LOST_MS = 2000
 /** A window this far behind gets no moving frames; it is sent the next one when it catches up. */
 const BEHIND = 1_500_000
 
@@ -643,24 +700,34 @@ const BEHIND = 1_500_000
  * what was painted, about 20 ms. (A Chromium that ignores the 2x screen casts
  * at 1x; its settle capture asks for 2x itself, a re-render at 40 to 90 ms.)
  */
-async function startCast(t: Tab): Promise<void> {
+async function startCast(t: Tab, settle = true): Promise<void> {
   if (t.casting || t.page.isClosed()) return
   t.casting = true
   const c = castOf(t)
   c.format = formatFor(t)
-  try {
-    const cdp = await cdpOf(t)
-    await cdp.send('Page.startScreencast', {
-      format: c.format,
-      ...(c.format === 'jpeg' ? { quality: CAST_QUALITY } : {}),
-      maxWidth: 3840,
-      maxHeight: 2400,
-      everyNthFrame: 1,
-    })
-    sharpen(t)
-  } catch {
-    t.casting = false
+  const run = ++c.run
+  // Chromium refuses while the page changes process, which is when a tab's
+  // first address opens. Given up on there, the tab stayed blank for good.
+  for (let tries = 0; tries < 40; tries++) {
+    try {
+      const cdp = await cdpOf(t)
+      await cdp.send('Page.startScreencast', {
+        format: c.format,
+        ...(c.format === 'jpeg' ? { quality: c.native === false ? SOFT_QUALITY[c.tier] : CAST_QUALITY } : {}),
+        maxWidth: 3840,
+        maxHeight: 2400,
+        everyNthFrame: 1,
+      })
+      if (settle) sharpen(t)
+      return
+    } catch {
+      await sleep(50)
+      // Stopped, or started anew, meanwhile.
+      if (c.run !== run || !t.casting) return
+      if (t.page.isClosed() || !t.watchers.size) break
+    }
   }
+  t.casting = false
 }
 
 /**
@@ -698,16 +765,93 @@ function onFrame(t: Tab, cdp: CDPSession, f: CastFrame): void {
   // Pixels seen a moment ago, already taken sharp: a caret blinking in a
   // focused field, a spinner's frames. Sent sharp at once, nothing captured.
   const known = c.sharp.get(f.data)
-  const frame = known ?? { t: 'browser-frame', key: t.key, data: f.data, width: Math.round(f.metadata.deviceWidth), height: Math.round(f.metadata.deviceHeight) }
-  for (const w of t.watchers) if (w.backlog() < BEHIND) w.send(frame)
+  const frame: Frame = known ? { ...known, key: t.key } : { t: 'browser-frame', key: t.key, data: f.data, width: Math.round(f.metadata.deviceWidth), height: Math.round(f.metadata.deviceHeight) }
+  for (const w of t.watchers) give(w, frame, BEHIND)
   void ackWhenTaken(t, cdp, f.sessionId)
   // Exact already: nothing to settle into.
-  if (!known && c.format !== 'png') c.settle = setTimeout(() => sharpen(t), SETTLE_MS)
+  if (!known && (c.format !== 'png' || !c.native)) c.settle = setTimeout(() => sharpen(t), c.native ? SETTLE_MS : Date.now() - t.typedAt < SETTLE_TYPING_MS ? SETTLE_TYPING_MS : SETTLE_SOFT_MS)
+}
+
+/** One picture of the page. `sharp` names a settled one, so a window that holds it is not sent it again. */
+interface Frame {
+  t: 'browser-frame'
+  key: string
+  data: string
+  width: number
+  height: number
+  sharp?: number
+  [more: string]: unknown
+}
+
+/** A frame for one window: now if it keeps up, else the newest once it does (a link), or not at all. */
+function give(w: Watcher, frame: Frame, behind: number): void {
+  const l = w.link
+  if (!l) {
+    if (w.backlog() < behind) w.send(frame)
+  } else if (roomIn(l)) put(w, l, frame)
+  else l.next = frame
+}
+
+function roomIn(l: Link): boolean {
+  const now = Date.now()
+  for (const [n, f] of l.flight) if (now - f.at > LOST_MS) l.flight.delete(n)
+  return l.flight.size < IN_FLIGHT
+}
+
+function put(w: Watcher, l: Link, frame: Frame): void {
+  l.next = null
+  const { data, ...head } = frame
+  const n = ++l.sent
+  // Behind a sharp one, ten times its size, a frame's time says nothing of the link.
+  const sharp = frame.sharp !== undefined
+  l.flight.set(n, { at: Date.now(), sharp, timed: !sharp && ![...l.flight.values()].some((f) => f.sharp) })
+  if (frame.sharp !== undefined) {
+    const held = l.kept.includes(frame.sharp)
+    l.kept = [...l.kept.filter((s) => s !== frame.sharp), frame.sharp].slice(-SHARP_KEPT)
+    if (held) return w.send({ ...head, n })
+  }
+  l.sendBytes({ ...head, n }, Buffer.from(data, 'base64'))
+}
+
+/**
+ * A window on a network has drawn frame `n`. This, not the socket's backlog,
+ * says how far behind it is: a proxy and the system's own buffers take
+ * megabytes at once and look empty from here.
+ */
+export function seen(key: string, w: Watcher, n: number): void {
+  const l = w.link
+  const f = l?.flight.get(n)
+  if (!l || !f) return
+  l.flight.delete(n)
+  if (f.timed) {
+    const took = Date.now() - f.at
+    l.best = Math.min(l.best, took)
+    l.delay = l.delay ? l.delay * 0.8 + took * 0.2 : took
+  }
+  if (l.next) put(w, l, l.next)
+  const t = existing(key)
+  if (t && f.timed) void tune(t)
+}
+
+/** Lighter moving frames for a link that queues them, better ones when it has kept up a while. */
+async function tune(t: Tab): Promise<void> {
+  const c = castOf(t)
+  if (!t.casting || c.native !== false || c.format !== 'jpeg') return
+  const queued = Math.max(0, ...[...t.watchers].map((w) => (w.link ? w.link.delay - w.link.best : 0)))
+  const since = Date.now() - c.tunedAt
+  const tier = queued > 60 && since > 800 ? c.tier + 1 : queued < 20 && since > 10_000 ? c.tier - 1 : c.tier
+  if (tier === c.tier || !SOFT_QUALITY[tier]) return
+  c.tier = tier
+  c.tunedAt = Date.now()
+  await stopCast(t)
+  // Mid-scroll: the sharp frame waits for the page to stop, as ever.
+  if (t.watchers.size) await startCast(t, false)
 }
 
 /** The next frame is made once the window has the last: a slow link gets fewer, never older, frames. */
 async function ackWhenTaken(t: Tab, cdp: CDPSession, sessionId: number): Promise<void> {
-  for (let i = 0; i < 100 && [...t.watchers].some((w) => w.backlog() > BEHIND / 3); i++) await sleep(15)
+  const full = (w: Watcher) => (w.link ? !roomIn(w.link) : w.backlog() > BEHIND / 3)
+  for (const until = Date.now() + 1500; Date.now() < until && [...t.watchers].some(full); ) await sleep(5)
   await cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
 }
 
@@ -720,10 +864,17 @@ interface Cast {
   /** The last screencast frame, to know a repaint of the same pixels. */
   lastCast?: string
   /** The last few sharp frames, by the screencast frame they stand for. */
-  sharp: Map<string, Record<string, unknown>>
+  sharp: Map<string, Frame>
   /** The cast is 2x itself; known from its first frame. */
   native?: boolean
   format?: 'png' | 'jpeg'
+  /** Which SOFT_QUALITY moving frames are at, and since when. */
+  tier: number
+  tunedAt: number
+  /** The cast is stopped while a sharp frame is taken; this takes it up again. */
+  resume?: () => Promise<void>
+  /** Counts the starts, so one still trying knows it was replaced. */
+  run: number
 }
 
 /** A frame's width in pixels, read from its PNG or JPEG header; 0 if not found. */
@@ -740,10 +891,11 @@ export function frameWidth(b64: string): number {
   return 0
 }
 const SHARP_KEPT = 3
+let sharpId = 0
 const casts = new WeakMap<Tab, Cast>()
 function castOf(t: Tab): Cast {
   let c = casts.get(t)
-  if (!c) casts.set(t, (c = { seq: 0, busy: false, again: false, sharp: new Map() }))
+  if (!c) casts.set(t, (c = { seq: 0, busy: false, again: false, sharp: new Map(), tier: 0, tunedAt: 0, run: 0 }))
   return c
 }
 
@@ -765,20 +917,40 @@ function sharpen(t: Tab): void {
       const of = c.lastCast
       const v = t.page.viewportSize() ?? DEFAULT_VIEWPORT
       let shot: { data: string }
+      let moved = false
       if (c.native) {
         shot = (await t.cdp.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true })) as { data: string }
       } else {
         const m = (await t.cdp.send('Page.getLayoutMetrics')) as { cssVisualViewport: { pageX: number; pageY: number } }
-        shot = (await t.cdp.send('Page.captureScreenshot', {
-          format: 'jpeg',
-          quality: 80,
-          optimizeForSpeed: true,
-          clip: { x: m.cssVisualViewport.pageX, y: m.cssVisualViewport.pageY, width: v.width, height: v.height, scale: SHARP_SCALE },
-        })) as { data: string }
+        // Painted at 2x for the capture then at 1x again, the page casts a
+        // frame of each, and both would be drawn over the sharp one. With the
+        // cast stopped meanwhile it sends one, the bytes of the last: dropped
+        // as a repaint, while a page that did change sends something else.
+        const resume = async () => {
+          if (c.resume !== resume) return
+          c.resume = undefined
+          if (!t.casting) return
+          t.casting = false
+          await startCast(t, false)
+        }
+        c.resume = resume
+        await t.cdp.send('Page.stopScreencast')
+        try {
+          shot = (await t.cdp.send('Page.captureScreenshot', {
+            format: 'png',
+            // A slow link gains more from a smaller picture than from a sooner one.
+            optimizeForSpeed: c.tier === 0,
+            clip: { x: m.cssVisualViewport.pageX, y: m.cssVisualViewport.pageY, width: v.width, height: v.height, scale: SHARP_SCALE },
+          })) as { data: string }
+        } finally {
+          // Taken up already by the person's hand: this picture is of before it.
+          moved = c.resume !== resume
+          await resume()
+        }
       }
-      if (seq !== c.seq) return
-      const frame = { t: 'browser-frame', key: t.key, data: shot.data, width: v.width, height: v.height }
-      for (const w of t.watchers) if (w.backlog() < 4_000_000) w.send(frame)
+      if (moved || seq !== c.seq) return
+      const frame: Frame = { t: 'browser-frame', key: t.key, data: shot.data, width: v.width, height: v.height, sharp: ++sharpId }
+      for (const w of t.watchers) give(w, frame, 4_000_000)
       if (of) {
         c.sharp.delete(of)
         c.sharp.set(of, frame)
@@ -801,6 +973,7 @@ async function stopCast(t: Tab): Promise<void> {
   if (!t.casting) return
   t.casting = false
   const c = castOf(t)
+  c.resume = undefined
   c.sharp.clear()
   // A restarted cast's first frame must not be taken for a repaint of the last.
   c.lastCast = undefined
@@ -922,6 +1095,9 @@ export function input(key: string, i: BrowserInput): Promise<void> {
   const t = existing(key)
   if (!t) return Promise.resolve()
   t.usedAt = Date.now()
+  if (i.kind === 'key' || i.kind === 'text') t.typedAt = t.usedAt
+  // The page answers the hand at once; the sharp frame can wait for it to stop.
+  if (i.kind !== 'move') void casts.get(t)?.resume?.()
   // A trackpad sends a wheel event every few milliseconds, faster than a page
   // takes them: queued one by one, a flick kept scrolling long after the
   // fingers stopped. One still waiting takes the next one's distance instead.
@@ -946,6 +1122,9 @@ export function input(key: string, i: BrowserInput): Promise<void> {
   return t.inputs
 }
 
+/** How many wheel events may be on their way into the page at once. */
+const WHEELS = 4
+
 async function apply(t: Tab, i: BrowserInput): Promise<void> {
   const m = t.page.mouse
   switch (i.kind) {
@@ -963,7 +1142,15 @@ async function apply(t: Tab, i: BrowserInput): Promise<void> {
     case 'wheel':
       // One call, at the pointer, rather than Playwright's move then wheel.
       if (t.cdp) {
-        await t.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: i.x ?? 0, y: i.y ?? 0, deltaX: i.dx ?? 0, deltaY: i.dy ?? 0 })
+        // Answered once the page has painted it, 50 ms on a server with no GPU:
+        // waited for one by one, a scroll moved twenty times a second. A few
+        // overlap (they are taken in order); past that, the next ones add up.
+        const sent = t.cdp
+          .send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: i.x ?? 0, y: i.y ?? 0, deltaX: i.dx ?? 0, deltaY: i.dy ?? 0 })
+          .then(() => {}, () => {})
+          .finally(() => t.wheels.delete(sent))
+        t.wheels.add(sent)
+        if (t.wheels.size >= WHEELS) await Promise.race(t.wheels)
       } else {
         await m.move(i.x ?? 0, i.y ?? 0)
         await m.wheel(i.dx ?? 0, i.dy ?? 0)

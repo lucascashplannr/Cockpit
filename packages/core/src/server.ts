@@ -399,12 +399,25 @@ type Handler = (params: never, ws: WebSocket) => unknown | Promise<unknown>
  * What each window is watching in the agent's browser, so a closed socket
  * stops its screencast and a second watch of the same tab is not two.
  */
-const browserWatches = new WeakMap<WebSocket, Map<string, () => void>>()
+const browserWatches = new WeakMap<WebSocket, Map<string, BrowserWatch>>()
+interface BrowserWatch {
+  watcher: browser.Watcher
+  stop: () => void
+}
 
-function watchesOf(ws: WebSocket): Map<string, () => void> {
+function watchesOf(ws: WebSocket): Map<string, BrowserWatch> {
   let m = browserWatches.get(ws)
   if (!m) browserWatches.set(ws, (m = new Map()))
   return m
+}
+
+/** A browser frame as one binary message: the header's length (4 bytes), the header as JSON, the image. */
+function sendFrame(ws: WebSocket, head: Record<string, unknown>, image: Buffer): void {
+  if (ws.readyState !== WebSocket.OPEN) return
+  const json = Buffer.from(JSON.stringify(head))
+  const size = Buffer.alloc(4)
+  size.writeUInt32BE(json.length)
+  ws.send(Buffer.concat([size, json, image]), { binary: true })
 }
 
 function browserKey(p: { key?: unknown }): string {
@@ -1722,24 +1735,30 @@ const handlers: Record<string, Handler> = {
   // The agent's browser (browser.ts). A window watches one tab at a time per
   // Browser tool; frames and state come to that socket only.
   'browser.info': (): BrowserInfo => ({ ...browser.info(), host: hostname() }),
-  'browser.watch': (p: { key: string; lossless?: boolean }, ws: WebSocket) => {
+  'browser.watch': (p: { key: string; lossless?: boolean; remote?: boolean }, ws: WebSocket) => {
     const key = browserKey(p)
     const mine = watchesOf(ws)
     if (mine.has(key)) return { ok: true }
-    const stop = browser.watch(key, {
+    const watcher: browser.Watcher = {
       send: (msg) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
       },
       backlog: () => ws.bufferedAmount,
       lossless: p.lossless === true,
-    })
-    mine.set(key, stop)
+      ...(p.remote === true ? { link: browser.linkOf((head, image) => sendFrame(ws, head, image)) } : {}),
+    }
+    mine.set(key, { watcher, stop: browser.watch(key, watcher) })
     return { ok: true }
+  },
+  'browser.seen': (p: { key: string; n: number }, ws: WebSocket) => {
+    const key = browserKey(p)
+    const w = watchesOf(ws).get(key)
+    if (w) browser.seen(key, w.watcher, Number(p.n))
   },
   'browser.unwatch': (p: { key: string }, ws: WebSocket) => {
     const key = browserKey(p)
     const mine = watchesOf(ws)
-    mine.get(key)?.()
+    mine.get(key)?.stop()
     mine.delete(key)
     return { ok: true }
   },
@@ -1883,7 +1902,7 @@ export function startServer(port = DEFAULT_PORT): WebSocketServer {
     })
 
     const unwatchAll = () => {
-      for (const stop of browserWatches.get(ws)?.values() ?? []) stop()
+      for (const w of browserWatches.get(ws)?.values() ?? []) w.stop()
       browserWatches.delete(ws)
     }
     ws.on('close', () => {

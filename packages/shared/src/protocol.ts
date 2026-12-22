@@ -1473,8 +1473,15 @@ export interface Rpc {
   /** The agent's browser (core browser.ts): which Chromium, and whether it is up. */
   'browser.info': { params: Record<string, never>; result: BrowserInfo }
   /** Start getting `browser-state` / `browser-frame` for a tab, on this socket only. */
-  /** `lossless`: a window on the core's own machine, sent exact frames while the page moves. */
-  'browser.watch': { params: { key: string; lossless?: boolean }; result: { ok: true } }
+  /**
+   * `lossless`: a window on the core's own machine, sent exact frames while the page moves.
+   * `remote`: a window across a network. Its frames are binary messages (the
+   * header's length in 4 bytes, the push as JSON, the image) and it answers
+   * each with `browser.seen`; two are on their way at most.
+   */
+  'browser.watch': { params: { key: string; lossless?: boolean; remote?: boolean }; result: { ok: true } }
+  /** Frame `n` has been drawn (or passed over): there is room for another. */
+  'browser.seen': { params: { key: string; n: number }; result: void }
   'browser.unwatch': { params: { key: string }; result: { ok: true } }
   /** Open a URL (or back / forward / reload) in a tab, made if there is none. */
   'browser.navigate': { params: { key: string; url: string }; result: BrowserState }
@@ -1693,8 +1700,12 @@ export type ServerPush =
    * Sent to that window only, never broadcast: a frame is tens of kilobytes.
    */
   | { t: 'browser-state'; state: BrowserState }
-  /** One screencast frame, a base64 JPEG of the page at `width`×`height` CSS pixels. */
-  | { t: 'browser-frame'; key: string; data: string; width: number; height: number }
+  /**
+   * One screencast frame, the page at `width`×`height` CSS pixels: `data` in
+   * base64, or `image` for a `remote` watcher, whose frames are numbered `n`.
+   * `sharp` names a settled frame. With neither, it is one the window holds.
+   */
+  | { t: 'browser-frame'; key: string; data?: string; image?: Uint8Array<ArrayBuffer>; width: number; height: number; n?: number; sharp?: number }
   /**
    * What the devtools gained since the last push: console lines, and requests
    * new or changed (same id = the same request, further along). `reset` drops

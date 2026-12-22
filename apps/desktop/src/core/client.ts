@@ -92,11 +92,19 @@ export class CoreClient {
     }
     this.h.onState('connecting')
     const ws = new WebSocket(this.url, coreProtocols(this.token()))
+    ws.binaryType = 'arraybuffer'
     this.ws = ws
 
     ws.onmessage = (ev) => {
       // A socket that has been replaced says nothing more.
       if (this.ws !== ws) return
+      // The one binary message: a browser frame, its header then its image.
+      if (ev.data instanceof ArrayBuffer) {
+        const size = new DataView(ev.data).getUint32(0)
+        const head = JSON.parse(new TextDecoder().decode(new Uint8Array(ev.data, 4, size))) as Extract<ServerPush, { t: 'browser-frame' }>
+        this.h.onBrowser({ ...head, image: new Uint8Array(ev.data, 4 + size) })
+        return
+      }
       let msg: ServerMessage
       try {
         msg = JSON.parse(ev.data as string) as ServerMessage

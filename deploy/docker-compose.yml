@@ -93,6 +93,13 @@ services:
     # acts only on cockpit-* containers (a check in the core, not a habit).
     group_add:
       - "${DOCKER_GID:-110}"
+      # The host's render group (`getent group render`), for the GPU below.
+      - "${RENDER_GID:-993}"
+    # The host's GPU, which the agent's browser paints with: without it a page
+    # is drawn on the CPU and its live view is a third slower. On a machine
+    # that has none, point GPU_DEVICE at /dev/null.
+    devices:
+      - ${GPU_DEVICE:-/dev/dri}:${GPU_DEVICE:-/dev/dri}
     environment:
       COCKPIT_HOME: /srv/cockpit/home
       COCKPIT_PROJECTS: /srv/cockpit/projects
