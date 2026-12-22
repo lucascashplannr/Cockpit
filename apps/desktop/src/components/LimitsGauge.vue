@@ -2,32 +2,42 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { AccountLimits } from '@cockpit/shared'
 import { ArrowRight, ChartColumn, RefreshCw } from '@lucide/vue'
-import { loadLimits, nearestLimit, state } from '../core/store.js'
+import { accountFor, activeAgentScope, limitsOf, loadLimits, nearestLimit, openThreadFor, state } from '../core/store.js'
 import LimitBars from './LimitBars.vue'
 
 /**
- * Usage, on the rail: a ring for the Claude account nearest one of its plan
- * limits, and behind it the Claude app's "Plan usage limits" popover, every
- * account in it, ending on the way to the Usage sheet. It was two buttons, the
- * ring and Usage, and they answer the same question.
+ * Usage, on the rail: a ring for the 5-hour limit of the account in use here,
+ * and behind it the Claude app's "Plan usage limits" popover, every account in
+ * it, ending on the way to the Usage sheet. It was two buttons, the ring and
+ * Usage, and they answer the same question.
  *
- * On the rail because it is the window's, not a project's or a conversation's,
- * and it should be in view whatever is open. It spent a version as bars inside
+ * On the rail so it is in view whatever is open. It spent a version as bars inside
  * the composer's account menu, where it was only seen while picking.
  */
 
 const accounts = computed<AccountLimits[]>(() => state.accountLimits ?? [])
 const nearest = computed(() => nearestLimit())
 
-const top = (l: AccountLimits) => (l.limits.length ? Math.max(...l.limits.map((x) => x.percent)) : -1)
-
-/** The ring's account: the nearest one, or the only one read. */
-const lead = computed<AccountLimits | null>(() => {
-  const read = accounts.value.filter((l) => l.limits.length)
-  if (!read.length) return null
-  return read.reduce((a, b) => (top(b) > top(a) ? b : a))
+/**
+ * The ring's account: the open conversation's, or with none open the one the
+ * composer's picker shows. `accountFor` is null on a service without accounts,
+ * which only ever ran the machine's own login.
+ */
+const accountId = computed(() => {
+  const scope = activeAgentScope.value
+  const thread = openThreadFor(scope)
+  return thread ? (thread.account ?? thread.engine) : (accountFor(scope)?.id ?? 'claude')
 })
-const percent = computed(() => (lead.value ? Math.round(top(lead.value)) : 0))
+const lead = computed(() => limitsOf(accountId.value))
+/**
+ * Its 5-hour window. Null, and an empty ring, when unread, when the account has
+ * none (Codex), or when a kept reading is of a window that has started again since.
+ */
+const session = computed(() => {
+  const x = lead.value?.limits.find((l) => l.kind === 'session')
+  return x && (!x.resetsAt || x.resetsAt > Date.now()) ? x : null
+})
+const percent = computed(() => Math.round(session.value?.percent ?? 0))
 const level = computed(() => (percent.value >= 90 ? 'full' : percent.value >= 75 ? 'high' : ''))
 
 // The ring: r 7 on an 18px box.
@@ -35,8 +45,8 @@ const C = 2 * Math.PI * 7
 const dash = computed(() => `${(C * Math.min(100, percent.value)) / 100} ${C}`)
 
 const title = computed(() => {
-  if (!lead.value) return 'Usage'
-  return `Usage · ${lead.value.name} at ${percent.value}% of a plan limit`
+  if (!lead.value || !session.value) return 'Usage'
+  return `Usage · ${lead.value.name} at ${percent.value}% of its 5-hour limit`
 })
 
 const clockFmt = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
@@ -133,7 +143,7 @@ onBeforeUnmount(() => {
     <ChartColumn v-if="!accounts.length" />
     <svg v-else class="ring" viewBox="0 0 18 18" aria-hidden="true">
       <circle class="track" cx="9" cy="9" r="7" />
-      <circle v-if="lead" class="arc" :class="level" cx="9" cy="9" r="7" :stroke-dasharray="dash" />
+      <circle v-if="percent > 0" class="arc" :class="level" cx="9" cy="9" r="7" :stroke-dasharray="dash" />
     </svg>
   </button>
 
