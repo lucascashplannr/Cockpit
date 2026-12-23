@@ -16,7 +16,7 @@ import type { Option } from './Picker.vue'
  * Models: the newest of each family is the everyday choice, so those are the
  * list, one row each, a digit to reach them. Every older version is under More
  * models, there for the day a newer one does worse on something the previous
- * one handled. Which is which is read out of the installed CLI.
+ * one handled. Which is which is the installed CLI's own say.
  *
  * Effort: the levels are ordered, each trading speed for thought a notch
  * further, so it is a track from Faster to Smarter rather than a list.

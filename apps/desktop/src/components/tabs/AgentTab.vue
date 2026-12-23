@@ -5,7 +5,7 @@ import type {
   // Aliased: the component that draws one is `Attachment` too, and the file
   // needs both in the same scope.
   Attachment as AttachedFile,
-  AgentAnswers, AgentGitDone, AgentQuestion, AgentScope, EngineModel, AgentWrap, BackgroundTask, AgentScopePreview, Conversation, AgentTurn, PeerMessage, PermissionMode, QueuedAsk, QuoteSource, Workspace,
+  AgentAnswers, AgentGitDone, AgentQuestion, AgentScope, EngineInfo, AgentWrap, BackgroundTask, AgentScopePreview, Conversation, AgentTurn, PeerMessage, PermissionMode, QueuedAsk, QuoteSource, Workspace,
 } from '@cockpit/shared'
 import {
   ArrowDown, Asterisk, BellRing, ChevronRight, BookMarked, BookOpen, Check, Clock, Copy, EyeOff, FoldVertical, GitFork, Hand, Hourglass, MessageSquareText,
@@ -34,7 +34,7 @@ import {
   saveThreadScroll, sendTurn, sessionsForScope, startAgentIn, startFresh, state, stopConversation, documentConversation,
   chooseMemory, deleteConversation, forgetMemoryChoice, memoryLabel, renameConversation, restoreConversation,
   threadScrollOf, toast, transcriptOf, pickThread, type ThreadScroll, answerPeers, openConversation, peerTitle,
-  markClass, markWord, openMarkMenu, runAgentGit, gitOff, copyMessage, type CopiedMessage, onReferral
+  markClass, markWord, openMarkMenu, runAgentGit, gitOff, copyMessage, type CopiedMessage, onReferral, engineUpdates,
 } from '../../core/store.js'
 import {
   AGENT_GIT_EVENT, COMMAND_ENGINES, QUESTION_TOOL, anchorOf, anchorsIn, canonicalSection, commandIn, commandOff, conversationRef, isDocument, isHandoff, isMemorize,
@@ -75,7 +75,7 @@ const props = defineProps<{
   bare?: boolean
 }>()
 
-const engines = ref<{ id: string; available: boolean; bin: string; models?: EngineModel[] }[]>([])
+const engines = ref<EngineInfo[]>([])
 const engine = ref('claude')
 const busy = ref(false)
 const scrollEl = ref<HTMLElement | null>(null)
@@ -1786,8 +1786,8 @@ onBeforeUnmount(() => remember(selected.value?.id))
  * whenever the core comes back (a call made while it was down returns nothing,
  * which left the fallback list up until the tab was reopened) and whenever the
  * window comes back to the front, which is how a `claude update` run in a
- * terminal reaches the picker. The core caches by the binary's mtime, so asking
- * again costs a stat.
+ * terminal reaches the picker; one run from Settings says so itself. The core
+ * caches by the binary's mtime, so asking again costs a stat.
  */
 async function loadEngines(): Promise<void> {
   const r = await guard(() => client.call('agent.engines', undefined))
@@ -1802,6 +1802,7 @@ onMounted(() => {
   window.addEventListener('focus', loadEngines)
 })
 onBeforeUnmount(() => window.removeEventListener('focus', loadEngines))
+watch(engineUpdates, () => void loadEngines())
 watch(
   () => state.connection,
   (s) => {

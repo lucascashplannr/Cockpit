@@ -9338,6 +9338,35 @@ export function openService(): void {
   state.settingsOpen = true
 }
 
+/* ── the engine's own version ─────────────────────────────────────────── */
+
+/** An update is under way. Here rather than in the sheet, which may be closed meanwhile. */
+export const engineUpdating = ref(false)
+/** Counts finished updates: what shows the engine's models asks again. */
+export const engineUpdates = ref(0)
+
+/** `claude update` where the service runs; the outcome is said in a toast. */
+export async function updateEngine(): Promise<void> {
+  if (engineUpdating.value) return
+  engineUpdating.value = true
+  try {
+    let r = await client.call('agent.updateEngine', undefined)
+    // A long download outlasts one call: the same update is asked after again.
+    while (r.state === 'running') r = await client.call('agent.updateEngine', undefined)
+    if (r.state === 'updated') {
+      toast('ok', 'Claude Code updated to ' + r.to, r.from ? { lines: ['It was ' + r.from + '.'] } : undefined)
+    } else if (r.state === 'current') {
+      toast('info', 'Claude Code is already up to date' + (r.version ? ' (' + r.version + ')' : ''))
+    } else {
+      toast('error', 'Claude Code was not updated', { lines: r.lines })
+    }
+  } catch (e) {
+    toast('error', 'Claude Code was not updated', { lines: [e instanceof Error ? e.message : String(e)] })
+  } finally {
+    engineUpdating.value = false
+    engineUpdates.value++
+  }
+}
 
 /* ── Accounts ─────────────────────────────────────────────────────────── */
 

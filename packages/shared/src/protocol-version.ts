@@ -222,8 +222,11 @@
  * 2.64 — `remote` on `browser.watch`, and `browser.seen`: a window across a
  * network gets binary frames, paced by what it has drawn. An older core
  * ignores `remote` and sends base64 ones, which the window still draws.
+ *
+ * 2.65 — `agent.updateEngine`, and `version` / `updatable` on `agent.engines`.
+ * An older core says neither, so Settings offers no Update.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 64 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 65 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

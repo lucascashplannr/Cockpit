@@ -3,10 +3,10 @@ import { EventEmitter } from 'node:events'
 import type { ChildProcess } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { open, readFile, realpath, stat } from 'node:fs/promises'
-import { CLAUDE_MODELS, FAMILY_ORDER, MEMORY_OFF, QUESTION_TOOL, WAKE_PROMPT, commandIn, commandPrompt, conversationRef, newId } from '@cockpit/shared'
+import { open } from 'node:fs/promises'
+import { MEMORY_OFF, QUESTION_TOOL, WAKE_PROMPT, commandIn, commandPrompt, conversationRef, newId } from '@cockpit/shared'
 import type {
-  AgentAnswers, AgentLoadout, EngineModel, AgentScope, Attachment, ContextBreakdown, AttachmentInput, CockpitEvent, Conversation, ConversationCompaction, ConversationMark, ConversationMarkKind, AgentTurn, LoadoutChoice, MemorySource, PeerMessage, PermissionMode,
+  AgentAnswers, AgentLoadout, EngineInfo, EngineUpdate, AgentScope, Attachment, ContextBreakdown, AttachmentInput, CockpitEvent, Conversation, ConversationCompaction, ConversationMark, ConversationMarkKind, AgentTurn, LoadoutChoice, MemorySource, PeerMessage, PermissionMode,
   PermissionRequest, QueuedAsk, TurnPick, TurnUsage, BackgroundTask,
 } from '@cockpit/shared'
 import * as accounts from './accounts.js'
@@ -14,6 +14,7 @@ import { getDb } from './db.js'
 import { cleanMark, readMark } from './mark.js'
 import { append, forSession, recordTouch, touchedBy } from './journal.js'
 import { run, which } from './exec.js'
+import * as claudeCli from './claudeCli.js'
 import * as leases from './leases.js'
 import * as checkpoints from './checkpoints.js'
 import * as attachments from './attachments.js'
@@ -1221,100 +1222,31 @@ const codexEngine: EngineSpec = {
 
 const ENGINES: Record<string, EngineSpec> = { claude: claudeEngine, codex: codexEngine }
 
-export async function engines(): Promise<
-  { id: string; available: boolean; bin: string; models?: EngineModel[] }[]
-> {
-  const out: { id: string; available: boolean; bin: string; models?: EngineModel[] }[] = []
-  for (const e of Object.values(ENGINES)) {
-    const path = await which(e.bin)
-    const models = path && e.id === 'claude' ? await readModels(path) : undefined
-    out.push({ id: e.id, available: !!path, bin: path ?? e.bin, ...(models ? { models } : {}) })
-  }
-  return out
-}
-
-/** Keyed by the file behind the command and its mtime, so an update re-reads. */
-const modelScans = new Map<string, EngineModel[]>()
-
-/**
- * The models this `claude` offers, read out of the CLI itself.
- *
- * There is no command that lists them. But the CLI carries the picker Claude
- * Code draws, `model_selector_config`, whose `cc` entry names every model it
- * offers, its display name and its section (`main` or `overflow`). Reading that
- * means a new model appears the day the CLI that runs it is installed, and the
- * `claude` on PATH and the one bundled with the desktop app, routinely a few
- * versions apart, each get the list they can actually launch.
- *
- * A CLI whose picker is not found falls back to `CLAUDE_MODELS`, kept to the
- * ids found quoted inside it (a model it does not know fails its launch).
- */
-async function readModels(path: string): Promise<EngineModel[] | undefined> {
-  try {
-    const file = await realpath(path)
-    const { mtimeMs, size } = await stat(file)
-    const key = file + ':' + mtimeMs + ':' + size
-    const cached = modelScans.get(key)
-    if (cached) return cached
-    const bytes = await readFile(file)
-    const models = selectorModels(bytes) ?? quotedModels(bytes)
-    if (!models?.length) return undefined
-    modelScans.set(key, models)
-    return models
-  } catch {
-    return undefined
-  }
+export async function engines(): Promise<EngineInfo[]> {
+  return Promise.all(
+    Object.values(ENGINES).map(async (e) => {
+      const path = await which(e.bin)
+      const base = { id: e.id, available: !!path, bin: path ?? e.bin }
+      if (!path || e.id !== 'claude') return base
+      const [facts, updatable] = await Promise.all([claudeCli.cliFacts(path), claudeCli.canUpdate(path)])
+      return { ...base, ...facts, updatable }
+    }),
+  )
 }
 
 /**
- * The `cc` picker inside the CLI, main rows in `FAMILY_ORDER`, then the
- * overflow grouped the same way, each family newest first as listed.
+ * `claude` brought up to date. A conversation at rest lets its process go, so
+ * its next turn runs on the new version; one at work, or with something left
+ * running, finishes on the version it started with.
  */
-function selectorModels(bytes: Buffer): EngineModel[] | undefined {
-  const at = bytes.indexOf('model_selector_config:[')
-  if (at < 0) return undefined
-  const cc = bytes.indexOf('{id:"cc",models:[', at)
-  if (cc < 0 || cc - at > 4096) return undefined
-  let text = bytes.subarray(cc, cc + 256 * 1024).toString('latin1')
-  // Up to the next surface's picker (`ccd`, `chat`, …).
-  const next = /\{id:"(?!claude-)[\w-]+",models:\[/g
-  next.lastIndex = 1
-  const cut = next.exec(text)
-  if (cut) text = text.slice(0, cut.index)
-
-  const heads = [...text.matchAll(/\{id:"(claude-[a-z0-9-]+)",name:"([^"]+)"/g)]
-  const seen = new Set<string>()
-  const main: EngineModel[] = []
-  const more: EngineModel[] = []
-  heads.forEach((h, i) => {
-    const id = h[1]!
-    if (seen.has(id)) return
-    seen.add(id)
-    const body = text.slice(h.index!, heads[i + 1]?.index ?? text.length)
-    const offered = /offered_on:\[([^\]]*)\]/.exec(body)?.[1]
-    if (offered && !offered.includes('"first_party"')) return
-    const short = /short_name:"([^"]+)"/.exec(body)?.[1]
-    const family = (short ?? /^claude-([a-z]+)-/.exec(id)?.[1] ?? '').toLowerCase()
-    const section = /section:"(\w+)"/.exec(body)?.[1]
-    const m: EngineModel = { id, family, label: h[2]! }
-    if (section === 'main') main.push(m)
-    else more.push({ ...m, more: true })
-  })
-  if (!main.length) return undefined
-  const rank = (f: string): number => {
-    const i = FAMILY_ORDER.indexOf(f)
-    return i < 0 ? FAMILY_ORDER.length : i
+export async function updateEngine(): Promise<EngineUpdate> {
+  const r = await claudeCli.update()
+  if (r.state === 'updated') {
+    for (const l of live.values()) {
+      if (l.spec.id === 'claude' && !l.busy && !l.queue.length && !l.tasks.size) void release(l, false)
+    }
   }
-  // Stable, so each family keeps the CLI's newest-first order.
-  main.sort((a, z) => rank(a.family) - rank(z.family))
-  more.sort((a, z) => rank(a.family) - rank(z.family))
-  return [...main, ...more]
-}
-
-/** The fallback: `CLAUDE_MODELS` this CLI names, quoted so `-5` is not found in `-5-1`. */
-function quotedModels(bytes: Buffer): EngineModel[] | undefined {
-  const known = CLAUDE_MODELS.filter((m) => bytes.includes('"' + m.id + '"'))
-  return known.length ? known : undefined
+  return r
 }
 
 /** A turn said before the engine was free to hear it, with what came with it. */

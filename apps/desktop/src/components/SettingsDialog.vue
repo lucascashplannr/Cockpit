@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { COMMIT_TYPES, CONTEXT_LIMITS, CONTEXT_LIMIT_DEFAULT, PAUSE_LIMITS, PAUSE_LIMIT_DEFAULT, commitMax, normalizeCommitRules, normalizePortRange } from '@cockpit/shared'
-import type { CockpitSettings, CommitRules, EngineModel } from '@cockpit/shared'
+import type { CockpitSettings, CommitRules, EngineInfo } from '@cockpit/shared'
 import {
-  Activity, Bell, BellOff, Bot, ChevronRight, ListChecks, Sparkles, FolderOpen, FolderTree, GitCommitHorizontal, Hand, KeyRound, MonitorCog, Moon, SlidersHorizontal, Sun,
+  Activity, Bell, BellOff, Bot, ChevronRight, ListChecks, Sparkles, FolderOpen, FolderTree, GitCommitHorizontal, Hand, KeyRound, LoaderCircle, MonitorCog, Moon, SlidersHorizontal, Sun,
 } from '@lucide/vue'
 import DialogShell from './DialogShell.vue'
 import ServicePanel from './ServicePanel.vue'
 import AccountsPanel from './AccountsPanel.vue'
 import SkillsPanel from './SkillsPanel.vue'
 import StatusesPanel from './StatusesPanel.vue'
-import { client, hostNotify, pickFolder, refreshStatus, saveSettings, serviceStale, setNotifyPref, setTheme, state } from '../core/store.js'
+import { client, engineUpdates, engineUpdating, hostNotify, pickFolder, refreshStatus, saveSettings, serviceStale, setNotifyPref, setTheme, state, updateEngine } from '../core/store.js'
 
 /**
  * §15 — "ce qui vit sur la machine" : settings that belong to this computer and
@@ -95,14 +95,13 @@ const reserved = ref('')
 const portProblem = ref('')
 
 /* ── agents: what the service found, and the PATH it gives them ── */
-type Engine = { id: string; available: boolean; bin: string; models?: EngineModel[] }
-const engines = ref<Engine[] | null>(null)
+const engines = ref<EngineInfo[] | null>(null)
 const ENGINE_NAMES: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' }
 const pathOpen = ref(false)
 /** `/Users/me/.local/bin/claude` → `~/.local/bin/claude`. */
 const tilde = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, '~')
 /** What the engine offers, said once: the main models by name, the rest counted. */
-function modelsLine(e: Engine): string {
+function modelsLine(e: EngineInfo): string {
   const all = e.models ?? []
   if (!all.length) return ''
   const main = all.filter((m) => !m.more).map((m) => m.label)
@@ -120,6 +119,9 @@ watch(
   },
   { immediate: true },
 )
+watch(engineUpdates, () => {
+  if (engines.value) void loadEngines()
+})
 const pathEntries = computed(() => (state.status?.path ? state.status.path.split(/[:;]/).filter(Boolean) : []))
 const rules = reactive<CommitRules>(normalizeCommitRules(null))
 /** Set while the sheet loads its values, so the rules watcher does not save them back. */
@@ -391,13 +393,22 @@ function blurOnEnter(e: KeyboardEvent) {
 
       <div v-for="e in engines ?? []" :key="e.id" class="row">
         <div class="txt">
-          <span class="t">{{ ENGINE_NAMES[e.id] ?? e.id }}</span>
+          <span class="t">{{ ENGINE_NAMES[e.id] ?? e.id }}<span v-if="e.version" class="ver">{{ e.version }}</span></span>
           <span v-if="e.available" class="d">
             <code class="mono" :title="e.bin">{{ tilde(e.bin) }}</code>
           </span>
           <span v-else class="d">Not on the search path below.</span>
           <span v-if="modelsLine(e)" class="d" :title="(e.models ?? []).map((m) => m.label).join(', ')">{{ modelsLine(e) }}</span>
         </div>
+        <button
+          v-if="e.updatable"
+          class="btn"
+          :disabled="engineUpdating"
+          title="Install the latest version, with any new models"
+          @click="updateEngine"
+        >
+          <LoaderCircle v-if="engineUpdating" class="spin" />{{ engineUpdating ? 'Updating…' : 'Update' }}
+        </button>
         <span class="state" :class="{ on: e.available }"><i />{{ e.available ? 'Ready' : 'Not found' }}</span>
       </div>
       <div v-if="!engines" class="row"><span class="d">Asking the service…</span></div>
@@ -597,13 +608,14 @@ function blurOnEnter(e: KeyboardEvent) {
 }
 .row:first-child { padding-top: 0; }
 .row:last-child { border-bottom: none; }
-.row > .seg, .row > .narrow, .row > .checks { flex: none; }
+.row > .seg, .row > .narrow, .row > .checks, .row > .btn { flex: none; }
 /* The control under the words, full width: a path, a list, a box. */
 .row.stack { flex-direction: column; align-items: stretch; gap: 10px; }
 .head-row { display: flex; align-items: center; gap: 16px; }
 .row > .head-row { flex: 1; min-width: 0; }
 .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .t { font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.ver { margin-left: 8px; font-size: var(--fs-xs); font-weight: 400; color: var(--text-dim); }
 .d { font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); }
 .d code, .check code { color: var(--text-muted); }
 
@@ -637,7 +649,7 @@ function blurOnEnter(e: KeyboardEvent) {
 .state i { width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
 .state.on { color: var(--text-muted); }
 .state.on i { background: var(--ok); }
-.d code { font-size: var(--fs-xs); color: var(--text-muted); }
+.d code { font-size: var(--fs-xs); color: var(--text-muted); overflow-wrap: anywhere; }
 
 .fold { display: inline-flex; align-items: center; gap: 4px; margin-left: -4px; color: var(--text-dim); }
 .fold .lucide { transition: transform var(--dur-1) var(--ease-soft); }

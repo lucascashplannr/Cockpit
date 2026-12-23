@@ -5,7 +5,7 @@
  */
 import type { PROTOCOL_VERSION } from './protocol-version.js'
 import type { CockpitEvent } from './events.js'
-import type { EngineModel } from './engine-models.js'
+import type { EngineInfo, EngineUpdate } from './engine-models.js'
 import type {
   AddRepoSource, AgentAnswers, AgentLoadout, AgentScope, AttachmentInput, BranchRef, Conversation, ConversationMark, ConversationMarkKind, ConversationSummary, LoadoutChoice, PermissionMode, SkillInfo, SkillWhere,
   CockpitSettings, ConflictFile, ContextBreakdown, ConversationCompaction, ConflictProposal, ReviewStatus,
@@ -980,13 +980,12 @@ export interface Rpc {
 
   /**
    * Which engines are on PATH, and for `claude` the models the installed
-   * version offers, read out of it. `models` is absent when that could not be
-   * read, which the window takes as "offer `CLAUDE_MODELS`" rather than none.
+   * version offers, as it lists them itself. `models` is absent when it did not
+   * answer, which the window takes as "offer `CLAUDE_MODELS`" rather than none.
    */
-  'agent.engines': {
-    params: void
-    result: { id: string; available: boolean; bin: string; models?: EngineModel[] }[]
-  }
+  'agent.engines': { params: void; result: EngineInfo[] }
+  /** `claude update`, run where the service runs. `running` means ask again. */
+  'agent.updateEngine': { params: void; result: EngineUpdate }
   /**
    * §7 — the scope says what the session is for; the core resolves it to the
    * paths the lease is taken on. `workspaceIds` is still accepted for a caller

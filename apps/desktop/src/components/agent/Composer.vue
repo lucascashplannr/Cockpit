@@ -15,7 +15,7 @@ import {
   AGENT_COMMANDS, ANCHOR_PAD, CLAUDE_MODELS, COMMAND_ENGINES, anchorOf, anchorsIn, anchorWritten, commandOff, isTracker, parseTicketRef,
   handleFor, splitPrompt, trackerName,
 } from '@cockpit/shared'
-import type { AgentCommand, AgentScope, Conversation, DiffFile, EngineModel, PermissionMode, QuoteSource, TicketSummary } from '@cockpit/shared'
+import type { AgentCommand, AgentScope, Conversation, DiffFile, EngineInfo, PermissionMode, QuoteSource, TicketSummary } from '@cockpit/shared'
 import type { DraftFile, ReferExtra } from '../../core/store.js'
 import { fuzzyFilter, fuzzyMatch, highlight } from '../../core/fuzzy.js'
 import Picker from './Picker.vue'
@@ -49,7 +49,7 @@ const props = defineProps<{
    * it at things.
    */
   sources?: { workspaceId: string; name: string; path: string }[]
-  engines?: { id: string; available: boolean; bin: string; models?: EngineModel[] }[]
+  engines?: EngineInfo[]
   engine?: string
   /** `start` opens a conversation, `continue` adds a turn, `queue` waits. */
   mode: 'start' | 'continue' | 'queue'
@@ -112,10 +112,10 @@ const box = ref<HTMLTextAreaElement | null>(null)
 /* ── model and effort ─────────────────────────────────────────────────── */
 
 /**
- * What the installed `claude` offers: the core reads its own picker out of the
- * CLI, so a new model needs nothing from Cockpit, and the one on PATH and the
+ * What the installed `claude` offers: the core asks the CLI for its
+ * own picker, so a new model needs nothing from Cockpit, and the one on PATH and the
  * one bundled with the desktop app (often a few versions apart) each offer
- * what they can launch. Nothing to read means `CLAUDE_MODELS`.
+ * what they can launch. No answer means `CLAUDE_MODELS`.
  */
 const models = computed(() => props.engines?.find((e) => e.id === 'claude')?.models ?? CLAUDE_MODELS)
 const EFFORTS = [

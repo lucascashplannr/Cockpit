@@ -1128,6 +1128,7 @@ const handlers: Record<string, Handler> = {
   'runtime.board': () => serverBoard(),
 
   'agent.engines': () => agents.engines(),
+  'agent.updateEngine': () => agents.updateEngine(),
   'agent.preview': (p: { scope: AgentScope }) => scope.preview(p.scope),
 
   'skills.list': (p: { workspaceIds: string[] }) => skills.list(p.workspaceIds ?? []),
