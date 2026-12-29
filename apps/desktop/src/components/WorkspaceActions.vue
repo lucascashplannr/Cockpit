@@ -4,6 +4,7 @@ import {
   ArrowDownToLine, ArrowUpFromLine, ChevronDown, CirclePlay, CircleStop,
   ExternalLink, FileCode, Check, GitCommitHorizontal, GitCompareArrows, Globe, LoaderCircle, SlidersHorizontal, Terminal, Undo2,
 } from '@lucide/vue'
+import CommitTally from './CommitTally.vue'
 import OverflowMenu from './OverflowMenu.vue'
 import ServerLinks from './ServerLinks.vue'
 import ServerOpen from './ServerOpen.vue'
@@ -363,22 +364,23 @@ async function undo() {
          because that is the order they happen in. It commits nothing itself:
          the review comes first (§16), so it opens the changes with the caret
          in the message. -->
-    <button
-      v-if="git && (uncommitted || committing)"
-      class="btn ghost nudge"
-      :class="{ working: committing }"
-      :disabled="busy"
-      :title="committing ? busyWord(op) + '…' : 'Commit — ' + uncommitted + ' uncommitted change(s)'"
-      @click="openCommit()"
-    >
-      <template v-if="committing">
-        <LoaderCircle class="spin" /><span class="vl">{{ busyWord(op) }}…</span>
-      </template>
-      <template v-else>
-        <GitCommitHorizontal /><span class="vl">Commit</span>
-        <span class="cnt">{{ uncommitted }}</span>
-      </template>
-    </button>
+    <CommitTally v-if="git && (uncommitted || committing)" v-slot="{ open }" :repos="[w]" :disabled="busy">
+      <button
+        class="btn ghost nudge"
+        :class="{ working: committing }"
+        :disabled="busy"
+        :title="committing ? busyWord(op) + '…' : open ? undefined : 'Commit, ' + uncommitted + ' uncommitted change(s)'"
+        @click="openCommit()"
+      >
+        <template v-if="committing">
+          <LoaderCircle class="spin" /><span class="vl">{{ busyWord(op) }}…</span>
+        </template>
+        <template v-else>
+          <GitCommitHorizontal /><span class="vl">Commit</span>
+          <span class="cnt">{{ uncommitted }}</span>
+        </template>
+      </button>
+    </CommitTally>
     <!-- §3.9 — only while there is something to send. It stood here inert for
          a while, so that it would never move; a greyed verb on a clean branch
          turned out to be the loudest thing on a bar with nothing to say.

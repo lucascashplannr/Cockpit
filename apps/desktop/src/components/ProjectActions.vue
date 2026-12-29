@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { ArrowDownToLine, ArrowUp, GitCommitHorizontal, LoaderCircle } from '@lucide/vue'
 import type { Workspace } from '@cockpit/shared'
+import CommitTally from './CommitTally.vue'
 import OverflowMenu from './OverflowMenu.vue'
 import ServerSwitch from './ServerSwitch.vue'
 import {
@@ -80,16 +81,17 @@ const folder = computed(() => {
 <template>
   <div class="verbs">
     <template v-if="!stopped">
-      <button
-        v-if="uncommitted"
-        class="btn ghost nudge"
-        :disabled="!!busyOp"
-        :title="'Commit, ' + uncommitted + ' uncommitted change(s)'"
-        @click="openCommit()"
-      >
-        <GitCommitHorizontal /><span class="vl">Commit</span>
-        <span class="cnt">{{ uncommitted }}</span>
-      </button>
+      <CommitTally v-if="uncommitted" v-slot="{ open }" :repos="repos" :disabled="!!busyOp">
+        <button
+          class="btn ghost nudge"
+          :disabled="!!busyOp"
+          :title="open ? undefined : 'Commit, ' + uncommitted + ' uncommitted change(s)'"
+          @click="openCommit()"
+        >
+          <GitCommitHorizontal /><span class="vl">Commit</span>
+          <span class="cnt">{{ uncommitted }}</span>
+        </button>
+      </CommitTally>
       <button
         v-if="canPush || op === 'push'"
         class="btn ghost nudge"
