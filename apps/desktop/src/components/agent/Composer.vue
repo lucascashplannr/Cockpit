@@ -913,6 +913,28 @@ function step(by: 1 | -1): void {
 }
 const picking = computed(() => matches.value.length > 0 && (mention.value !== null || slash.value !== null))
 
+/**
+ * How tall the list may be: what is free between the box and the top of its
+ * own column. Past that it ran over the conversation's tabs and was cut by the
+ * bar above them, its first rows out of reach. The column and the box are both
+ * watched, since either one changing size moves the edge.
+ */
+const listRoom = ref<number | null>(null)
+watch(mentionList, (list, _old, onCleanup) => {
+  const well = list?.parentElement
+  const column = list?.closest('.agent')
+  if (!well || !column) return
+  const measure = (): void => {
+    // 6 between the list and the box, 8 kept clear at the top.
+    listRoom.value = Math.max(96, Math.floor(well.getBoundingClientRect().top - column.getBoundingClientRect().top - 14))
+  }
+  measure()
+  const seen = new ResizeObserver(measure)
+  seen.observe(well)
+  seen.observe(column)
+  onCleanup(() => seen.disconnect())
+}, { flush: 'post' })
+
 function track(): void {
   caret.value = box.value?.selectionStart ?? 0
 }
@@ -1839,7 +1861,7 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
     <div class="well">
       <!-- The files, over the box: the list is what the word being typed could
            mean, so it belongs against the word rather than below the row. -->
-      <ul v-if="picking" ref="mentionList" class="mentions">
+      <ul v-if="picking" ref="mentionList" class="mentions" :style="listRoom === null ? undefined : { '--room': `${listRoom}px` }">
         <!-- Only while ⇥ has narrowed it: which kind this is, and the way back. -->
         <li v-if="narrow && slash === null" class="scope" title="⇧⇥ for every kind">{{ narrowName }}</li>
         <li
@@ -2615,8 +2637,9 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
   background: var(--panel-raised);
   box-shadow: var(--shadow-sm);
   /* About eleven rows and three kinds' headers; past that it scrolls, and the
-     row the arrows land on is brought into view. */
-  max-height: min(440px, 60vh);
+     row the arrows land on is brought into view. Never past the top of the
+     column (`listRoom`). */
+  max-height: min(440px, 60vh, var(--room, 100vh));
   overflow-y: auto;
 }
 .mentions li {
