@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, X } from '@lucide/vue'
-import { editDraftText, state, stepAttachment } from '../core/store.js'
+import DrawableImage from './DrawableImage.vue'
+import { closeView, editDraftText, state, stepAttachment } from '../core/store.js'
 
 /**
  * An attachment, at the size it was worth attaching — a picture, a paste or a
@@ -14,7 +15,8 @@ import { editDraftText, state, stepAttachment } from '../core/store.js'
  * first thing that was not a picture made you close and reopen to go on.
  *
  * A paste still in the composer is editable — trimming a log down to the part
- * that matters is the most common thing to want before sending one. A sent
+ * that matters is the most common thing to want before sending one — and so is
+ * a picture, which can be drawn on (`DrawableImage`). A sent
  * turn is what was said and a file is someone else's bytes, so those only read.
  *
  * Deliberately not a dialog: there is no decision here and so no buttons to
@@ -34,8 +36,12 @@ const shown = computed(() => v.value?.items[v.value.at] ?? null)
 const many = computed(() => (v.value?.items.length ?? 0) > 1)
 const sheet = ref<HTMLElement | null>(null)
 
+const drawable = ref<InstanceType<typeof DrawableImage> | null>(null)
+
 function close(): void {
-  state.pendingView = null
+  // A text still being written counts as drawn, or closing would lose it.
+  drawable.value?.commitText()
+  closeView()
 }
 
 function edit(ev: Event): void {
@@ -76,7 +82,8 @@ watch(
            than repoint it, or the browser holds the old frame while the new
            one decodes and the step looks like it did nothing. -->
       <template v-if="shown.kind === 'image'">
-        <img v-if="shown.src" :key="shown.src" class="shot" :src="shown.src" :alt="shown.name" />
+        <DrawableImage v-if="shown.ink" ref="drawable" :key="shown.ink.draftId" :src="shown.src" :name="shown.name" :ink="shown.ink" />
+        <img v-else-if="shown.src" :key="shown.src" class="shot" :src="shown.src" :alt="shown.name" />
         <div v-else class="sheet short"><p class="empty">Loading…</p></div>
       </template>
       <div v-else ref="sheet" class="sheet" :class="{ short: typeof shown.text !== 'string' }">

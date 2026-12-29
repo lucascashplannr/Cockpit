@@ -10,6 +10,7 @@ import type {
 } from '@cockpit/shared'
 import { anchorsIn, handleFor, isTracker, MARK_STATUSES_DEFAULT, matchesBranch, newId, protectedPatterns, slugify, splitPrompt, standingOn, trackerName } from '@cockpit/shared'
 import { CoreClient, CoreError } from './client.js'
+import { bake, inkDirty, inkMarks, inkOf, type Ink, type Mark } from './markup.js'
 import type { ConnectionState } from './client.js'
 
 /**
@@ -3550,7 +3551,13 @@ export const agentDraft = computed<string>({
  */
 
 export type ViewItem =
-  | { kind: 'image'; name: string; src: string }
+  | {
+      kind: 'image'
+      name: string
+      src: string
+      /** Set when this picture is still in the composer, which makes it one to draw on. */
+      ink?: Ink
+    }
   | {
       kind: 'text'
       name: string
@@ -3645,7 +3652,17 @@ export function openDraftFiles(at: DraftFile): void {
   const files = agentFiles.value
   viewAttachments(
     files.map((f): ViewItem => {
-      if (f.mediaType.startsWith('image/')) return { kind: 'image', name: f.name, src: dataUrl(f) }
+      if (f.mediaType.startsWith('image/')) {
+        // The picture as it was attached, under the marks it carries: what was
+        // drawn last time is still marks, not pixels.
+        const from = f.drawn?.from ?? f
+        return {
+          kind: 'image',
+          name: f.name,
+          src: 'data:' + from.mediaType + ';base64,' + from.data,
+          ink: inkOf(f.id, from.mediaType, f.drawn?.marks ?? []),
+        }
+      }
       if (f.pasted) {
         return {
           kind: 'text',
@@ -3686,6 +3703,62 @@ export function editDraftText(id: string, text: string): void {
   if (item?.kind === 'text') {
     item.text = text
     item.meta = linesOf(text)
+  }
+}
+
+/**
+ * Every way out of the viewer, and what was drawn is kept: like a paste
+ * trimmed in it, a drawing is part of the message as soon as it is made. All
+ * of them, since ← and → may have led through several pictures.
+ */
+export function closeView(): void {
+  const view = state.pendingView
+  state.pendingView = null
+  for (const item of view?.items ?? []) {
+    if (item.kind === 'image' && item.ink && inkDirty(item.ink)) void keepDrawing(item.src, item.ink)
+  }
+}
+
+/**
+ * A drawing, put into the picture the composer will send.
+ *
+ * The original is kept beside it, so opening it again finds marks that can
+ * still be undone, and one with every mark taken off is the original itself
+ * rather than a copy of it.
+ *
+ * The marks are the file's at once and its bytes a moment later; sending waits
+ * for them, see `filesPending`.
+ */
+async function keepDrawing(src: string, ink: Ink): Promise<void> {
+  // Found again by id, in the box it was opened from: the window may be
+  // pointing at another thread by the time the bytes are there.
+  const key = activeDraftKey.value
+  const mine = (): DraftFile | undefined => state.attachments[key]?.find((f) => f.id === ink.draftId)
+  const file = mine()
+  if (!file) return
+  const from = toRaw(file.drawn?.from) ?? { name: file.name, mediaType: file.mediaType, bytes: file.bytes, data: file.data }
+  const marks = toRaw(inkMarks(ink))
+  // Which save this is: one still being written must not land over a later one.
+  const mark = (file.baking = Symbol())
+  const settle = (to: Partial<DraftFile>): void => {
+    const f = mine()
+    if (f?.baking === mark) Object.assign(f, to, { baking: undefined })
+  }
+  if (!marks.length) return settle({ ...from, drawn: undefined })
+  const before = file.drawn
+  file.drawn = { from, marks }
+  try {
+    const { blob, mediaType } = await bake(src, ink.mediaType, marks)
+    settle({
+      // A GIF drawn on comes back as a PNG, and its name says so.
+      name: mediaType === from.mediaType ? from.name : from.name.replace(/\.[^.]+$/, '') + '.png',
+      mediaType,
+      bytes: blob.size,
+      data: base64(await blob.arrayBuffer()),
+    })
+  } catch (e) {
+    settle({ drawn: before })
+    toast('error', 'Could not draw on ' + from.name, { lines: [e instanceof Error ? e.message : String(e)] })
   }
 }
 
@@ -3774,6 +3847,10 @@ export interface DraftFile {
   shot?: string
   /** A picked element's picture as a data URL, for its chip and tile. */
   preview?: string
+  /** Drawn on in the viewer: the picture as it was, and the marks now in `data`. */
+  drawn?: { from: Pick<DraftFile, 'name' | 'mediaType' | 'bytes' | 'data'>; marks: Mark[] }
+  /** Set while `data` is being redrawn with those marks; see `keepDrawing`. */
+  baking?: symbol
 }
 
 /** What a reference from outside the thread brings besides its text: its name, its chip's word, a picture. */
@@ -4113,8 +4190,8 @@ export function wantTicket(projectId: string, key: string): void {
     .catch(() => {})
 }
 
-/** Something attached is not ready to go: a tagged conversation still being summarised. */
-export const filesPending = computed(() => agentFiles.value.some((f) => f.pending))
+/** Something attached is not ready to go: a tagged conversation still being summarised, a drawing being written. */
+export const filesPending = computed(() => agentFiles.value.some((f) => f.pending || f.baking))
 
 /** Twelve is the core's ceiling; refusing here says so before the socket does. */
 const MAX_FILES = 12

@@ -34,7 +34,7 @@ import TrafficLights from './components/TrafficLights.vue'
 import Splitter from './components/Splitter.vue'
 import {
   LAYOUT_LIMITS, LIST_NARROW, activeWorkspace, client, closeDeclarations, state, goTo, guard, keyTargets, layout, listWide,
-  conflictWorkspace, onProject, requestPlan, resetColumnWidth, resetPlaceWidth, saveLayout, savePlaceWidth, setColumnWidth, showsAgent, showsReview, shownReviewTool, stepAttachment,
+  closeView, conflictWorkspace, onProject, requestPlan, resetColumnWidth, resetPlaceWidth, saveLayout, savePlaceWidth, setColumnWidth, showsAgent, showsReview, shownReviewTool, stepAttachment,
   openPalette, searchFor, stepThread, stepView, toggleList, openIn,
 } from './core/store.js'
 
@@ -141,7 +141,7 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     // First, because it is on top of everything: a picture opened over a
     // dialog closes back to the dialog, not past it.
-    if (state.pendingView) state.pendingView = null
+    if (state.pendingView) closeView()
     else if (state.diagramView) state.diagramView = null
     else if (state.newProjectOpen) state.newProjectOpen = false
     else if (state.addRepoProjectId) state.addRepoProjectId = null
