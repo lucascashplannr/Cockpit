@@ -7,6 +7,7 @@ const { format } = require('node:util')
 const { createConnection } = require('node:net')
 const { randomBytes } = require('node:crypto')
 const { startUpdater } = require('./updater.cjs')
+const { startDictation } = require('./dictation.cjs')
 
 /**
  * §13 — "Le noyau tourne en permanence, indépendamment de l'interface."
@@ -731,6 +732,7 @@ app.whenReady().then(async () => {
   console.log('[cockpit] ' + app.getVersion() + ' (' + (DEV ? 'source' : 'packaged') + ') starting, service port ' + CORE_PORT)
   if (process.platform === 'darwin' && DEV && existsSync(ICON)) app.dock?.setIcon(ICON)
   await ensureCore()
+  startDictation(HOME)
   createWindow()
   // Given a getter rather than the window: the one it should parent its dialog
   // to is whichever exists when an update lands, which is not this one.

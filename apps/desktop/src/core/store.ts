@@ -12,6 +12,7 @@ import { anchorsIn, handleFor, isTracker, MARK_STATUSES_DEFAULT, matchesBranch, 
 import { CoreClient, CoreError } from './client.js'
 import { bake, inkDirty, inkMarks, inkOf, type Ink, type Mark } from './markup.js'
 import type { ConnectionState } from './client.js'
+import type { DictationEvent, DictationStatus } from './dictation.js'
 
 /**
  * A thin reactive mirror of what the core pushes. It deliberately holds no
@@ -123,6 +124,18 @@ interface CockpitHost {
   revealLogs?: () => Promise<string>
   /** The window's own three verbs, drawn by TrafficLights. Absent in a browser. */
   window?: { close: () => void; minimize: () => void; zoom: (alt: boolean) => void }
+  /** The microphone to words, through the host, which holds the key. Absent in a browser. */
+  dictation?: {
+    status: () => Promise<DictationStatus>
+    save: (patch: { languages?: string[]; words?: string }) => Promise<DictationStatus>
+    /** An empty key forgets the saved one. */
+    setKey: (key: string) => Promise<{ ok: boolean; error?: string }>
+    start: (opts: { id: string; keywords: string[] }) => Promise<{ ok: boolean; needsKey?: boolean; error?: string }>
+    audio: (id: string, pcm: ArrayBuffer) => void
+    stop: (id: string) => void
+    cancel: (id: string) => void
+    onEvent: (fn: (e: DictationEvent) => void) => () => void
+  }
   /** A native notification; a newer one with the same id replaces the older. */
   notify?: (opts: { id: string; title: string; subtitle?: string; body: string }) => void
   /** The id of a notification that was clicked. Returns the unsubscribe. */
@@ -130,6 +143,9 @@ interface CockpitHost {
 }
 
 const host = (window as unknown as { cockpitHost?: CockpitHost }).cockpitHost
+
+/** Dictation, where there is a host to hold its key (core/dictation.ts). */
+export const hostDictation = host?.dictation ?? null
 
 /** Native notifications, where there is a host to show them. */
 export const hostNotify =
@@ -504,7 +520,7 @@ export const state = reactive({
   /** §15 — machine-local settings: the Dev folder, the editor, commit rules. */
   settingsOpen: false,
   /** The section the sheet shows; set before opening it to land somewhere. */
-  settingsSection: 'general' as 'general' | 'agents' | 'accounts' | 'skills' | 'projects' | 'statuses' | 'commits' | 'service',
+  settingsSection: 'general' as 'general' | 'agents' | 'accounts' | 'skills' | 'projects' | 'statuses' | 'commits' | 'dictation' | 'service',
   /** A tracker's form to open in Settings › Accounts: the Tickets picker's Connect row. */
   accountsAdd: null as 'trello' | 'jira' | null,
   settings: null as CockpitSettings | null,

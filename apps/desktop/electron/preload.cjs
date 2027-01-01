@@ -53,6 +53,21 @@ contextBridge.exposeInMainWorld('cockpitHost', {
     ipcRenderer.on('notify:open', listener)
     return () => ipcRenderer.removeListener('notify:open', listener)
   },
+  /** The microphone to words (dictation.cjs). The key goes in and never comes back. */
+  dictation: {
+    status: () => ipcRenderer.invoke('dictation:status'),
+    save: (patch) => ipcRenderer.invoke('dictation:save', patch),
+    setKey: (key) => ipcRenderer.invoke('dictation:key', key),
+    start: (opts) => ipcRenderer.invoke('dictation:start', opts),
+    audio: (id, pcm) => ipcRenderer.send('dictation:audio', id, pcm),
+    stop: (id) => ipcRenderer.send('dictation:stop', id),
+    cancel: (id) => ipcRenderer.send('dictation:cancel', id),
+    onEvent: (fn) => {
+      const listener = (_e, event) => fn(event)
+      ipcRenderer.on('dictation:event', listener)
+      return () => ipcRenderer.removeListener('dictation:event', listener)
+    },
+  },
   /**
    * The window's own three verbs. They exist because AppKit greys the standard
    * buttons on any window that is not the key window, so the app draws its own

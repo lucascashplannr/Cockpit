@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import {
-  Bug, ClipboardPaste, CornerDownLeft, FileText, Image as ImageIcon, Loader, MessageSquare, Sparkles, Square, SquareDashedMousePointer, SquareSlash, SquareTerminal,
+  Bug, ClipboardPaste, CornerDownLeft, FileText, Image as ImageIcon, Loader, MessageSquare, Mic, Sparkles, Square, SquareDashedMousePointer, SquareSlash, SquareTerminal,
   TextQuote, Ticket, UnfoldVertical, X,
 } from '@lucide/vue'
 import FileIcon from '../FileIcon.vue'
@@ -9,7 +9,7 @@ import {
   accountFor, agentAccounts, chooseAccount, setConversationAccount, attachTicket, ticketDetails, toggleTicket, wantTicket,
   activeDraftKey, asText, attachConversation, fileChipResolvers, attachFiles, attachText, client, dataUrl, detachFile,
   draftKey, engineName, guard, isLive, recalledFiles, readSentFiles, MESSAGE_MIME, type CopiedMessage, isLongPaste, lastActivityAt, loadoutChoiceFor, modeFor, openDraftFiles, skillsKey,
-  pickMode, placedHandles, projectOfConversation, saveComposer, state, switchMode,
+  pickMode, hostDictation, placedHandles, projectOfConversation, saveComposer, state, switchMode,
 } from '../../core/store.js'
 import {
   AGENT_COMMANDS, ANCHOR_PAD, CLAUDE_MODELS, COMMAND_ENGINES, anchorOf, anchorsIn, anchorWritten, commandOff, isTracker, parseTicketRef,
@@ -17,6 +17,7 @@ import {
 } from '@cockpit/shared'
 import type { AgentCommand, AgentScope, Conversation, DiffFile, EngineInfo, PermissionMode, QuoteSource, TicketSummary } from '@cockpit/shared'
 import type { DraftFile, ReferExtra } from '../../core/store.js'
+import { cancelDictation, dictation, startDictation, stopDictation } from '../../core/dictation.js'
 import { fuzzyFilter, fuzzyMatch, highlight } from '../../core/fuzzy.js'
 import Picker from './Picker.vue'
 import ContextMeter from './ContextMeter.vue'
@@ -1286,7 +1287,76 @@ function chipParts(draft: string): { kind: 'text' | 'anchor'; text: string }[] {
   return out
 }
 
+/* ── dictation ────────────────────────────────────────────────────────── */
+
+/** The microphone is on, or its last words are still coming, for this box. */
+const dictating = computed(() => dictation.key === boxKey.value)
+/** ⌘D held longer than this is push to talk: letting go ends it. */
+const HOLD_MS = 500
+let chordAt = 0
+
+function toggleDictation(): void {
+  if (dictating.value) {
+    void stopDictation()
+    return
+  }
+  const el = box.value
+  const at = Math.min(caret.value, boxDraft.value.length)
+  const here = !!el && document.activeElement === el
+  void startDictation({
+    key: boxKey.value,
+    from: here ? el.selectionStart : at,
+    to: here ? el.selectionEnd : at,
+    projectId: projectId.value,
+  })
+  el?.focus()
+}
+
+/** macOS never sends the letter's own keyup while ⌘ is down, so ⌘ going up ends the hold too. */
+function onKeyup(ev: KeyboardEvent): void {
+  track()
+  if (!chordAt || !(ev.key === 'Meta' || ev.key === 'Control' || ev.code === 'KeyD')) return
+  const held = ev.timeStamp - chordAt > HOLD_MS
+  chordAt = 0
+  if (held && dictating.value) void stopDictation()
+}
+
+// The words go in through the draft, which leaves the caret where it was.
+watch(
+  () => dictation.wrote,
+  ({ key, caret: at }) => {
+    if (key !== boxKey.value) return
+    void nextTick(() => {
+      if (document.activeElement !== box.value) return
+      box.value?.setSelectionRange(at, at)
+      caret.value = at
+      if (box.value) box.value.scrollTop = box.value.scrollHeight
+    })
+  },
+)
+// Moving to another conversation ends it; its last words still land in this one's box.
+watch(boxKey, (_now, old) => {
+  if (dictation.key === old) void stopDictation()
+})
+onBeforeUnmount(() => {
+  if (dictating.value) void stopDictation()
+})
+
 function onKey(ev: KeyboardEvent): void {
+  if (hostDictation && ev.code === 'KeyD' && (ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey) {
+    ev.preventDefault()
+    if (ev.repeat) return
+    chordAt = dictating.value ? 0 : ev.timeStamp
+    toggleDictation()
+    return
+  }
+  if (dictating.value && ev.key === 'Escape') {
+    ev.preventDefault()
+    // Not the window's Escape as well, which would close what is open beside it.
+    ev.stopPropagation()
+    cancelDictation()
+    return
+  }
   if (ev.key === 'Backspace' && !ev.metaKey && !ev.altKey && eatAnchor(ev)) return
   if (ev.key === 'Delete' && !ev.metaKey && !ev.altKey && eatAnchor(ev, true)) return
   if (picking.value) {
@@ -1350,6 +1420,12 @@ function newline(el: HTMLTextAreaElement): void {
 }
 
 function submit(): void {
+  // The last words are not written yet: this ends the dictation, and the next
+  // one sends what can now be read.
+  if (dictating.value) {
+    void stopDictation()
+    return
+  }
   histAt.value = -1
   emit('send')
 }
@@ -2052,7 +2128,7 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
           :placeholder="placeholder"
           :title="boxDraft ? undefined : placeholder"
           @keydown="onKey"
-          @keyup="track"
+          @keyup="onKeyup"
           @click="track"
           @input="onInput"
           @paste="onPaste"
@@ -2114,6 +2190,19 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
              are available at once and neither may hide the other. -->
         <button v-if="busy" class="btn stop" title="Stop what it is doing" aria-label="Stop" @click="emit('stop')">
           <Square class="sq" />
+        </button>
+        <button
+          v-if="hostDictation"
+          class="icon-btn mic"
+          :class="{ on: dictating && dictation.phase !== 'starting' }"
+          :style="dictating ? { '--level': dictation.level } : undefined"
+          :title="dictating ? 'Stop dictating (⌘D). Esc takes it back.' : 'Dictate (⌘D, or hold it while you speak)'"
+          :aria-label="dictating ? 'Stop dictating' : 'Dictate'"
+          @mousedown.prevent
+          @click="toggleDictation"
+        >
+          <Loader v-if="dictating && dictation.phase !== 'listening'" class="ic spin" />
+          <Mic v-else class="ic" />
         </button>
         <!-- An icon, with the verb kept in the tooltip: Start, Continue and Queue
              are one act from here, and which one it is shows on hover. -->
@@ -2210,6 +2299,9 @@ defineExpose({ focus: () => box.value?.focus(), take, quote })
 .send { display: flex; align-items: center; gap: 6px; padding-bottom: 1px; }
 .send .go { width: 30px; height: 30px; padding: 0; }
 .send .ic { width: 15px; height: 15px; }
+.send .mic { width: 30px; height: 30px; }
+/* The ring is the sound itself: still when it hears nothing. */
+.send .mic.on { box-shadow: 0 0 0 calc(var(--level, 0) * 4px) color-mix(in srgb, var(--accent) 30%, transparent); transition: box-shadow 100ms linear; }
 /* Plan mode changes what pressing Start *does*, so it is worth a whole-box
    signal rather than one lit chip among eleven. */
 .composer.planning .well { border-color: var(--accent); border-style: dashed; }

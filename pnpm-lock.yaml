@@ -116,6 +116,9 @@ importers:
       vue:
         specifier: ^3.5.13
         version: 3.5.41(typescript@5.9.3)
+      ws:
+        specifier: ^8.18.0
+        version: 8.21.3
     devDependencies:
       '@electron/rebuild':
         specifier: ^4.2.0

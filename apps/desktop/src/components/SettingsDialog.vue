@@ -3,14 +3,15 @@ import { computed, reactive, ref, watch } from 'vue'
 import { COMMIT_TYPES, CONTEXT_LIMITS, CONTEXT_LIMIT_DEFAULT, PAUSE_LIMITS, PAUSE_LIMIT_DEFAULT, commitMax, normalizeCommitRules, normalizePortRange } from '@cockpit/shared'
 import type { CockpitSettings, CommitRules, EngineInfo } from '@cockpit/shared'
 import {
-  Activity, Bell, BellOff, Bot, ChevronRight, ListChecks, Sparkles, FolderOpen, FolderTree, GitCommitHorizontal, Hand, KeyRound, LoaderCircle, MonitorCog, Moon, SlidersHorizontal, Sun,
+  Activity, Bell, BellOff, Bot, ChevronRight, ListChecks, Sparkles, FolderOpen, FolderTree, GitCommitHorizontal, Hand, KeyRound, LoaderCircle, Mic, MonitorCog, Moon, SlidersHorizontal, Sun,
 } from '@lucide/vue'
 import DialogShell from './DialogShell.vue'
 import ServicePanel from './ServicePanel.vue'
 import AccountsPanel from './AccountsPanel.vue'
 import SkillsPanel from './SkillsPanel.vue'
 import StatusesPanel from './StatusesPanel.vue'
-import { client, engineUpdates, engineUpdating, hostNotify, pickFolder, refreshStatus, saveSettings, serviceStale, setNotifyPref, setTheme, state, updateEngine } from '../core/store.js'
+import DictationPanel from './DictationPanel.vue'
+import { client, engineUpdates, engineUpdating, hostDictation, hostNotify, pickFolder, refreshStatus, saveSettings, serviceStale, setNotifyPref, setTheme, state, updateEngine } from '../core/store.js'
 
 /**
  * §15 — "ce qui vit sur la machine" : settings that belong to this computer and
@@ -24,15 +25,16 @@ import { client, engineUpdates, engineUpdating, hostNotify, pickFolder, refreshS
  */
 
 const SECTIONS = [
-  { id: 'general', label: 'General', icon: SlidersHorizontal },
-  { id: 'agents', label: 'Agents', icon: Bot },
-  { id: 'accounts', label: 'Accounts', icon: KeyRound },
-  { id: 'skills', label: 'Skills', icon: Sparkles },
-  { id: 'projects', label: 'Projects', icon: FolderTree },
-  { id: 'statuses', label: 'Statuses', icon: ListChecks },
-  { id: 'commits', label: 'Commits', icon: GitCommitHorizontal },
-  { id: 'service', label: 'Service', icon: Activity },
-] as const
+  { id: 'general' as const, label: 'General', icon: SlidersHorizontal },
+  { id: 'agents' as const, label: 'Agents', icon: Bot },
+  { id: 'accounts' as const, label: 'Accounts', icon: KeyRound },
+  { id: 'skills' as const, label: 'Skills', icon: Sparkles },
+  { id: 'projects' as const, label: 'Projects', icon: FolderTree },
+  { id: 'statuses' as const, label: 'Statuses', icon: ListChecks },
+  { id: 'commits' as const, label: 'Commits', icon: GitCommitHorizontal },
+  ...(hostDictation ? [{ id: 'dictation' as const, label: 'Dictation', icon: Mic }] : []),
+  { id: 'service' as const, label: 'Service', icon: Activity },
+]
 
 const THEMES = [
   { id: 'system', label: 'System', icon: MonitorCog },
@@ -83,7 +85,7 @@ async function setPauseLimit(n: number | null) {
 /** Out of step with this window, or not answering: the rail's dot says so too. */
 const serviceTrouble = computed(() => serviceStale.value || (state.booted && state.connection === 'disconnected'))
 
-const section = computed(() => SECTIONS.find((s) => s.id === state.settingsSection) ?? SECTIONS[0])
+const section = computed(() => SECTIONS.find((s) => s.id === state.settingsSection) ?? SECTIONS[0]!)
 
 const devRootInput = ref('')
 const ide = ref('')
@@ -486,6 +488,7 @@ function blurOnEnter(e: KeyboardEvent) {
     <AccountsPanel v-else-if="section.id === 'accounts'" />
     <SkillsPanel v-else-if="section.id === 'skills'" />
     <StatusesPanel v-else-if="section.id === 'statuses'" />
+    <DictationPanel v-else-if="section.id === 'dictation'" />
     <ServicePanel v-else-if="section.id === 'service'" />
 
     <!-- Commits: read by Draft only; a typed message is never checked. -->

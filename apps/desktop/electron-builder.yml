@@ -35,6 +35,12 @@ asarUnpack:
 mac:
   category: public.app-category.developer-tools
   icon: build/icon.icns
+  # The default entitlements plus the microphone, for dictation. The helpers get
+  # them too: Chromium captures sound in one of them.
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSMicrophoneUsageDescription: Cockpit listens while you dictate a message, and only then.
   target:
     # zip is not a convenience here: Squirrel.Mac, which is what electron-updater
     # drives on macOS, can only consume a zip. A dmg-only release is a release
