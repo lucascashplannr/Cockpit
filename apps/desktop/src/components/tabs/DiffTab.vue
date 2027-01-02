@@ -348,25 +348,60 @@ const loading = ref(false)
  * aside, and the toast offers Undo while the moment is still fresh.
  */
 
-const picked = ref<string[]>([])
+/**
+ * The ticked files, by repository: on "All" a selection spans them, and the
+ * same path can be in two of them.
+ */
+const ticks = ref<Record<string, string[]>>({})
+const tickCount = computed(() => Object.values(ticks.value).reduce((n, p) => n + p.length, 0))
+/** The repositories holding a ticked file, in the list's order. */
+const tickedIds = computed(() => (props.repos ?? [props.workspace]).map((w) => w.id).filter((id) => ticks.value[id]))
 const discarding = ref(false)
 
-function togglePick(path: string) {
-  picked.value = picked.value.includes(path)
-    ? picked.value.filter((p) => p !== path)
-    : [...picked.value, path]
+function setTicks(id: string, paths: string[]) {
+  const { [id]: _, ...rest } = ticks.value
+  ticks.value = paths.length ? { ...rest, [id]: paths } : rest
 }
+const isTicked = (id: string, path: string) => !!ticks.value[id]?.includes(path)
+
+function togglePick(id: string, path: string) {
+  const had = ticks.value[id] ?? []
+  setTicks(id, had.includes(path) ? had.filter((p) => p !== path) : [...had, path])
+}
+
+/** A file that left the list takes its tick with it. */
+function pruneTicks(id: string, now: DiffFile[]) {
+  if (ticks.value[id]) setTicks(id, ticks.value[id]!.filter((p) => now.some((f) => f.path === p)))
+}
+
+// A tick on a repository the list no longer shows is one nobody can see.
+watch(
+  () => (props.repos ?? [props.workspace]).map((w) => w.id).join(),
+  (ids) => {
+    const on = ids.split(',')
+    ticks.value = Object.fromEntries(Object.entries(ticks.value).filter(([id]) => on.includes(id)))
+  },
+)
 
 /**
  * The whole list in one tick. The box in the header is the same box the rows
  * carry, so ticking it means what ticking a row means — all of them, and
  * ticking it back means none.
  */
-const allPicked = computed(() => shown.value.length > 0 && picked.value.length === shown.value.length)
-const somePicked = computed(() => picked.value.length > 0 && !allPicked.value)
+const tickable = computed(() => sections.value.filter((g) => g.files.length && (!amending.value || g.here)))
+const allPicked = computed(() => tickCount.value > 0 && tickCount.value === tickable.value.reduce((n, g) => n + g.files.length, 0))
+const somePicked = computed(() => tickCount.value > 0 && !allPicked.value)
 
 function toggleAll() {
-  picked.value = allPicked.value ? [] : shown.value.map((f) => f.path)
+  ticks.value = allPicked.value
+    ? {}
+    : Object.fromEntries(tickable.value.map((g) => [g.w.id, g.files.map((f) => f.path)]))
+}
+
+/** The same box on a repository's heading: that repository's files, all or none. */
+function toggleRepo(g: { w: Workspace; files: DiffFile[] }) {
+  const all = ticks.value[g.w.id]?.length === g.files.length
+  setTicks(g.w.id, all ? [] : g.files.map((f) => f.path))
 }
 
 /* ── §7 — the change, by conversation ────────────────────────────────────
@@ -404,14 +439,14 @@ const convRoot = ref<HTMLElement | null>(null)
 function pickConv(c: { id: string; paths: string[] }): void {
   convOpen.value = false
   convId.value = c.id
-  picked.value = [...c.paths]
+  setTicks(props.workspace.id, [...c.paths])
   if (!narrow.value && !c.paths.includes(selected.value ?? '')) select(c.paths[0]!)
 }
 function everyChange(): void {
   convOpen.value = false
   if (!convId.value) return
   convId.value = null
-  picked.value = []
+  ticks.value = {}
 }
 function convTip(c: { title: string; paths: string[]; shared: number }): string {
   const n = c.paths.length
@@ -445,12 +480,17 @@ async function discardFiles(paths: string[], workspaceId = props.workspace.id) {
   const ok = await discard({ workspaceId, paths })
   discarding.value = false
   if (!ok) return
+  setTicks(workspaceId, (ticks.value[workspaceId] ?? []).filter((p) => !paths.includes(p)))
   if (workspaceId !== props.workspace.id) {
-    await Promise.all([loadOthers(), refreshStashes()])
+    await Promise.all([loadOthers(), refreshStashes(), refreshCommit()])
     return
   }
-  picked.value = picked.value.filter((p) => !paths.includes(p))
   await afterDiscard()
+}
+
+/** Everything ticked, one repository after the other: each keeps its own Undo. */
+async function discardTicked() {
+  for (const id of tickedIds.value) await discardFiles([...ticks.value[id]!], id)
 }
 
 async function discardHunk(index: number) {
@@ -495,9 +535,10 @@ const others = ref<Record<string, DiffFile[]>>({})
 async function loadOthers() {
   const ws = (props.repos ?? []).filter((w) => w.id !== props.workspace.id)
   const read = await Promise.all(
-    ws.map(async (w) => [w.id, (await guard(() => client.call('diff.files', { workspaceId: w.id }))) ?? []] as const),
+    ws.map(async (w) => [w.id, await guard(() => client.call('diff.files', { workspaceId: w.id }))] as const),
   )
-  others.value = Object.fromEntries(read)
+  others.value = Object.fromEntries(read.map(([id, list]) => [id, list ?? []]))
+  for (const [id, list] of read) if (list) pruneTicks(id, list)
 }
 
 // A topic's worktrees share its name; the repository is what tells them apart.
@@ -518,13 +559,14 @@ const sections = computed(() => {
 })
 const listed = computed(() => sections.value.flatMap((g) => g.files))
 
-/** Opened from another group: once its repository's list is in, the file opens (and is ticked, when that was the click). */
-let wanted: { path: string; tick: boolean } | null = null
+/** Opened from another group: once its repository's list is in, the file opens. */
+let wanted: string | null = null
 
-function goElsewhere(workspaceId: string, path: string, tick: boolean) {
+function goElsewhere(workspaceId: string, path: string) {
   leaveEdit(() => {
-    wanted = { path, tick }
-    picked.value = []
+    wanted = path
+    // An amend follows the Diff to the repository, and takes only its files.
+    if (amending.value) ticks.value = {}
     selected.value = path
     current.value = null
     pickSpanRepo(workspaceId)
@@ -540,8 +582,10 @@ async function load() {
   loading.value = true
   const forId = props.workspace.id
   if (filesOf !== forId) {
+    // The repository just left stays listed while it is read again beside the new one.
+    if (filesOf && props.repos) others.value = { ...others.value, [filesOf]: files.value }
     filesOf = forId
-    files.value = lastFiles.get(forId) ?? []
+    files.value = lastFiles.get(forId) ?? others.value[forId] ?? []
   }
   if (props.repos) void loadOthers()
   const r = await guard(() => client.call('diff.files', { workspaceId: forId }))
@@ -550,12 +594,11 @@ async function load() {
   files.value = r ?? []
   lastFiles.set(forId, files.value)
   loading.value = false
-  picked.value = picked.value.filter((p) => files.value.some((f) => f.path === p))
-  if (wanted && files.value.some((f) => f.path === wanted!.path)) {
-    const w = wanted
+  if (r) pruneTicks(forId, r)
+  if (wanted && files.value.some((f) => f.path === wanted)) {
+    const path = wanted
     wanted = null
-    if (w.tick) picked.value = [w.path]
-    void open(w.path)
+    void open(path)
     return
   }
   wanted = null
@@ -638,7 +681,7 @@ const sending = computed(() => running.value === 'commit' || running.value === '
 
 // Ticking a file is choosing what to commit; clearing the ticks gives it back.
 watch(
-  () => picked.value.length > 0,
+  () => tickCount.value > 0,
   (any) => {
     if (any) include.value = 'picked'
     else if (include.value === 'picked') include.value = 'all'
@@ -655,16 +698,19 @@ const rows = ref<CommitPreview[]>([])
  * message, one commit per repository, and a draft written from every diff at
  * once so the message describes the change across them rather than one side.
  *
- * Two things stay with the repository the Diff is on even then. Ticked files
- * are paths, and a path means nothing across repositories. And Amend rewrites
- * a commit that already has its own words — that is one repository's history.
+ * Ticked files narrow it to the repositories they are in. Amend stays with the
+ * one the Diff is on even then: it rewrites a commit that already has its own
+ * words, and that is one repository's history.
  */
-const multi = computed(() => !!props.repos && include.value !== 'picked' && !amending.value)
-const scope = computed(() => (multi.value ? props.repos!.map((w) => w.id) : [props.workspace.id]))
+const multi = computed(() => !!props.repos && !amending.value)
+/** Every repository the box counts, whatever is ticked. */
+const reach = computed(() => (multi.value ? props.repos!.map((w) => w.id) : [props.workspace.id]))
+/** The ones the commit lands in. */
+const scope = computed(() => (multi.value && include.value === 'picked' ? tickedIds.value : reach.value))
 
 let previewFor = ''
 async function refreshCommit() {
-  const ids = scope.value
+  const ids = reach.value
   const key = ids.join() + '|' + stageAll.value
   previewFor = key
   const r = await commitPreview(ids, stageAll.value)
@@ -676,7 +722,7 @@ async function refreshCommit() {
 const landing = computed(() => {
   if (!multi.value) return null
   const ws = props.repos!
-  const ids = new Set(willCommit.value.map((r) => r.workspaceId))
+  const ids = new Set(include.value === 'picked' ? scope.value : willCommit.value.map((r) => r.workspaceId))
   const into = ids.size ? ws.filter((w) => ids.has(w.id)) : ws
   const branches = [...new Set(into.map((w) => w.git?.branch ?? null))]
   return {
@@ -717,7 +763,7 @@ const counts = computed(() => ({
 }))
 const fileCount = computed(() =>
   include.value === 'picked'
-    ? picked.value.length
+    ? tickCount.value
     : willCommit.value.reduce((n, r) => n + (stageAll.value ? r.staged + r.unstaged : r.staged), 0),
 )
 /**
@@ -735,7 +781,7 @@ const fileCount = computed(() =>
  */
 const blocked = computed(() =>
   rows.value
-    .filter((r) => r.conflicted > 0)
+    .filter((r) => r.conflicted > 0 && scope.value.includes(r.workspaceId))
     .map((r) => {
       const g = state.workspaces.find((w) => w.id === r.workspaceId)?.git ?? null
       return {
@@ -795,6 +841,20 @@ const amending = computed({ get: () => box.value.amending, set: (v: boolean) => 
 
 async function startAmend() {
   menuOpen.value = false
+  // Ticked in one other repository: that is the commit meant, so the Diff goes there.
+  const there = tickedIds.value.length === 1 ? tickedIds.value[0]! : props.workspace.id
+  if (there !== props.workspace.id) {
+    leaveEdit(() => {
+      current.value = null
+      pickSpanRepo(there)
+      void nextTick(beginAmend)
+    })
+    return
+  }
+  await beginAmend()
+}
+
+async function beginAmend() {
   if (amending.value || !git.value?.lastCommit) return
   const full = (await lastCommitMessage(props.workspace.id)) ?? git.value.lastCommit.subject
   box.value.beforeAmend = { subject: subject.value, body: body.value }
@@ -816,21 +876,26 @@ function stopAmend() {
 }
 
 /** The ticked files as git needs them — a rename brings its old path along. */
-function pickedPaths(): string[] | undefined {
+function pickedPaths(): Record<string, string[]> | undefined {
   if (include.value !== 'picked') return undefined
-  return picked.value.flatMap((p) => {
-    const f = files.value.find((x) => x.path === p)
-    return f?.oldPath ? [p, f.oldPath] : [p]
-  })
+  return Object.fromEntries(
+    scope.value.map((id) => {
+      const list = id === props.workspace.id ? files.value : (others.value[id] ?? [])
+      return [id, (ticks.value[id] ?? []).flatMap((p) => {
+        const f = list.find((x) => x.path === p)
+        return f?.oldPath ? [p, f.oldPath] : [p]
+      })]
+    }),
+  )
 }
 
 async function doCommit(opts: { push?: boolean } = {}) {
   menuOpen.value = false
   if (!canCommit.value) return
   committing.value = true
-  const paths = pickedPaths()
+  const pathsBy = pickedPaths()
   const ok = await commit(scope.value, message.value, stageAll.value, {
-    ...(paths ? { paths } : {}),
+    ...(pathsBy ? { pathsBy } : {}),
     ...(amending.value ? { amend: true } : {}),
     ...(opts.push ? { push: true } : {}),
   })
@@ -897,10 +962,10 @@ function toggleDraft() {
   if (!fileCount.value) return
   // Only the repositories with something to commit: a clean one has nothing to say.
   const ids = willCommit.value.map((r) => r.workspaceId)
-  // Ticked files are the commit, so they are the draft too: one repository,
-  // those paths and nothing else lying around.
-  const paths = pickedPaths()
-  if (paths) return void draftCommitMessage(boxKey.value, scope.value, true, paths)
+  // Ticked files are the commit, so they are the draft too: those paths and
+  // nothing else lying around.
+  const pathsBy = pickedPaths()
+  if (pathsBy) return void draftCommitMessage(boxKey.value, scope.value, true, pathsBy)
   void draftCommitMessage(boxKey.value, ids.length ? ids : scope.value, include.value !== 'staged')
 }
 
@@ -1044,7 +1109,7 @@ watch(
 // Registered here rather than with the other watchers below, because immediate
 // watchers start in the order they are declared and so do their calls.
 watch(() => props.workspace.id, load, { immediate: true })
-watch([() => scope.value.join(), stageAll], () => void refreshCommit(), { immediate: true })
+watch([() => reach.value.join(), stageAll], () => void refreshCommit(), { immediate: true })
 watch(() => props.workspace.id, () => void refreshStashes(), { immediate: true })
 // The counts come from the core's own probe, so they follow every push — of
 // every repository the commit takes.
@@ -1254,9 +1319,9 @@ const mark: Record<string, Component> = {
       <!-- One bar, not two: the header counts the files until some are ticked,
            and then it counts the ticked ones and carries what you can do to
            them. The box on its right is the rows' own box, one row up. -->
-      <div class="ftop" :class="{ picking: picked.length > 0 }">
+      <div class="ftop" :class="{ picking: tickCount > 0 }">
         <span class="section-label">
-          {{ picked.length ? picked.length + ' selected' : 'files (' + listed.length + ')' }}
+          {{ tickCount ? tickCount + ' selected' : 'files (' + listed.length + ')' }}
         </span>
         <span class="grow" />
         <div v-if="byConv.length && !repos" ref="convRoot" class="convpick">
@@ -1282,14 +1347,14 @@ const mark: Record<string, Component> = {
             </button>
           </div>
         </div>
-        <template v-if="picked.length">
+        <template v-if="tickCount">
           <!-- The same undo mark the rows carry, so the verb on the selection
                and the verb on one file are plainly the same verb. -->
           <button
             class="icon-btn danger"
             :disabled="discarding"
-            :title="'Discard ' + picked.length + ' selected ' + (picked.length === 1 ? 'file' : 'files') + ' — kept under Set aside, with Undo'"
-            @click="discardFiles(picked)"
+            :title="'Discard ' + tickCount + ' selected ' + (tickCount === 1 ? 'file' : 'files') + ' — kept under Set aside, with Undo'"
+            @click="discardTicked"
           >
             <Undo2 class="sm" />
           </button>
@@ -1299,7 +1364,7 @@ const mark: Record<string, Component> = {
           <span class="del">−{{ totals.del }}</span>
         </span>
         <input
-          v-if="picked.length"
+          v-if="tickCount"
           type="checkbox"
           class="all"
           :checked="allPicked"
@@ -1318,21 +1383,33 @@ const mark: Record<string, Component> = {
 
       <div class="scroll">
         <template v-for="g in sections" :key="g.w.id">
-        <div v-if="repos" class="rgroup" :title="g.w.path">
+        <div v-if="repos" class="rgroup" :class="{ picking: tickCount > 0 }" :title="g.w.path">
           <SquareDot class="sm" />
           <span class="rname">{{ repoLabel(g.w) }}</span>
           <span class="num">{{ g.files.length }}</span>
+          <input
+            type="checkbox"
+            :checked="ticks[g.w.id]?.length === g.files.length"
+            :indeterminate="!!ticks[g.w.id] && ticks[g.w.id]!.length < g.files.length"
+            :disabled="amending && !g.here"
+            :title="
+              amending && !g.here
+                ? 'Amend rewrites one repository: ' + repoLabel(workspace)
+                : (ticks[g.w.id]?.length === g.files.length ? 'Clear ' : 'Select every file in ') + repoLabel(g.w)
+            "
+            @change="toggleRepo(g)"
+          />
         </div>
         <div
           v-for="f in g.files"
           :key="g.w.id + f.path"
           class="fline"
-          :class="{ picking: g.here && picked.length > 0, ticked: g.here && picked.includes(f.path) }"
+          :class="{ picking: tickCount > 0, ticked: isTicked(g.w.id, f.path) }"
         >
         <button
           class="frow"
           :class="{ on: g.here && f.path === selected }"
-          @click="!g.here ? goElsewhere(g.w.id, f.path, $event.metaKey) : $event.metaKey ? togglePick(f.path) : select(f.path)"
+          @click="$event.metaKey && (g.here || !amending) ? togglePick(g.w.id, f.path) : g.here ? select(f.path) : goElsewhere(g.w.id, f.path)"
         >
           <span class="attr" :class="f.attribution" :title="'written by: ' + f.attribution">
             <component :is="mark[f.attribution]" class="sm" />
@@ -1361,9 +1438,10 @@ const mark: Record<string, Component> = {
             </button>
             <input
               type="checkbox"
-              :checked="g.here && picked.includes(f.path)"
-              :title="'Select ' + f.path + ' (⌘-click the row does the same)'"
-              @change="g.here ? togglePick(f.path) : goElsewhere(g.w.id, f.path, true)"
+              :checked="isTicked(g.w.id, f.path)"
+              :disabled="amending && !g.here"
+              :title="amending && !g.here ? 'Amend rewrites one repository: ' + repoLabel(workspace) : 'Select ' + f.path + ' (⌘-click the row does the same)'"
+              @change="togglePick(g.w.id, f.path)"
             />
           </span>
         </div>
@@ -1561,11 +1639,11 @@ const mark: Record<string, Component> = {
                 </button>
                 <button
                   :class="{ on: include === 'picked' }"
-                  :disabled="!picked.length"
+                  :disabled="!tickCount"
                   title="The files ticked in the list above"
                   @click="include = 'picked'"
                 >
-                  Selected <span class="segn num">{{ picked.length }}</span>
+                  Selected <span class="segn num">{{ tickCount }}</span>
                 </button>
               </div>
             </div>
@@ -1596,7 +1674,12 @@ const mark: Record<string, Component> = {
                   <Upload /> {{ amending ? 'Amend & push' : 'Commit & push' }}
                 </button>
                 <div class="rule" />
-                <button v-if="!amending" :disabled="!git?.lastCommit" @click="startAmend">
+                <button
+                  v-if="!amending"
+                  :disabled="!git?.lastCommit || tickedIds.length > 1"
+                  :title="tickedIds.length > 1 ? 'Amend rewrites one repository. Keep files selected in one only.' : undefined"
+                  @click="startAmend"
+                >
                   <PencilLine /> Amend last commit
                 </button>
                 <button v-else @click="stopAmend(); menuOpen = false">
@@ -2276,6 +2359,11 @@ const mark: Record<string, Component> = {
 .rgroup .lucide { width: 12px; height: 12px; flex: none; color: var(--text-dim); }
 .rgroup .rname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rgroup .num { font-weight: 400; color: var(--text-dim); }
+/* In line with the rows' boxes, and shown when they are. */
+.rgroup input { flex: none; width: 14px; height: 14px; margin: 0 1px 0 auto; opacity: 0; }
+.rgroup:hover input,
+.rgroup.picking input,
+.rgroup input:focus-visible { opacity: 1; }
 .facts {
   position: absolute;
   top: 0;

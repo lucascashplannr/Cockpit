@@ -1,4 +1,5 @@
 import { computed, nextTick, reactive, ref, shallowRef, toRaw, watch } from 'vue'
+import type { Component, Raw } from 'vue'
 import type {
   Account, AccountLimits, AccountsState,
   AddRepoSource, AgentAnswers, AgentLoadout, AgentScope, AgentScopePreview, AgentTurn, Attachment, AttachmentInput,
@@ -23,7 +24,28 @@ import type { DictationEvent, DictationStatus } from './dictation.js'
 /** A row of the list someone can right-click or open the details of. */
 export type ListTarget = { kind: 'workspace'; id: string } | { kind: 'topic'; id: string }
 /** What a right-click menu can be about: a row of the list, a conversation (its tab, its History row), or a project's rail tile. */
-export type MenuTarget = ListTarget | { kind: 'conversation'; id: string } | { kind: 'project'; id: string }
+export type MenuTarget = ListTarget | { kind: 'conversation'; id: string } | { kind: 'project'; id: string } | ItemsTarget
+/**
+ * A menu whose verbs belong to the tool that opened it (a file of the Code
+ * tree: only the tree can rename in place). `id` is what it is about; the
+ * groups are parted by a hairline. They hold components, hence `markRaw`.
+ */
+export interface ItemsTarget {
+  kind: 'items'
+  id: string
+  /** Facts about it, said above the verbs under its `id`. */
+  about?: string[]
+  groups: Raw<MenuItem[][]>
+}
+export interface MenuItem {
+  icon: Component
+  label: string
+  /** Absent on a row that only opens its `sub`. */
+  run?: () => unknown
+  warn?: boolean
+  /** Kinds of the same verb, in a menu that opens beside the row. */
+  sub?: { label: string; title?: string; run: () => unknown }[]
+}
 
 /** What the folder picker is being opened for — it is not always a project. */
 export interface PickFolderOptions {
@@ -531,7 +553,8 @@ export const state = reactive({
   /** The right-click menu on a list row, where it was opened and on what. */
   contextMenu: null as { x: number; y: number; target: MenuTarget } | null,
   /** The details sheet of one row of the list. */
-  detailsFor: null as ListTarget | null,
+  /** `ticket`: opened to link one, so a topic's sheet opens its list. */
+  detailsFor: null as (ListTarget & { ticket?: boolean }) | null,
   /** §4 — the sheet that opens a topic across N repositories. */
   topicDialogOpen: false,
   /**
@@ -3390,6 +3413,23 @@ export async function markTopic(
   return true
 }
 
+/** §5 — the topic's ticket, linked after it was made, or null to unlink it. */
+export async function linkTicket(topicId: string, ticket: TicketRef | null): Promise<boolean> {
+  const topic = state.topics.find((t) => t.id === topicId)
+  const was = topic?.ticket?.key
+  const r = await guard(() => client.call('topic.ticket', { topicId, ticket }))
+  if (!r) return false
+  if (!r.ok) {
+    toast('error', r.reason)
+    return false
+  }
+  if (topic) {
+    topic.ticket = ticket
+    toast('ok', ticket ? ticket.key + ' linked to “' + topic.name + '”' : was + ' unlinked from “' + topic.name + '”')
+  }
+  return true
+}
+
 /**
  * The same for a repository, from its own row: kept until changed, like a
  * topic's. The workspace list is pushed; this sets it at once.
@@ -5237,6 +5277,26 @@ export function stopSaveOnProtected(w: Workspace): boolean {
   return true
 }
 
+/** The same stop for a file about to be renamed, created or trashed there. */
+export function stopFilesOnProtected(w: Workspace): boolean {
+  const hits = onProtected([w])
+  if (!hits.length) return false
+  const branch = standingOn(w)!
+  state.pendingConfirm = {
+    title: titleOf(hits),
+    body: [
+      'Cockpit doesn’t change files on ' + whereOf(hits) + '.',
+      'Do it on another branch or in a topic, or unprotect ' + branch + ' to do it here.',
+    ],
+    verb: 'Unprotect ' + branch,
+    cancel: 'Close',
+    done: branch + ' unprotected, try again',
+    danger: false,
+    run: () => setBranchProtected(w.id, branch, false, false),
+  }
+  return true
+}
+
 /**
  * §16 — asked once, when a project is made or a repository joins one: protect
  * the default branch? Asked rather than done, because a repository with one
@@ -6922,8 +6982,10 @@ export async function commit(
   workspaceIds: string[],
   message: string,
   all: boolean,
-  opts: { paths?: string[]; amend?: boolean; push?: boolean } = {},
+  opts: { pathsBy?: Record<string, string[]>; amend?: boolean; push?: boolean } = {},
 ): Promise<boolean> {
+  // Sent flat beside `pathsBy`: see `PROTOCOL_VERSION` 2.67.
+  const paths = opts.pathsBy && Object.values(opts.pathsBy).flat()
   if (stillBusy(workspaceIds)) return false
   // §16 — the review already happened, in the tab this was pressed from. What
   // is left to confirm is the sentence and where it lands, not two lines of
@@ -6936,7 +6998,7 @@ export async function commit(
   // Counted from what the window already knows, for the question to be up
   // before the core has re-read every repository; the plan's count replaces it.
   const guess =
-    opts.paths?.length ??
+    paths?.length ??
     state.workspaces
       .filter((w) => workspaceIds.includes(w.id))
       .reduce((sum, w) => sum + (w.git ? (all ? w.git.staged + w.git.unstaged + w.git.untracked : w.git.staged) : 0), 0)
@@ -6949,6 +7011,7 @@ export async function commit(
       message,
       all,
       ...opts,
+      ...(paths ? { paths } : {}),
     }),
   )
   if (!res || !res.ok || !res.plan) {
@@ -6958,7 +7021,7 @@ export async function commit(
   }
   // Closed while it was being worked out: that was a no.
   if (asking && !stillAsking(asking)) return false
-  const n = opts.paths?.length ?? res.preview
+  const n = paths?.length ?? res.preview
     .filter((r) => r.willCommit)
     .reduce((sum, r) => sum + (all ? r.staged + r.unstaged : r.staged), 0)
   const files = n + ' file' + (n === 1 ? '' : 's')
@@ -7096,7 +7159,7 @@ export async function draftCommitMessage(
   key: string,
   workspaceIds: string[],
   all: boolean,
-  paths?: string[],
+  pathsBy?: Record<string, string[]>,
 ): Promise<void> {
   const box = commitBox(key)
   if (box.drafting) return
@@ -7112,7 +7175,7 @@ export async function draftCommitMessage(
       all,
       draftId,
       ...(hint ? { hint } : {}),
-      ...(paths?.length ? { paths } : {}),
+      ...(pathsBy ? { pathsBy, paths: Object.values(pathsBy).flat() } : {}),
     })
   } catch (err) {
     // Cancelled while the call was out: whatever it says is no longer asked for.

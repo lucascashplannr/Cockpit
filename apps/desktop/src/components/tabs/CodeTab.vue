@@ -33,7 +33,7 @@ const opened = new Map<string, { files: OpenFile[]; active: string | null }>()
  */
 const live: {
   save?: () => void
-  edited?: (path: string) => void
+  edited?: () => void
   blamed?: (c: BlameCommit) => void
   /** The tabs of the workspace on screen, which `opened` only holds once it is left. */
   files?: () => OpenFile[]
@@ -63,15 +63,16 @@ import { EditorState } from '@codemirror/state'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import type { FileEntry, Workspace } from '@cockpit/shared'
 import {
-  ArrowLeft, ChevronDown, ChevronRight, Code, Copy, Eye, FileCode, Folder, FolderOpen, GitCommitVertical, Info, Save, Search,
-  SquareArrowOutUpRight, UserPen, X,
+  ChevronDown, ChevronRight, Code, Copy, CopyX, Eye, FileCode, FilePlus, Folder, FolderOpen, FolderPlus, FolderTree, GitCommitVertical,
+  PenLine, Save, Search, Trash2, UserPen, X,
 } from '@lucide/vue'
 import MarkdownPreview from '../MarkdownPreview.vue'
 import Splitter from '../Splitter.vue'
 import {
-  LAYOUT_DEFAULTS, LAYOUT_LIMITS, changeCount, client, goTo, guard, layout, openCommits, pickSpanRepo, repoOfFile,
-  resetPlaceWidth, savePlaceWidth, setColumnWidth, state, stopSaveOnProtected, toast, openIn as openWith, remoteCore,
+  LAYOUT_DEFAULTS, LAYOUT_LIMITS, changeCount, client, goTo, guard, layout, openCommits, openContextMenu, pickSpanRepo, repoOfFile, revealLabel,
+  resetPlaceWidth, savePlaceWidth, setColumnWidth, state, stopFilesOnProtected, stopSaveOnProtected, toast, openIn as openWith, remoteCore,
 } from '../../core/store.js'
+import type { MenuItem } from '../../core/store.js'
 import { buildMarks, changeMarks, noMarks, setMarks } from '../../core/changeMarks.js'
 import { cockpitTheme, languageFor } from '../../core/editor.js'
 import { editorFind, findInEditor, useFindKey } from '../../core/find.js'
@@ -91,9 +92,9 @@ const props = defineProps<{ workspace: Workspace }>()
  *
  * Beside it when there is room, with a handle between them whose place
  * belongs to the place (see `savePlaceWidth`). Under 620px there is no beside
- * left, and the panel does what the Diff does: the tree is the screen, a file
- * opens over it, and the back arrow returns. Stacking them instead left the
- * file a few clipped lines under a tree you were done with.
+ * left, and the tree becomes one more tab, pinned before the open files: the
+ * screen is the files, or one of them. Stacking them instead left the file a
+ * few clipped lines under a tree you were done with.
  *
  * Measured here rather than by a container query: opening a file has to know
  * which of the two it is doing.
@@ -102,6 +103,8 @@ const root = ref<HTMLElement | null>(null)
 const narrow = ref(false)
 /** Narrow only: the file is open over the tree. */
 const drilled = ref(false)
+/** Narrow, with files open: the tree's own tab is the one on screen. */
+const treeOut = computed(() => narrow.value && !drilled.value && files.value.length > 0)
 const panelW = ref(0)
 const treeMax = computed(() => Math.max(LAYOUT_LIMITS.tree.min, Math.min(LAYOUT_LIMITS.tree.max, panelW.value - 320)))
 const treeW = computed(() => Math.min(layout.tree, treeMax.value))
@@ -148,10 +151,6 @@ const openPath = ref<string | null>(null)
  */
 const owner = computed(() => (openPath.value ? repoOfFile(props.workspace, openPath.value) : null))
 const cur = computed(() => files.value.find((f) => f.path === openPath.value) ?? null)
-const openMtime = computed({
-  get: () => cur.value?.mtime ?? null,
-  set: (v) => cur.value && (cur.value.mtime = v),
-})
 const dirty = computed({
   get: () => cur.value?.dirty ?? false,
   set: (v) => cur.value && (cur.value.dirty = v),
@@ -262,6 +261,15 @@ function goToFile(path: string, line: number | null = null) {
   void show(path, line)
 }
 
+/** A tab is the same tab once its file is renamed. */
+const tabKeys = new WeakMap<OpenFile, number>()
+let tabCount = 0
+function tabKey(f: OpenFile): number {
+  const raw = toRaw(f)
+  if (!tabKeys.has(raw)) tabKeys.set(raw, ++tabCount)
+  return tabKeys.get(raw)!
+}
+
 /** What is on screen, kept in its tab while another one is looked at. */
 function stash() {
   const v = view.value
@@ -296,6 +304,7 @@ function closeFile(path: string) {
 function drop(path: string) {
   const i = files.value.findIndex((x) => x.path === path)
   if (i < 0) return
+  if (naming.value?.tab && naming.value.path === path) naming.value = null
   files.value.splice(i, 1)
   if (openPath.value !== path) return
   const next = files.value[i] ?? files.value[i - 1]
@@ -312,6 +321,15 @@ function drop(path: string) {
 function drill(on: boolean) {
   drilled.value = on
   if (on) requestAnimationFrame(() => view.value?.requestMeasure())
+}
+/** The tree's tab: opened at the file that was on screen. */
+async function showTree() {
+  const path = openPath.value
+  drill(false)
+  if (!path) return
+  await unfold(path)
+  await nextTick()
+  treeScroll.value?.querySelector('.node.on')?.scrollIntoView({ block: 'nearest' })
 }
 // Narrowed with a file on screen, that file stays the screen.
 watch(narrow, (n) => {
@@ -349,6 +367,18 @@ async function reopen(nodes: Node[], open: Set<string>): Promise<void> {
       await reopen(n.children, open)
     }),
   )
+}
+
+/**
+ * The tree read again after something in it moved, with the same folders open
+ * (`now` says where one of them went, or null when it is gone).
+ */
+async function reread(now: (path: string) => string | null = (p) => p) {
+  const id = props.workspace.id
+  const nodes = (await loadDir('.')).map((e): Node => ({ entry: e, depth: 0, expanded: false, children: null }))
+  const open = new Set([...openIn(roots.value)].map(now).filter((p): p is string => p !== null))
+  await reopen(nodes, open)
+  if (props.workspace.id === id) roots.value = nodes
 }
 
 function flatten(nodes: Node[]): Node[] {
@@ -391,7 +421,7 @@ function extensionsFor(path: string) {
     findInEditor,
     changeMarks,
     EditorView.updateListener.of((u) => {
-      if (u.docChanged) live.edited?.(path)
+      if (u.docChanged) live.edited?.()
     }),
   ]
 }
@@ -407,7 +437,7 @@ async function show(path: string, line: number | null = null) {
   const seq = ++showSeq
   const f = files.value.find((x) => x.path === path)
   if (!f) return
-  const ready = () => seq === showSeq && props.workspace.id === id && files.value.includes(f)
+  const ready = () => seq === showSeq && props.workspace.id === id && f.path === path && files.value.includes(f)
 
   if (isImage(path)) {
     const r = await guard(() => client.call('fs.readImage', { workspaceId: id, rel: path }))
@@ -498,9 +528,10 @@ async function save() {
 }
 
 live.save = save
-live.edited = (path) => {
-  const f = files.value.find((x) => x.path === path)
-  if (f) f.dirty = true
+// Only the editor on screen is typed in. Asked for by its tab, not by the path
+// it was opened at: a rename moves that from under it.
+live.edited = () => {
+  if (cur.value) cur.value.dirty = true
   docTick.value++
 }
 live.blamed = (c) => openBlamed(c)
@@ -585,14 +616,8 @@ function openBlamed(c: BlameCommit) {
   commitsOf(c.hash)
 }
 
-function fileCommits() {
-  detailOpen.value = false
-  commitsOf(null)
-}
-
 /** The file's commits, in the Diff of its own repository — turned to it, from a folder. */
-function commitsOf(hash: string | null) {
-  const own = owner.value
+function commitsOf(hash: string | null, own = owner.value) {
   if (!own) return
   if (own.ws.id !== props.workspace.id) pickSpanRepo(own.ws.id, 'diff')
   openCommits(hash, own.path)
@@ -701,17 +726,6 @@ function onDrawLoad(e: Event) {
   drawSize.value = { w: img.naturalWidth, h: img.naturalHeight }
 }
 
-/* ── about the file ───────────────────────────────────────────────────────
- *
- * As in the Diff: the header carries the name, and the rest — where it lives,
- * how long it is, when it last moved — is one click away. The numbers are
- * read off the editor when the panel opens, so they count what is on screen,
- * unsaved edits included.
- */
-const detailRoot = ref<HTMLElement | null>(null)
-const detailOpen = ref(false)
-const detail = ref<{ lines: number; bytes: number } | null>(null)
-
 /** Last separator in a tree path — `\` on a Windows core, `/` elsewhere. */
 function lastSep(path: string): number {
   return Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
@@ -719,14 +733,6 @@ function lastSep(path: string): number {
 
 function baseName(path: string): string {
   return path.slice(lastSep(path) + 1)
-}
-
-function toggleDetail() {
-  detailOpen.value = !detailOpen.value
-  const doc = view.value?.state.doc
-  detail.value = detailOpen.value && doc
-    ? { lines: doc.lines, bytes: new TextEncoder().encode(doc.toString()).length }
-    : null
 }
 
 function bytes(n: number): string {
@@ -743,49 +749,6 @@ function since(ts: number): string {
   if (h < 24) return h + 'h ago'
   return Math.round(h / 24) + 'd ago'
 }
-
-async function copyPath() {
-  if (!openPath.value) return
-  await navigator.clipboard.writeText(openPath.value)
-  detailOpen.value = false
-  toast('info', 'Path copied', { icon: 'copy', lines: [openPath.value] })
-}
-
-async function openInIde() {
-  const path = openPath.value
-  if (!path) return
-  detailOpen.value = false
-  await openWith(props.workspace.id, 'ide', path)
-}
-
-async function revealFolder() {
-  const path = openPath.value
-  if (!path) return
-  detailOpen.value = false
-  const cut = lastSep(path)
-  const dir = cut > 0 ? path.slice(0, cut) : undefined
-  await openWith(props.workspace.id, 'finder', dir)
-}
-
-watch(openPath, () => {
-  detailOpen.value = false
-  detail.value = null
-})
-
-function onDocDown(e: MouseEvent) {
-  if (detailRoot.value && !detailRoot.value.contains(e.target as globalThis.Node)) detailOpen.value = false
-}
-function onDocKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') detailOpen.value = false
-}
-onMounted(() => {
-  document.addEventListener('mousedown', onDocDown)
-  document.addEventListener('keydown', onDocKey)
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('mousedown', onDocDown)
-  document.removeEventListener('keydown', onDocKey)
-})
 
 /* ── the tabs ──────────────────────────────────────────────────────────────
  *
@@ -898,6 +861,283 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', tabUp)
 })
 
+/* ── the right-click menu ──────────────────────────────────────────────────
+ *
+ * On a file or a folder of the tree, on a tab, and on the tree's empty space
+ * (the top folder). The name is typed where it was read: in the tree's row,
+ * or in the tab when the rename was asked for there.
+ */
+/** The name being typed: of `path` (a rename), or of something new in `dir`. */
+const naming = ref<{ path: string | null; dir: string; kind: 'file' | 'dir'; value: string; tab?: boolean } | null>(null)
+// The same path may exist in the workspace turned to: a name left half typed
+// is given up, never applied there.
+watch(() => props.workspace.id, () => { naming.value = null })
+const nameInput = ref<HTMLInputElement[] | HTMLInputElement | null>(null)
+let nameBusy = false
+
+const dirName = (path: string) => (lastSep(path) > 0 ? path.slice(0, lastSep(path)) : '')
+const fullPath = (path: string) => {
+  const top = props.workspace.remote?.path ?? props.workspace.path
+  return path ? top + (top.includes('\\') ? '\\' : '/') + path : top
+}
+/** `path` is `dir`, or somewhere under it. */
+const under = (path: string, dir: string) => path === dir || (path.startsWith(dir) && '/\\'.includes(path.charAt(dir.length)))
+
+function nodeAt(path: string): Node | null {
+  return flatten(roots.value).find((n) => n.entry.path === path) ?? null
+}
+
+/** What the tree draws: its nodes, with the name being typed in its place. */
+const rows = computed(() => {
+  const n = naming.value
+  const out = flatten(roots.value).map((node) => ({
+    key: node.entry.path, node, depth: node.depth, typing: !n?.tab && n?.path === node.entry.path,
+  }))
+  if (n && n.path === null) {
+    const at = n.dir ? out.findIndex((r) => r.key === n.dir) : -1
+    const depth = n.dir ? (out[at]?.depth ?? 0) + 1 : 0
+    out.splice(at + 1, 0, { key: ' new', node: null as never, depth, typing: true })
+  }
+  return out
+})
+
+/** Why the name typed cannot be used, said before Enter is pressed. */
+const nameProblem = computed(() => {
+  const n = naming.value
+  const name = n?.value.trim()
+  if (!n || !name) return ''
+  if (/[\\/]/.test(name)) return 'No slash in a name'
+  const beside = n.dir ? (nodeAt(n.dir)?.children ?? []) : roots.value
+  return beside.some((x) => x.entry.name === name && x.entry.path !== n.path) ? 'Already exists here' : ''
+})
+
+/** Every folder above `path` opened, so its row is drawn. */
+async function unfold(path: string): Promise<void> {
+  for (let i = 0; i < path.length; i++) {
+    if (!'/\\'.includes(path[i]!)) continue
+    const n = nodeAt(path.slice(0, i))
+    if (n && !n.expanded) await toggle(n)
+  }
+}
+
+/** The branch the file is on is protected: asked about, and nothing done. */
+function stopped(path: string): boolean {
+  const own = repoOfFile(props.workspace, path)
+  return !!own && stopFilesOnProtected(own.ws)
+}
+
+async function typeName(n: NonNullable<typeof naming.value>) {
+  naming.value = n
+  await nextTick()
+  const el = Array.isArray(nameInput.value) ? nameInput.value[0] : nameInput.value
+  if (!el) return
+  el.focus()
+  el.scrollIntoView({ block: 'nearest' })
+  // The name without its extension: that is the part being changed.
+  const dot = n.kind === 'file' ? n.value.lastIndexOf('.') : -1
+  el.setSelectionRange(0, dot > 0 ? dot : n.value.length)
+}
+
+async function startRename(path: string, tab = false) {
+  if (stopped(path)) return
+  if (tab) {
+    await typeName({ path, dir: dirName(path), kind: 'file', value: baseName(path), tab })
+    return
+  }
+  drill(false)
+  await unfold(path)
+  const n = nodeAt(path)
+  if (!n) {
+    toast('info', baseName(path) + ' is not shown in the tree', { lines: [path] })
+    return
+  }
+  await typeName({ path, dir: dirName(path), kind: n.entry.kind === 'dir' ? 'dir' : 'file', value: n.entry.name })
+}
+
+async function startCreate(dir: string, kind: 'file' | 'dir') {
+  if (stopped(dir ? dir + '/new' : 'new')) return
+  const n = dir ? nodeAt(dir) : null
+  if (n && !n.expanded) await toggle(n)
+  await typeName({ path: null, dir, kind, value: '' })
+}
+
+/** Enter keeps the field when the name is refused; leaving it gives up instead. */
+async function commitName(leaving = false) {
+  const n = naming.value
+  if (!n || nameBusy) return
+  // Another app in front is not leaving the field.
+  if (leaving && !document.hasFocus()) return
+  const name = n.value.trim()
+  if (!name || (n.path && name === baseName(n.path)) || (leaving && nameProblem.value)) {
+    naming.value = null
+    return
+  }
+  if (nameProblem.value) return
+  const id = props.workspace.id
+  nameBusy = true
+  const from = n.path
+  const r = await guard(() =>
+    from
+      ? client.call('fs.rename', { workspaceId: id, rel: from, name })
+      : client.call('fs.create', { workspaceId: id, dir: n.dir, name, kind: n.kind }),
+  )
+  nameBusy = false
+  if (!r) {
+    if (leaving) naming.value = null
+    return
+  }
+  if (props.workspace.id !== id) return
+  const now = (p: string) => (from && under(p, from) ? r.path + p.slice(from.length) : p)
+  // In a tab the name is the tab's own, right at once; the tree's row keeps
+  // the field until the list is read again.
+  if (n.tab) naming.value = null
+  if (from) moveTabs(now)
+  await reread(now)
+  if (!n.tab) naming.value = null
+  if (!from && n.kind === 'file') goToFile(r.path)
+}
+
+/** The open files follow a rename, with what was typed in them and their undo. */
+function moveTabs(now: (path: string) => string) {
+  for (const f of files.value) {
+    const was = f.path
+    const path = now(was)
+    if (path === was) continue
+    const onScreen = was === openPath.value
+    const effects = langCompartment.reconfigure(languageFor(path))
+    f.path = path
+    if (f.es) f.es = markRaw(f.es.update({ effects }).state)
+    if (!onScreen) continue
+    openPath.value = path
+    if (isImage(path) !== isImage(was) && !f.dirty) {
+      void show(path)
+      continue
+    }
+    view.value?.dispatch({ effects })
+    if (f.dirty) continue
+    if (blameOn.value) void loadBlame()
+    void loadMarks()
+  }
+}
+
+function askTrash(path: string) {
+  if (stopped(path)) return
+  const name = baseName(path)
+  const id = props.workspace.id
+  const edits = files.value.filter((f) => f.dirty && under(f.path, path)).map((f) => baseName(f.path))
+  // The title has the name; the folder tells it from another file called the same.
+  const folder = path.slice(0, -name.length - 1)
+  const body = [(folder ? 'It is in ' + folder + '. ' : '') + 'You can put it back from the Trash.']
+  if (edits.length) body.unshift('What you typed in ' + edits.join(', ') + ' is not saved, and nothing keeps a copy of it.')
+  state.pendingConfirm = {
+    title: 'Move ' + name + ' to the Trash?',
+    body,
+    verb: 'Move to Trash',
+    done: name + ' moved to the Trash',
+    danger: true,
+    run: async () => {
+      if (!(await guard(() => client.call('fs.trash', { workspaceId: id, rel: path })))) return false
+      if (props.workspace.id !== id) return true
+      // The one on screen last: it gives way to a tab that is staying.
+      const gone = files.value.map((f) => f.path).filter((p) => under(p, path))
+      for (const p of gone.sort((a, b) => Number(a === openPath.value) - Number(b === openPath.value))) drop(p)
+      await reread((p) => (under(p, path) ? null : p))
+      return true
+    },
+  }
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    toast('info', 'Path copied', { icon: 'copy', lines: [text] })
+  } catch {
+    toast('error', 'could not copy the path')
+  }
+}
+
+/** Every other tab closed; one with an edit not saved stays. */
+function closeOthers(path: string) {
+  if (path !== openPath.value) goToFile(path)
+  files.value = files.value.filter((f) => f.path === path || f.path === openPath.value || f.dirty)
+}
+
+/**
+ * What is known of a file without asking for it: read off the editor when it
+ * has one, so an edit not saved counts, else off the tree's own listing.
+ */
+function aboutFile(path: string): string[] {
+  const f = files.value.find((x) => x.path === path)
+  const entry = nodeAt(path)?.entry
+  const onScreen = path === openPath.value
+  const doc = isImage(path) ? null : ((onScreen ? view.value?.state : f?.es)?.doc ?? null)
+  const size = doc
+    ? new TextEncoder().encode(doc.toString()).length
+    : ((onScreen ? image.value?.bytes : null) ?? entry?.size ?? null)
+  // The listing may be older than a save made here.
+  const at = Math.max(f?.mtime ?? 0, entry?.mtimeMs ?? 0)
+  const facts: string[] = []
+  if (doc) facts.push(doc.lines + (doc.lines === 1 ? ' line' : ' lines'))
+  if (size !== null) facts.push(bytes(size))
+  if (at) facts.push('modified ' + since(at))
+  return facts
+}
+
+/** A file's tab and its row share a path: which of the two was right-clicked. */
+const menuOnTab = ref(false)
+/** The one the open menu is about, kept lit while it is open. */
+const menued = computed(() => (state.contextMenu?.target.kind === 'items' ? state.contextMenu.target.id : null))
+
+/** `path` empty is the top of the tree. */
+function fileMenu(e: MouseEvent, path: string, isDir: boolean, tab = false) {
+  const ws = props.workspace
+  const full = fullPath(path)
+  const own = !isDir ? repoOfFile(ws, path) : null
+  // A repository or a branch under it is moved from the list, which carries
+  // what Cockpit keeps about it (the core refuses it here).
+  const fixed = !path || state.workspaces.some((w) => under(w.path, full))
+  const open: MenuItem[] = []
+  // On another machine: nothing of it is on this disk to open.
+  if (!ws.remote) {
+    open.push({ icon: FileCode, label: 'Open in the editor', run: () => openWith(ws.id, 'ide', path || undefined) })
+    if (!remoteCore) open.push({ icon: FolderOpen, label: revealLabel, run: () => openWith(ws.id, 'finder', path || undefined) })
+  }
+  // The top folder has no relative path, so nothing to choose between.
+  open.push(
+    path
+      ? {
+          icon: Copy,
+          label: 'Copy path',
+          sub: [
+            { label: 'Copy full path', title: full, run: () => copyText(full) },
+            { label: 'Copy relative path', title: path, run: () => copyText(path) },
+          ],
+        }
+      : { icon: Copy, label: 'Copy full path', run: () => copyText(full) },
+  )
+  const change: MenuItem[] = []
+  if (!fixed) {
+    change.push({ icon: PenLine, label: 'Rename…', run: () => startRename(path, tab) })
+    // A machine over SSH has no Trash, and nothing here deletes for good.
+    if (!ws.remote) change.push({ icon: Trash2, label: 'Move to the Trash…', warn: true, run: () => askTrash(path) })
+  }
+  const groups: MenuItem[][] = [
+    // Closing this one is the × on the tab itself.
+    tab && files.value.length > 1 ? [{ icon: CopyX, label: 'Close the others', run: () => closeOthers(path) }] : [],
+    isDir
+      ? [
+          { icon: FilePlus, label: 'New file…', run: () => startCreate(path, 'file') },
+          { icon: FolderPlus, label: 'New folder…', run: () => startCreate(path, 'dir') },
+        ]
+      : [],
+    open,
+    own ? [{ icon: GitCommitVertical, label: 'Commits', run: () => commitsOf(null, own) }] : [],
+    change,
+  ]
+  menuOnTab.value = tab
+  openContextMenu(e, { kind: 'items', id: path, about: isDir ? undefined : aboutFile(path), groups: markRaw(groups) })
+}
+
 /** The palette, opened on files — the button says what ⌘P does. */
 function openFinder() {
   state.paletteSeed = '/'
@@ -919,24 +1159,53 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     class="code"
-    :class="{ narrow, drilled: narrow && drilled }"
+    :class="{ narrow, drilled: narrow && drilled, tabbed: narrow && files.length }"
     :style="{ '--tree-w': treeW + 'px' }"
   >
     <aside class="tree">
       <div class="ttop">
         <span class="section-label">files</span>
-        <button class="icon-btn small" title="Open a file (⌘P)" @click="openFinder">
-          <Search class="sm" />
-        </button>
+        <!-- At the top of the tree, whatever is under the cursor: a long one
+             leaves no empty space to right-click. -->
+        <span class="tacts">
+          <button class="icon-btn small" title="New file" aria-label="New file" @click="startCreate('', 'file')">
+            <FilePlus class="sm" />
+          </button>
+          <button class="icon-btn small" title="New folder" aria-label="New folder" @click="startCreate('', 'dir')">
+            <FolderPlus class="sm" />
+          </button>
+          <button class="icon-btn small" title="Open a file (⌘P)" aria-label="Open a file" @click="openFinder">
+            <Search class="sm" />
+          </button>
+        </span>
       </div>
-      <div ref="treeScroll" class="scroll">
+      <div ref="treeScroll" class="scroll" @contextmenu.prevent.self="fileMenu($event, '', true)">
+        <template v-for="{ key, node: n, depth, typing } in rows" :key="key">
+        <!-- Its name being typed, in the row it has or will have. -->
+        <div v-if="typing && naming" class="node typing" :style="{ paddingLeft: 6 + depth * 13 + 'px' }">
+          <span class="tw" />
+          <Folder v-if="naming.kind === 'dir'" class="fi sm" />
+          <FileIcon v-else class="fi" :name="naming.value" />
+          <input
+            ref="nameInput"
+            v-model="naming.value"
+            class="nin"
+            :class="{ bad: nameProblem }"
+            :aria-label="naming.path ? 'New name' : naming.kind === 'dir' ? 'Name of the folder' : 'Name of the file'"
+            spellcheck="false"
+            @keydown.enter.prevent="commitName()"
+            @keydown.esc.stop.prevent="naming = null"
+            @blur="commitName(true)"
+          />
+          <span v-if="nameProblem" class="nprob">{{ nameProblem }}</span>
+        </div>
         <button
-          v-for="n in flatten(roots)"
-          :key="n.entry.path"
+          v-else
           class="node"
-          :class="{ on: n.entry.path === openPath, dir: n.entry.kind === 'dir' }"
-          :style="{ paddingLeft: 6 + n.depth * 13 + 'px' }"
+          :class="{ on: n.entry.path === openPath, dir: n.entry.kind === 'dir', menued: !menuOnTab && n.entry.path === menued }"
+          :style="{ paddingLeft: 6 + depth * 13 + 'px' }"
           @click="toggle(n)"
+          @contextmenu.prevent="fileMenu($event, n.entry.path, n.entry.kind === 'dir')"
         >
           <span class="tw">
             <component
@@ -951,6 +1220,7 @@ onBeforeUnmount(() => {
           <span class="nm">{{ n.entry.name }}</span>
           <span v-if="n.entry.gitStatus" class="gs" :class="n.entry.gitStatus">{{ n.entry.gitStatus }}</span>
         </button>
+        </template>
       </div>
     </aside>
 
@@ -970,8 +1240,8 @@ onBeforeUnmount(() => {
 
     <div class="editor">
       <div class="ehead" v-if="files.length">
-        <button v-if="narrow" class="icon-btn back" title="Back to the files" @click="drill(false)">
-          <ArrowLeft class="sm" />
+        <button v-if="narrow" class="ftab treetab" :class="{ on: treeOut }" title="Files" aria-label="Files" :aria-pressed="treeOut" @click="showTree">
+          <FolderTree class="fi sm" />
         </button>
         <!-- One tab per open file, as the agents' bar has them: the newest at
              the end, the one on screen tinted. -->
@@ -980,19 +1250,39 @@ onBeforeUnmount(() => {
           <TransitionGroup name="ftab">
             <div
               v-for="f in files"
-              :key="f.path"
+              :key="tabKey(f)"
               class="ftab"
               role="tab"
               :data-path="f.path"
-              :aria-selected="f.path === openPath"
-              :class="{ on: f.path === openPath, dirty: f.dirty, lifted: fileDrag.moved && fileDrag.path === f.path }"
+              :aria-selected="f.path === openPath && !treeOut"
+              :class="{ on: f.path === openPath && !treeOut, dirty: f.dirty, typing: naming?.tab && naming.path === f.path, menued: menuOnTab && f.path === menued, lifted: fileDrag.moved && fileDrag.path === f.path }"
               :style="fileDrag.moved && fileDrag.path === f.path ? { transform: 'translateX(' + fileDrag.dx + 'px)' } : undefined"
               :title="f.path + (f.dirty ? ' — not saved' : '')"
               @pointerdown="tabDown($event, f.path)"
               @click="pick(f.path)"
               @mousedown.middle.prevent="closeFile(f.path)"
+              @contextmenu.prevent="fileMenu($event, f.path, false, true)"
             >
-              <FileIcon class="fi" :name="baseName(f.path)" :plain="f.path === openPath" />
+              <template v-if="naming?.tab && naming.path === f.path">
+                <FileIcon class="fi" :name="naming.value" :plain="f.path === openPath" />
+                <input
+                  ref="nameInput"
+                  v-model="naming.value"
+                  class="nin"
+                  :class="{ bad: nameProblem }"
+                  aria-label="New name"
+                  spellcheck="false"
+                  @pointerdown.stop
+                  @click.stop
+                  @contextmenu.stop
+                  @keydown.enter.prevent="commitName()"
+                  @keydown.esc.stop.prevent="naming = null"
+                  @blur="commitName(true)"
+                />
+                <span v-if="nameProblem" class="nprob">{{ nameProblem }}</span>
+              </template>
+              <template v-else>
+              <FileIcon class="fi" :name="baseName(f.path)" :plain="f.path === openPath && !treeOut" />
               <span class="pt">
                 {{ tabLabel(f.path).name }}<span v-if="tabLabel(f.path).dir" class="pd">{{ tabLabel(f.path).dir }}</span>
               </span>
@@ -1000,50 +1290,11 @@ onBeforeUnmount(() => {
               <button class="fx" :title="f.dirty ? 'Close — not saved' : 'Close tab'" aria-label="Close tab" @click.stop="closeFile(f.path)">
                 <span class="fdot" /><X class="xs" />
               </button>
+              </template>
             </div>
           </TransitionGroup>
         </div>
-        <div class="etools">
-        <div v-if="openPath" ref="detailRoot" class="ename">
-          <button
-            class="icon-btn einfo"
-            :class="{ on: detailOpen }"
-            title="About this file"
-            aria-label="About this file"
-            :aria-expanded="detailOpen"
-            @click="toggleDetail"
-          >
-            <Info />
-          </button>
-          <div v-if="detailOpen" class="menu edetail" role="dialog" aria-label="About this file">
-            <div class="dpath mono selectable">{{ openPath }}</div>
-            <dl class="dfacts">
-              <template v-if="image">
-                <template v-if="drawSize">
-                  <dt>Dimensions</dt>
-                  <dd class="num">{{ drawSize.w }} × {{ drawSize.h }}</dd>
-                </template>
-                <dt>Size</dt>
-                <dd class="num">{{ bytes(image.bytes) }}</dd>
-              </template>
-              <template v-if="detail">
-                <dt>Lines</dt>
-                <dd class="num">{{ detail.lines }}</dd>
-                <dt>Size</dt>
-                <dd class="num">{{ bytes(detail.bytes) }}</dd>
-              </template>
-              <template v-if="openMtime">
-                <dt>Modified</dt>
-                <dd>{{ since(openMtime) }}</dd>
-              </template>
-            </dl>
-            <div class="rule" />
-            <button v-if="owner && !image" @click="fileCommits"><GitCommitVertical />Commits</button>
-            <button @click="copyPath"><Copy />Copy path</button>
-            <button @click="openInIde"><SquareArrowOutUpRight />Open in IDE</button>
-            <button v-if="!remoteCore" @click="revealFolder"><FolderOpen />Open folder</button>
-          </div>
-        </div>
+        <div v-show="!treeOut" class="etools">
         <div v-if="openPath && !image && (previewKind || owner)" class="seg" role="group" aria-label="File view">
           <button :class="{ on: reading === 'code' }" title="Code" aria-label="Code" @click="read('code')">
             <Code /><span class="vlabel">Code</span>
@@ -1080,7 +1331,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-else-if="openPath && (image || (previewing && previewKind === 'svg'))" class="preview drawview">
         <p v-if="image && !image.url" class="drawnote">
-          Too large to show here ({{ bytes(image.bytes) }}) — open the folder to look at it.
+          Too large to show here ({{ bytes(image.bytes) }}). Right-click its tab to open it elsewhere.
         </p>
         <p v-else-if="drawBroken" class="drawnote bad">
           {{ image ? 'This image does not draw — the file may be damaged.' : 'This SVG does not draw — the source has an error in it.' }}
@@ -1103,11 +1354,14 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .code { position: relative; display: flex; height: 100%; }
-/* Narrow, one of the two is the screen: the tree, or the file opened over it. */
-.code.narrow .tree { flex: 1; width: auto; border-right: none; }
+/* Narrow, one of the two is the screen: the tree, or the file opened over it.
+   With files open, their tabs stay above either. */
+/* `min-width`, or the longest file name sets the width and the header runs off the panel. */
+.code.narrow .tree { flex: 1; width: auto; min-width: 0; border-right: none; }
 .code.narrow .editor { display: none; }
 .code.narrow.drilled .tree { display: none; }
-.code.narrow.drilled .editor { display: flex; }
+.code.narrow.drilled .editor, .code.narrow.tabbed .editor { display: flex; }
+.code.narrow.tabbed .tree { position: absolute; z-index: 2; inset: 40px 0 0; }
 
 .tree {
   flex: none;
@@ -1124,8 +1378,10 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   padding: 12px 8px 8px 14px;
 }
+.tacts { display: flex; align-items: center; gap: 2px; }
 .icon-btn.small { width: 24px; height: 24px; }
-.scroll { flex: 1; overflow: auto; padding: 0 8px 10px; }
+/* Room under the last row, to right-click the top folder itself. */
+.scroll { flex: 1; overflow: auto; padding: 0 8px 44px; }
 
 .node {
   display: flex;
@@ -1141,8 +1397,24 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   transition: background var(--dur-1) var(--ease-soft), color var(--dur-1) var(--ease-soft);
 }
-.node:hover { background: var(--hover); }
+.node:hover, .node.menued { background: var(--hover); }
 .node.on { background: var(--selected); color: var(--text); }
+.node.typing, .node.typing:hover { background: none; }
+.nin {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  margin-left: -3px;
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  outline: none;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font: inherit;
+}
+.nin.bad { border-color: var(--danger); }
+.nprob { flex: none; font-size: var(--fs-xs); color: var(--danger); }
 .tw {
   flex: none;
   display: flex;
@@ -1171,8 +1443,6 @@ onBeforeUnmount(() => {
   padding: 0 8px 0 6px;
   border-bottom: 1px solid var(--line);
 }
-/* As the Diff's: the arrow, then the file it is the way back from. */
-.ehead .back { flex: none; width: 26px; height: 26px; margin: 0 -4px 0 2px; }
 
 /* ── the tabs — the agents' bar, one box per file ───────────────────────── */
 .ftabs {
@@ -1208,10 +1478,15 @@ onBeforeUnmount(() => {
   touch-action: none;
   transition: background var(--dur-1) var(--ease-soft), color var(--dur-1) var(--ease-soft);
 }
-.ftab:hover { background: var(--tab-rest-hover); color: var(--text); }
+.ftab:hover, .ftab.menued { background: var(--tab-rest-hover); color: var(--text); }
 .ftab.on, .ftab.on:hover { background: var(--selected); color: var(--text); font-weight: 600; }
 .ftab .fi { flex: none; }
+/* Its name being typed: never squeezed, and wider when it says what is wrong. */
+.ftab.typing { flex: none; width: auto; min-width: 184px; }
+.ftab.typing .nin { flex: 1 0 auto; width: 124px; font-weight: 400; }
 .ftab.on .fi { color: var(--accent); }
+/* The tree, as a tab: pinned, so it stays put while the others scroll. */
+.ftab.treetab { flex: none; width: 36px; min-width: 0; justify-content: center; margin-right: -6px; padding: 0; }
 .pt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Which folder, only when two tabs share a name. */
 .pd { margin-left: 6px; font-weight: 400; color: var(--text-dim); }
@@ -1265,34 +1540,6 @@ onBeforeUnmount(() => {
 .ftab-move { transition: transform 160ms var(--ease-soft); }
 .ftabs.dragging .ftab-move { transition: none; }
 
-.ename { position: relative; flex: none; display: flex; align-items: center; }
-.einfo { width: 24px; height: 24px; }
-.einfo .lucide { width: 13px; height: 13px; }
-.einfo.on { background: var(--active); color: var(--text); }
-.edetail {
-  top: calc(100% + 6px);
-  right: -4px;
-  left: auto;
-  width: 300px;
-  max-width: calc(100cqw - 16px);
-  padding: 10px 5px 5px;
-}
-.dpath {
-  padding: 0 9px;
-  font-size: var(--fs-xs);
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-.dfacts {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 5px 14px;
-  margin: 10px 0 4px;
-  padding: 0 9px;
-  font-size: var(--fs-xs);
-}
-.dfacts dt { color: var(--text-dim); }
-.dfacts dd { margin: 0; color: var(--text-muted); }
 /* The switch and Save are one set, closer to each other than to the name. */
 .etools { flex: none; display: flex; align-items: center; gap: 4px; }
 .esave { width: 26px; height: 26px; }

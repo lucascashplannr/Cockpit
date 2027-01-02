@@ -1,4 +1,4 @@
-import { join, relative, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { WebSocketServer, WebSocket } from 'ws'
 import { hostname } from 'node:os'
@@ -8,7 +8,7 @@ import {
 } from '@cockpit/shared'
 import type {
   AgentAnswers, AgentScope, AttachmentInput, BrowserInfo, CockpitEvent, CockpitSettings, ConfigView, CoreStatus, Declaration, DeployNote, RpcRequest, RpcResponse,
-  Conversation, ConversationMarkKind, LoadoutChoice, PermissionMode, Project, ProjectSettings, RemoteRepo, ServerBoardRow, ServerPush, SkillWhere, TicketEvent, TicketMove, TrackerChoice, Workspace,
+  Conversation, ConversationMarkKind, LoadoutChoice, PermissionMode, Project, ProjectSettings, RemoteRepo, ServerBoardRow, ServerPush, SkillWhere, TicketEvent, TicketMove, TicketRef, TrackerChoice, Workspace,
 } from '@cockpit/shared'
 import { BIND_ADDRESS, COCKPIT_HOME, DEFAULT_PORT, PROJECTS_ROOT, PREVIEWS, absolutePath, loadConfig, safeResolve, updateConfig } from './config.js'
 import { append, bus, countEvents, forSession, tail, touchedBy } from './journal.js'
@@ -332,6 +332,30 @@ async function openWithOs(target: string) {
 }
 
 /**
+ * §16 — the window asks first; this is the wall behind the question. Of the
+ * repository the file is in: reached from a folder above it, the folder
+ * protects nothing.
+ */
+function wallFor(workspaceId: string, rel: string): void {
+  const ws = registry.requireWorkspace(workspaceId)
+  const own = files.repoOf(ws, safeResolve(ws.path, rel))
+  const refusal = writeRefusal([own ?? ws], 'save')
+  if (refusal) throw new Error(refusal)
+}
+
+/**
+ * A file shown selected in its folder, where the system can; a folder is
+ * opened. Opening the file itself would hand it to whatever app runs it.
+ */
+async function reveal(full: string): Promise<{ ok: boolean; stderr: string }> {
+  if (!statSync(full, { throwIfNoEntry: false })?.isFile()) return openWithOs(full)
+  if (process.platform === 'darwin') return run('open', ['-R', full], { timeoutMs: 10_000 })
+  if (process.platform !== 'win32') return openWithOs(dirname(full))
+  const r = await run('explorer.exe', ['/select,', full.replace(/\//g, '\\')], { timeoutMs: 10_000, windowsHide: false })
+  return { ok: r.code !== 127, stderr: r.stderr }
+}
+
+/**
  * `locate`: a window on another machine opens it itself (an editor over
  * Remote-SSH, its own browser), so the core only says what it would have
  * opened. Nothing runs here: on a server there is no screen to open it on.
@@ -350,7 +374,7 @@ async function openIn(workspaceId: string, target: string, path?: string, locate
     return { ok: true, detail: '', url: p.value }
   }
   if (target === 'finder') {
-    const r = await openWithOs(full)
+    const r = await reveal(full)
     return { ok: r.ok, detail: r.stderr }
   }
   if (target === 'browser') {
@@ -780,6 +804,11 @@ const handlers: Record<string, Handler> = {
     if (r.ok) pushTopics()
     return r
   },
+  'topic.ticket': (p: { topicId: string; ticket: TicketRef | null }) => {
+    const r = topics.setTicket(p.topicId, p.ticket)
+    if (r.ok) pushTopics()
+    return r
+  },
   'repo.mark': (p: { workspaceId: string; mark: { kind: ConversationMarkKind | null; note: string } | null }) => {
     const w = registry.getWorkspace(p.workspaceId)
     if (!w) return { ok: false as const, reason: 'That repository is gone.' }
@@ -897,13 +926,20 @@ const handlers: Record<string, Handler> = {
   'fs.read': (p: { workspaceId: string; rel: string }) => files.read(p.workspaceId, p.rel),
   'fs.readImage': (p: { workspaceId: string; rel: string }) => files.readImage(p.workspaceId, p.rel),
   'fs.write': (p: { workspaceId: string; rel: string; content: string; expectMtimeMs: number | null }) => {
-    // §16 — the window asks first; this is the wall behind the question.
-    // Of the repository the file is in: saved from a folder above it, the folder protects nothing.
-    const ws = registry.requireWorkspace(p.workspaceId)
-    const own = files.repoOf(ws, safeResolve(ws.path, p.rel))
-    const refusal = writeRefusal([own ?? ws], 'save')
-    if (refusal) throw new Error(refusal)
+    wallFor(p.workspaceId, p.rel)
     return files.write(p.workspaceId, p.rel, p.content, p.expectMtimeMs)
+  },
+  'fs.rename': (p: { workspaceId: string; rel: string; name: string }) => {
+    wallFor(p.workspaceId, p.rel)
+    return files.rename(p.workspaceId, p.rel, p.name)
+  },
+  'fs.create': (p: { workspaceId: string; dir: string; name: string; kind: 'file' | 'dir' }) => {
+    wallFor(p.workspaceId, p.dir ? p.dir + '/' + p.name : p.name)
+    return files.create(p.workspaceId, p.dir, p.name, p.kind)
+  },
+  'fs.trash': (p: { workspaceId: string; rel: string }) => {
+    wallFor(p.workspaceId, p.rel)
+    return files.trash(p.workspaceId, p.rel)
   },
   'fs.tracked': (p: { workspaceId: string }) => files.tracked(p.workspaceId),
 

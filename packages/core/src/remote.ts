@@ -288,6 +288,28 @@ export async function remove(standIn: string, rels: string[]): Promise<void> {
   }
 }
 
+/** Renamed there, never over something already in the way. */
+export async function rename(standIn: string, from: string, to: string): Promise<void> {
+  const m = need(standIn)
+  if (inside(m, from) === inside(m, '')) throw new Error('The repository itself is not renamed from here.')
+  const [f, t] = [ssh.q(inside(m, from)), ssh.q(inside(m, to))]
+  const r = await ssh.exec(hostOf(m.repo), '{ [ -e ' + t + ' ] || [ -L ' + t + ' ]; } && exit 4\nmv -- ' + f + ' ' + t)
+  if (r.code === 4) throw new Error(to.split('/').pop() + ' already exists in this folder.')
+  if (!r.ok) fail(r)
+}
+
+/** An empty file or a folder, made there. */
+export async function create(standIn: string, rel: string, kind: 'file' | 'dir'): Promise<void> {
+  const m = need(standIn)
+  const f = ssh.q(inside(m, rel))
+  const r = await ssh.exec(
+    hostOf(m.repo),
+    '{ [ -e ' + f + ' ] || [ -L ' + f + ' ]; } && exit 4\n' + (kind === 'dir' ? 'mkdir -- ' + f : ': > ' + f),
+  )
+  if (r.code === 4) throw new Error(rel.split('/').pop() + ' already exists in this folder.')
+  if (!r.ok) fail(r)
+}
+
 /** Every file git knows of there, tracked or not, ignored ones left out. */
 export async function files(standIn: string): Promise<string[]> {
   const m = need(standIn)

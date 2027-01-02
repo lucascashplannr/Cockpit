@@ -1,8 +1,8 @@
-import { readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { MANIFEST_FILENAMES } from '@cockpit/shared'
 import type { FileEntry, Workspace } from '@cockpit/shared'
-import { safeResolve } from './config.js'
+import { isInside, safeResolve } from './config.js'
 import { allProjects, allWorkspaces, requireWorkspace, workspaceForPath } from './registry.js'
 import { statusMap, trackedFiles } from './git.js'
 import { recordTouch } from './journal.js'
@@ -191,6 +191,99 @@ export function write(
   return { ok: true, mtimeMs }
 }
 
+/* ── the tree's own verbs: rename, create, trash ──────────────────────── */
+
+/** One name in a folder, never a path: these acts stay where the thing is. */
+function plainName(name: string): string {
+  const n = name.trim()
+  if (!n || n === '.' || n === '..') throw new Error('A name is needed.')
+  if (/[\\/\0]/.test(n)) throw new Error('A name cannot have a slash in it.')
+  if (n === '.git' || n === '.cockpit') throw new Error(n + ' is a name git or Cockpit keeps for itself.')
+  return n
+}
+
+/**
+ * A folder Cockpit knows by its path (a repository, a topic's branch, a group)
+ * or one holding such a folder. Moved from here, everything keyed by that path
+ * would lose it, so its own menu in the list is the only way.
+ */
+function refuseTracked(full: string): void {
+  const held = allWorkspaces().find((w) => isInside(full, w.path))
+  if (held) throw new Error(held.name + ' is tracked by Cockpit. Move or remove it from the list.')
+}
+
+function exists(full: string): boolean {
+  return !!lstatSync(full, { throwIfNoEntry: false })
+}
+
+/** Joined the way `list` writes a path, so the tree finds it again. */
+function beside(rel: string, name: string): string {
+  const cut = Math.max(rel.lastIndexOf('/'), rel.lastIndexOf('\\'))
+  return cut < 0 ? name : rel.slice(0, cut + 1) + name
+}
+
+function touched(ws: Workspace, rel: string): void {
+  const full = join(ws.path, rel)
+  const own = ws.remote ? null : repoOf(ws, full)
+  if (own) recordTouch(own.id, relative(own.path, full), { kind: 'human' })
+  else recordTouch(ws.id, rel, { kind: 'human' })
+}
+
+/** A file or a folder, renamed where it is. Never over something already there. */
+export async function rename(workspaceId: string, rel: string, name: string): Promise<{ path: string }> {
+  const ws = requireWorkspace(workspaceId)
+  const to = beside(rel, plainName(name))
+  if (to === rel) return { path: rel }
+  if (ws.remote) {
+    await remote.rename(ws.path, rel, to)
+  } else {
+    const from = safeResolve(ws.path, rel)
+    const dest = safeResolve(ws.path, to)
+    refuseTracked(from)
+    // On a disk that ignores case, `Readme` → `README` finds itself there.
+    const caseOnly = from.toLowerCase() === dest.toLowerCase() && exists(dest) && lstatSync(from).ino === lstatSync(dest).ino
+    if (exists(dest) && !caseOnly) throw new Error(plainName(name) + ' already exists in this folder.')
+    renameSync(from, dest)
+  }
+  touched(ws, rel)
+  touched(ws, to)
+  return { path: to }
+}
+
+/** An empty file, or a folder, in `dir` (`''` is the top of the tree). */
+export async function create(
+  workspaceId: string,
+  dir: string,
+  name: string,
+  kind: 'file' | 'dir',
+): Promise<{ path: string }> {
+  const ws = requireWorkspace(workspaceId)
+  const n = plainName(name)
+  const rel = dir ? (ws.remote ? dir + '/' + n : join(dir, n)) : n
+  if (ws.remote) {
+    await remote.create(ws.path, rel, kind)
+  } else {
+    const full = safeResolve(ws.path, rel)
+    if (exists(full)) throw new Error(n + ' already exists in this folder.')
+    if (kind === 'dir') mkdirSync(full)
+    else writeFileSync(full, '', { flag: 'wx' })
+  }
+  if (kind === 'file') touched(ws, rel)
+  return { path: rel }
+}
+
+/** §16 — to the system's Trash, never deleted. A machine over SSH has none. */
+export async function trash(workspaceId: string, rel: string): Promise<{ ok: true }> {
+  const ws = requireWorkspace(workspaceId)
+  if (ws.remote) throw new Error('There is no Trash on ' + ws.remote.target + '. Delete it from its Terminal.')
+  const full = safeResolve(ws.path, rel)
+  refuseTracked(full)
+  if (!exists(full)) throw new Error('It is not there any more.')
+  await moveToTrash(full)
+  touched(ws, rel)
+  return { ok: true }
+}
+
 /** §12 — fuzzy file open runs over git-tracked files, not a crawl of disk. */
 export async function tracked(workspaceId: string): Promise<string[]> {
   const ws = requireWorkspace(workspaceId)
@@ -213,8 +306,21 @@ export async function moveToTrash(path: string): Promise<void> {
     process.platform === 'darwin'
       ? await run('osascript', [
           '-e',
-          'tell application "Finder" to delete POSIX file "' + path.replace(/"/g, '\\"') + '"',
+          'tell application "Finder" to delete POSIX file "' + path.replace(/[\\"]/g, '\\$&') + '"',
         ])
-      : await run('gio', ['trash', path])
+      : process.platform === 'win32'
+        ? // The path goes by the environment: nothing in it is read as PowerShell.
+          await run(
+            'powershell.exe',
+            [
+              '-NoProfile', '-NonInteractive', '-Command',
+              "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName Microsoft.VisualBasic; $p = $env:COCKPIT_TRASH; " +
+                "$f = [Microsoft.VisualBasic.FileIO.FileSystem]; " +
+                "if (Test-Path -LiteralPath $p -PathType Container) { $f::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin') } " +
+                "else { $f::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') }",
+            ],
+            { env: { COCKPIT_TRASH: path } },
+          )
+        : await run('gio', ['trash', path])
   if (!r.ok) throw new Error('could not move to Trash: ' + (r.stderr || r.stdout).trim())
 }

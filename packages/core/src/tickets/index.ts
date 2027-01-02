@@ -439,7 +439,7 @@ export function block(t: TicketDetail): string {
     ...(t.labels.length ? ['Labels: ' + t.labels.join(', ')] : []),
     ...dueLine(t),
     '',
-    'This topic was made from this ticket: it is what the work is for.',
+    'This is the ticket of this topic: it is what the work is for.',
     '',
     description || '(No description.)',
     ...(t.subtasks.length ? ['', '## Sub-tickets', ...t.subtasks.map((s) => '- ' + line(s))] : []),
@@ -456,7 +456,7 @@ function stub(ref: TicketRef): string {
     '# Ticket ' + ref.key + ': ' + ref.title,
     ref.status + ' · ' + ref.url,
     '',
-    'This topic was made from this ticket. ' + trackerName(ref.provider) + ' did not answer when this conversation started; `ticket_read` tries again.',
+    'This is the ticket of this topic. ' + trackerName(ref.provider) + ' did not answer when this conversation started; `ticket_read` tries again.',
   ].join('\n')
 }
 

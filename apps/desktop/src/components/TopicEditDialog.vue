@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { Layers, Plus, Trash2 } from '@lucide/vue'
+import { isTracker, phaseOfStatus } from '@cockpit/shared'
+import type { TicketsStatus } from '@cockpit/shared'
 import DialogShell from './DialogShell.vue'
-import { addReposToTopic, askRemoveRepoFromTopic, renameTopic, state, topicAddable } from '../core/store.js'
+import TicketField from './TicketField.vue'
+import type { FieldTicket } from './TicketField.vue'
+import { addReposToTopic, askRemoveRepoFromTopic, client, linkTicket, renameTopic, state, topicAddable } from '../core/store.js'
 
 /**
- * A topic Cockpit holds a record of: its name, and which repositories it
- * spans. GroupDialog's form, since the two sit side by side in the list.
+ * A topic Cockpit holds a record of: its name, its ticket, and which
+ * repositories it spans. GroupDialog's form, since the two sit side by side
+ * in the list.
  *
  * Adding and removing are plans of their own, asked in the confirm on top of
- * this sheet, so they act at once. Only the name waits for Save.
+ * this sheet, so they act at once. The name and the ticket wait for Save.
  */
 
 const topic = computed(() => {
@@ -22,12 +27,37 @@ const name = ref('')
 const busy = ref(false)
 const nameInput = ref<HTMLInputElement | null>(null)
 
+/* ── §5 — the ticket, linked here when it came after the topic ─────────── */
+
+/** The project's tracker as this machine reaches it; null when it has none. */
+const tickets = ref<TicketsStatus | null>(null)
+const ticket = ref<FieldTicket | null>(null)
+const ticketField = ref<InstanceType<typeof TicketField> | null>(null)
+
+function kept(): FieldTicket | null {
+  const t = topic.value?.ticket
+  return t && isTracker(t.provider) ? { ...t, phase: phaseOfStatus(t.status, t.provider) } : null
+}
+
+async function loadTickets(id: string): Promise<void> {
+  const s = await client.call('tickets.status', { projectId: topic.value!.projectId }).catch(() => null)
+  if (topic.value?.id !== id) return
+  tickets.value = s
+  // "Link a ticket…" in the right-click menu: straight to the list.
+  if (!state.detailsFor?.ticket) return
+  await nextTick()
+  await ticketField.value?.toggle()
+}
+
 watch(
   () => topic.value?.id,
   async (id) => {
     if (!id) return
     name.value = topic.value!.name
+    ticket.value = kept()
+    tickets.value = null
     busy.value = false
+    void loadTickets(id)
     await nextTick()
     nameInput.value?.focus()
   },
@@ -59,11 +89,19 @@ watch(
 )
 
 const trimmed = computed(() => name.value.trim())
-const canSave = computed(() => open.value && !!trimmed.value && trimmed.value !== topic.value?.name && !busy.value)
+const renamed = computed(() => trimmed.value !== topic.value?.name)
+const relinked = computed(() => (ticket.value?.key ?? null) !== (kept()?.key ?? null))
+const canSave = computed(() => open.value && !!trimmed.value && (renamed.value || relinked.value) && !busy.value)
 
 function close(): void {
   if (busy.value) return
   state.detailsFor = null
+}
+
+/** Innermost layer first: esc closes the ticket list before the sheet. */
+function onEscape(): void {
+  if (ticketField.value?.isOpen) ticketField.value.close()
+  else close()
 }
 
 async function submit(): Promise<void> {
@@ -71,7 +109,14 @@ async function submit(): Promise<void> {
   if (!f || !canSave.value) return
   busy.value = true
   try {
-    if (await renameTopic(f.id, trimmed.value)) state.detailsFor = null
+    const t = ticket.value
+    const provider = tickets.value?.provider
+    if (renamed.value && !(await renameTopic(f.id, trimmed.value))) return
+    if (relinked.value && provider) {
+      const ref = t ? { provider, key: t.key, title: t.title, status: t.status, url: t.url } : null
+      if (!(await linkTicket(f.id, ref))) return
+    }
+    state.detailsFor = null
   } finally {
     busy.value = false
   }
@@ -83,6 +128,7 @@ async function submit(): Promise<void> {
     v-if="topic"
     :title="topic.name"
     :dismissible="!busy"
+    :on-escape="onEscape"
     @close="close"
   >
     <template #lead><Layers class="sm gi" /></template>
@@ -103,6 +149,16 @@ async function submit(): Promise<void> {
           @keydown.enter="submit"
         />
       </div>
+
+      <TicketField
+        v-if="open && tickets"
+        ref="ticketField"
+        v-model="ticket"
+        v-model:status="tickets"
+        :project-id="topic.projectId"
+        :topic-id="topic.id"
+        drop-title="Unlink it"
+      />
 
       <div class="field">
         <span class="lbl">Repositories</span>

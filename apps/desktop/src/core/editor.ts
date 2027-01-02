@@ -86,12 +86,19 @@ const cockpitChrome = EditorView.theme({
   '&': { backgroundColor: 'transparent', color: 'var(--text)', height: '100%' },
   '.cm-content': { fontFamily: 'var(--mono)', fontSize: 'var(--fs-sm)', padding: '8px 0 40px' },
   '.cm-gutters': {
-    backgroundColor: 'transparent',
+    // It stays while the code scrolls sideways under it, so it is opaque: the
+    // ground of the column every editor here is drawn on.
+    backgroundColor: 'var(--surface-review)',
     color: 'var(--text-dim)',
     border: 'none',
     fontFamily: 'var(--mono)',
     fontSize: 'var(--fs-xs)',
   },
+  // Code scrolled sideways is cut off at the column's edge: room before it, so
+  // the cut does not touch the number.
+  '.cm-lineNumbers .cm-gutterElement': { padding: '0 9px 0 5px' },
+  // Scrolled all the way, the longest line ends short of the panel's edge.
+  '.cm-line': { padding: '0 16px 0 6px' },
   '.cm-activeLine': { backgroundColor: 'var(--hover)' },
   '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--text-muted)' },
   '.cm-cursor': { borderLeftColor: 'var(--accent)' },

@@ -24,7 +24,7 @@ export const TOOLS = [
     name: READ,
     description:
       "Read a ticket from this project's tracker (Jira or Trello) as it is now: its description, sub-tickets or checklists, links and latest comments. " +
-      "Without `key`, the ticket this topic was made from. Read it before deciding what the work should do when the ticket is the brief.",
+      "Without `key`, the ticket of this topic. Read it before deciding what the work should do when the ticket is the brief.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -58,7 +58,7 @@ export async function call(c: Conversation, _name: string, args: Record<string, 
   const own = c.topicId ? getTopic(c.topicId)?.ticket ?? null : null
   const key = asked ? tracker.parse(asked) : own?.key ?? null
   if (!key) {
-    return text(asked ? '"' + asked + '" is not a ticket key or a link to one.' : 'This topic was not made from a ticket: pass `key`.', true)
+    return text(asked ? '"' + asked + '" is not a ticket key or a link to one.' : 'This topic has no ticket: pass `key`.', true)
   }
   const r = await tickets.get(projectId, key, own?.key === key ? c.topicId ?? undefined : undefined)
   if (!r.ticket) return text(r.error ?? 'No ticket ' + key + '.', true)

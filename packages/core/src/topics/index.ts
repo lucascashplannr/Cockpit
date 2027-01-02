@@ -1721,6 +1721,26 @@ export function setMark(
 }
 
 /**
+ * §5 — the topic's ticket, linked after it was made, or null to unlink it.
+ * The branch keeps its name and the ticket its status: both may be under way.
+ * `updatedAt` stays too, as for a status: linking is not work on the topic.
+ */
+export function setTicket(topicId: string, ticket: TicketRef | null): { ok: true } | { ok: false; reason: string } {
+  const f = store.get(topicId)
+  if (!f) {
+    return registry.getTopic(topicId)
+      ? { ok: false, reason: 'An inferred topic has nowhere to keep a ticket. Take it over first.' }
+      : { ok: false, reason: 'That topic is gone.' }
+  }
+  if (ticket && (!isTracker(ticket.provider) || !ticket.key)) return { ok: false, reason: 'That is not a ticket.' }
+  store.save({
+    ...f,
+    ticket: ticket && { provider: ticket.provider, key: ticket.key, title: ticket.title, status: ticket.status, url: ticket.url },
+  })
+  return { ok: true }
+}
+
+/**
  * The steps that take one of a topic's checkouts off disk, run from the
  * repository that owns it.
  *

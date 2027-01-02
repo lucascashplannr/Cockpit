@@ -49,6 +49,8 @@ export interface CommitInput extends CommitScope {
    * the Diff tab. One repository only: a path means nothing across several.
    */
   paths?: string[]
+  /** The same across several: each workspace's own ticked files. Wins over `paths`. */
+  pathsBy?: Record<string, string[]>
   /** Rewrite the last commit instead of adding one. Needs no files. */
   amend?: boolean
   /** Push the branch once the commit is made — same plan, one question. */
@@ -90,6 +92,20 @@ export async function preview(input: CommitScope): Promise<CommitPreview[]> {
   return out
 }
 
+/**
+ * The ticked files of each target, or null when the commit is not a selection.
+ * A target with nothing ticked gets an empty list, never "everything".
+ */
+function selection(
+  input: { paths?: string[]; pathsBy?: Record<string, string[]> },
+  targets: { id: string }[],
+): Map<string, string[]> | null {
+  if (input.pathsBy) return new Map(targets.map((w) => [w.id, [...new Set(input.pathsBy![w.id] ?? [])]]))
+  if (!input.paths?.length) return null
+  if (targets.length !== 1) throw new Error('files picked in several repositories have to say which is whose')
+  return new Map([[targets[0]!.id, [...new Set(input.paths)]]])
+}
+
 function resolveTargets(input: CommitScope) {
   if (input.workspaceIds?.length) {
     return input.workspaceIds.map((id) => registry.requireWorkspace(id)).filter((w) => w.repo)
@@ -127,8 +143,8 @@ export async function plan(input: CommitInput): Promise<{
     }
   }
 
-  const paths = input.paths?.length ? [...new Set(input.paths)] : null
-  if (paths?.some((p) => p.includes('"'))) {
+  const picked = selection(input, resolveTargets(input))
+  if (picked && [...picked.values()].flat().some((p) => p.includes('"'))) {
     return { ok: false, detail: 'a path with a double quote in it cannot be committed from here', plan: null, preview: [] }
   }
 
@@ -136,9 +152,6 @@ export async function plan(input: CommitInput): Promise<{
   // read back from the registry afterwards without a second round of git.
   const rows = await preview(input)
   const targets = resolveTargets(input)
-  if (paths && targets.length !== 1) {
-    return { ok: false, detail: 'picking files works in one repository at a time', plan: null, preview: rows }
-  }
   const steps: PlanStep[] = []
   const warnings: string[] = []
   const repos: string[] = []
@@ -149,6 +162,8 @@ export async function plan(input: CommitInput): Promise<{
   for (const w of targets) {
     const row = rows.find((r) => r.workspaceId === w.id)
     if (!row) continue
+    const paths = picked?.get(w.id) ?? null
+    if (paths && !paths.length) continue
 
     if (row.conflicted > 0) {
       return {
@@ -176,7 +191,7 @@ export async function plan(input: CommitInput): Promise<{
     }
     const files = paths ? paths.length : input.all ? row.staged + row.unstaged : row.staged
     // An amend with nothing new is a message rewrite, and a real thing to want.
-    if (!input.amend && (paths ? !paths.length : !row.willCommit)) continue
+    if (!input.amend && !paths && !row.willCommit) continue
 
     const g = registry.requireWorkspace(w.id).git
     const onRemote = !!g && g.upstream === 'origin/' + row.branch && g.ahead === 0
@@ -543,6 +558,8 @@ export interface DraftInput extends CommitScope {
    * commit would take. One repository only, as for `CommitInput.paths`.
    */
   paths?: string[]
+  /** As `CommitInput.pathsBy`. */
+  pathsBy?: Record<string, string[]>
 }
 
 export interface DraftResult {
@@ -572,13 +589,13 @@ async function draftContext(
   const heads: string[] = []
   const patches: string[] = []
   const repos: string[] = []
-  const paths = input.paths?.length ? [...new Set(input.paths)] : null
   const targets = resolveTargets(input)
-  if (paths && targets.length !== 1) throw new Error('picking files works in one repository at a time')
+  const picked = selection(input, targets)
 
   for (const w of targets) {
     const row = rows.find((r) => r.workspaceId === w.id)
-    if (!row || (!paths && !row.willCommit)) continue
+    const paths = picked?.get(w.id) ?? null
+    if (!row || (paths ? !paths.length : !row.willCommit)) continue
     repos.push(w.name)
 
     // `--cached` for "Staged", the whole worktree for "All", and only the

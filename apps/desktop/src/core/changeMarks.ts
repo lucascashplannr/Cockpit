@@ -64,7 +64,7 @@ const marksTheme = EditorView.theme({
   '.cm-gutterElement.cm-added-gutter': { backgroundColor: 'var(--diff-add-bg)', color: 'var(--diff-add-text)' },
   '.cm-removed': {
     // The same inset a line of the document has, so the columns agree.
-    padding: '0 2px 0 6px',
+    padding: '0 16px 0 6px',
     backgroundColor: 'var(--diff-del-bg)',
     color: 'var(--diff-del-text)',
     whiteSpace: 'pre',

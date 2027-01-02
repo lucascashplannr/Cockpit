@@ -225,8 +225,18 @@
  *
  * 2.65 — `agent.updateEngine`, and `version` / `updatable` on `agent.engines`.
  * An older core says neither, so Settings offers no Update.
+ *
+ * 2.66 — `fs.rename` / `fs.create` / `fs.trash`, the Code tree's right-click
+ * menu, and `workspace.openIn {finder}` on a file shows it in its folder
+ * where an older core opened the file itself.
+ *
+ * 2.67 — `pathsBy` on `git.commit` / `git.draftMessage`: files ticked in
+ * several repositories at once. The window sends `paths` beside it, which is
+ * what makes an older core refuse rather than commit everything.
+ *
+ * 2.68 — `topic.ticket`: a ticket linked to a topic that already exists.
  */
-export const PROTOCOL_VERSION = { major: 2, minor: 65 } as const
+export const PROTOCOL_VERSION = { major: 2, minor: 68 } as const
 
 export function protocolCompatible(a: { major: number }, b: { major: number }): boolean {
   return a.major === b.major

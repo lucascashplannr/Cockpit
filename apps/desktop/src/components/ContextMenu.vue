@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  Archive, CirclePlay, CircleStop, Copy, FileCode, FolderGit2, FolderInput, FolderOutput, FolderOpen, FolderPen, FolderPlus,
-  GitBranch, Info, Layers, MessageSquarePlus, PenLine, Settings, ShieldCheck, ShieldOff, SlidersHorizontal, Stamp, ToggleRight, Trash2, Unlink,
+  Archive, ChevronRight, CirclePlay, CircleStop, Copy, FileCode, FolderGit2, FolderInput, FolderOutput, FolderOpen, FolderPen, FolderPlus,
+  GitBranch, Info, Layers, MessageSquarePlus, PenLine, Settings, ShieldCheck, ShieldOff, SlidersHorizontal, Stamp, Ticket, ToggleRight, Trash2, Unlink,
 } from '@lucide/vue'
+import { isTracker } from '@cockpit/shared'
 import { attentionIcon } from './agent/attention.js'
 import { markIcon } from './agent/mark.js'
 import {
@@ -59,6 +60,9 @@ const conv = computed(() =>
     ? ([...state.agents, ...state.keptAgents].find((c) => c.id === m.value!.target.id) ?? null)
     : null,
 )
+/** The verbs a tool handed over with the click, drawn as they came. */
+const items = computed(() => (m.value?.target.kind === 'items' ? m.value.target.groups.filter((g) => g.length) : null))
+const about = computed(() => (m.value?.target.kind === 'items' && m.value.target.about ? m.value.target : null))
 /** Read or unread is a choice only while the thread is neither working, asking, nor removed. */
 const convRead = computed(() => {
   const c = conv.value
@@ -119,6 +123,12 @@ const groupNow = computed(() =>
 
 /** An inferred topic has nowhere to keep a state, so it has no switch and nothing to close. */
 const topicOwned = computed(() => !!topic.value && !topic.value.derived && topic.value.state !== 'closed')
+/** §5 — only where the project names a tracker. */
+const ticketable = computed(
+  () =>
+    topicOwned.value &&
+    !!state.projects.find((p) => p.id === topic.value!.projectId)?.capabilities.some((c) => c.id === 'tickets' && isTracker(c.impl)),
+)
 /** … and the one verb that ends that: the record it never had, written. */
 const adoptable = computed(() => !!topic.value && topic.value.derived)
 
@@ -156,6 +166,35 @@ watch(
   },
   { immediate: true },
 )
+
+/* ── a row's own menu ─────────────────────────────────────────────────────
+ *
+ * Opens on hover or a click, to the right unless the window ends there. It
+ * outlasts the pointer by a moment: the way to its second line cuts across
+ * the row below.
+ */
+const subOf = ref<string | null>(null)
+const subAt = ref({ left: false, up: 0 })
+let subTimer: ReturnType<typeof setTimeout> | undefined
+
+async function openSub(label: string, row: EventTarget | null) {
+  clearTimeout(subTimer)
+  if (subOf.value === label) return
+  subAt.value = { left: false, up: 0 }
+  subOf.value = label
+  await nextTick()
+  const r = (row as HTMLElement | null)?.querySelector('.sub')?.getBoundingClientRect()
+  if (r) subAt.value = { left: r.right + 8 > window.innerWidth, up: Math.max(0, r.bottom + 8 - window.innerHeight) }
+}
+function leaveSub() {
+  clearTimeout(subTimer)
+  subTimer = setTimeout(() => (subOf.value = null), 220)
+}
+watch(m, () => {
+  clearTimeout(subTimer)
+  subOf.value = null
+})
+onBeforeUnmount(() => clearTimeout(subTimer))
 
 function onDown(e: MouseEvent) {
   if (m.value && root.value && !root.value.contains(e.target as Node)) close()
@@ -216,14 +255,54 @@ function newTopicOn(projectId: string) {
        talk (a conversation, read or unread) · act on it · what it is · end it.
        A group that would be empty is not drawn, and neither is its rule. -->
   <div
-    v-if="m && (ws || topic || conv || project)"
+    v-if="m && (ws || topic || conv || project || items)"
     ref="root"
     class="menu ctx"
     role="menu"
     :style="{ left: pos.left + 'px', top: pos.top + 'px' }"
     @contextmenu.prevent
   >
-    <template v-if="group">
+    <template v-if="items">
+      <div v-if="about" class="about">
+        <div class="apath mono">{{ about.id }}</div>
+        <div v-if="about.about!.length" class="afacts num">{{ about.about!.join(' · ') }}</div>
+      </div>
+      <span v-if="about" class="rule" />
+      <template v-for="(g, i) in items" :key="i">
+        <span v-if="i" class="rule" />
+        <template v-for="it in g" :key="it.label">
+          <div
+            v-if="it.sub"
+            class="item"
+            :class="{ open: subOf === it.label }"
+            @mouseenter="openSub(it.label, $event.currentTarget)"
+            @mouseleave="leaveSub"
+          >
+            <button
+              aria-haspopup="menu"
+              :aria-expanded="subOf === it.label"
+              @click="openSub(it.label, ($event.currentTarget as HTMLElement).parentElement)"
+            >
+              <component :is="it.icon" /> {{ it.label }} <ChevronRight class="more" />
+            </button>
+            <div
+              v-if="subOf === it.label"
+              class="menu sub"
+              :class="{ left: subAt.left }"
+              role="menu"
+              :style="{ top: -6 - subAt.up + 'px' }"
+            >
+              <button v-for="s in it.sub" :key="s.label" :title="s.title" @click="act(s.run)">{{ s.label }}</button>
+            </div>
+          </div>
+          <button v-else :class="{ warn: it.warn }" @click="act(it.run!)">
+            <component :is="it.icon" /> {{ it.label }}
+          </button>
+        </template>
+      </template>
+    </template>
+
+    <template v-else-if="group">
       <button @click="act(() => newConversationOn({ kind: 'workspace', workspaceId: group!.id }))">
         <MessageSquarePlus /> New conversation
       </button>
@@ -368,6 +447,9 @@ function newTopicOn(projectId: string) {
         <button v-if="!topic.derived" @click="act(() => openMarkDialog('topic', topic!.id))">
           <component :is="markIcon(topic.mark?.kind ?? 'review')" /> {{ topic.mark ? 'Change the status…' : 'Set a status…' }}
         </button>
+        <button v-if="ticketable" @click="act(() => (state.detailsFor = { kind: 'topic', id: topic!.id, ticket: true }))">
+          <Ticket /> {{ isTracker(topic.ticket?.provider) ? 'Change the ticket…' : 'Link a ticket…' }}
+        </button>
       </template>
       <span class="rule" />
       <!-- The details sheet is where a topic is renamed, so that is what it is
@@ -467,5 +549,15 @@ function newTopicOn(projectId: string) {
 <style scoped>
 /* At the pointer, over everything but the dialogs it can open. */
 .ctx { position: fixed; z-index: 55; }
+.about { max-width: 300px; padding: 6px 9px 5px; font-size: var(--fs-xs); }
+.apath { color: var(--text); overflow-wrap: anywhere; }
+.afacts { margin-top: 3px; color: var(--text-dim); }
+.item { position: relative; display: flex; }
+.item > button { flex: 1; }
+/* Lit while its menu is open, wherever in it the pointer is. */
+.item.open > button { background: var(--hover); color: var(--text); }
+.item .more { width: 13px; height: 13px; margin-left: auto; }
+.sub { left: calc(100% + 3px); min-width: 0; }
+.sub.left { left: auto; right: calc(100% + 3px); }
 .ctx button.warn:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 </style>

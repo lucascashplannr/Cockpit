@@ -590,6 +590,11 @@ export interface Rpc {
     params: { workspaceId: string; mark: { kind: ConversationMarkKind | null; note: string } | null }
     result: { ok: true; mark: ConversationMark | null } | { ok: false; reason: string }
   }
+  /** §5 — the topic's ticket, linked after it was made; null unlinks it. Nothing changes on the ticket. */
+  'topic.ticket': {
+    params: { topicId: string; ticket: TicketRef | null }
+    result: { ok: true } | { ok: false; reason: string }
+  }
   /**
    * Where a person says a topic stands, and why. Null clears it, and so does a
    * mark with neither a kind nor a note. An inferred topic answers not ok.
@@ -724,6 +729,15 @@ export interface Rpc {
     params: { workspaceId: string; rel: string; content: string; expectMtimeMs: number | null }
     result: { ok: boolean; conflict?: boolean; mtimeMs: number }
   }
+  /** Renamed in its own folder; `path` is where it is now. Refused over something already there. */
+  'fs.rename': { params: { workspaceId: string; rel: string; name: string }; result: { path: string } }
+  /** An empty file or a folder, in `dir` (`''` for the top). */
+  'fs.create': {
+    params: { workspaceId: string; dir: string; name: string; kind: 'file' | 'dir' }
+    result: { path: string }
+  }
+  /** To the system's Trash (§16). Refused on a repository over SSH, which has none. */
+  'fs.trash': { params: { workspaceId: string; rel: string }; result: { ok: true } }
   'fs.tracked': { params: { workspaceId: string }; result: string[] }
 
   'search.text': {
@@ -751,6 +765,8 @@ export interface Rpc {
       all: boolean
       /** Only these files — one repository. */
       paths?: string[]
+      /** Only these files, per workspace: a selection across repositories. Wins over `paths`. */
+      pathsBy?: Record<string, string[]>
       amend?: boolean
       push?: boolean
     }
@@ -775,7 +791,7 @@ export interface Rpc {
    * and §12 could not attribute.
    */
   'git.draftMessage': {
-    params: { topicId?: string; workspaceIds?: string[]; all: boolean; hint?: string; draftId?: string; paths?: string[] }
+    params: { topicId?: string; workspaceIds?: string[]; all: boolean; hint?: string; draftId?: string; paths?: string[]; pathsBy?: Record<string, string[]> }
     result: { ok: boolean; detail: string; message: string; engine: string; truncated: boolean; cancelled?: boolean }
   }
   /** Stops a running draft by the id it was started with; false when none was running. */
